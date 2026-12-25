@@ -52,15 +52,31 @@
           </Button>
         </StackPanel>
 
-        <!-- Smart Address Bar -->
-        <TextBox Grid.Column="1"
-                 x:Name="AddressBox"
-                 Margin="0,0,8,0"
-                 Watermark="Type a path, \ or \\server for shares, @alias, or command…"
-                 FontSize="12.5"
-                 Height="30"
-                 VerticalContentAlignment="Center"
-                 CornerRadius="6" />
+        <!-- Smart Address Bar (Breadcrumb Tiles when unfocused, TextBox when editing) -->
+        <Grid Grid.Column="1" x:Name="AddressBarContainer" Margin="0,0,8,0" Height="30">
+          <Border x:Name="BreadcrumbBorder"
+                  IsVisible="True"
+                  Background="{DynamicResource SeBg}"
+                  BorderBrush="{DynamicResource SeBorder}"
+                  BorderThickness="1"
+                  CornerRadius="6"
+                  Padding="4,0"
+                  Cursor="Ibeam">
+            <Grid ColumnDefinitions="*,36">
+              <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+                <StackPanel x:Name="BreadcrumbHost" Orientation="Horizontal" VerticalAlignment="Center" Spacing="1" />
+              </ScrollViewer>
+              <Border Grid.Column="1" Background="Transparent" />
+            </Grid>
+          </Border>
+          <TextBox x:Name="AddressBox"
+                   IsVisible="False"
+                   Watermark="Type a path, \ or \\server for shares, @alias, or command…"
+                   FontSize="12.5"
+                   Height="30"
+                   VerticalContentAlignment="Center"
+                   CornerRadius="6" />
+        </Grid>
 
         <!-- Type-to-Filter Box -->
         <TextBox Grid.Column="2"

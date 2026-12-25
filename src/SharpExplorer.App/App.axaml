@@ -41,6 +41,19 @@
       <Setter Property="HorizontalContentAlignment" Value="Stretch" />
       <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
+    <Style Selector="Button.crumb-btn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="6,2" />
+      <Setter Property="CornerRadius" Value="5" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.crumb-btn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SeIconHover}" />
+    </Style>
+    <Style Selector="Button.crumb-btn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SeAccentBg}" />
+    </Style>
     <Style Selector="ContextMenu">
       <Setter Property="Background" Value="{DynamicResource SeSurface}" />
       <Setter Property="BorderBrush" Value="{DynamicResource SeBorder}" />

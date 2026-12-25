@@ -125,4 +125,31 @@ public sealed class AddressBarEngineTests
             Assert.Equal(Path.Combine(home, "Downloads"), AddressBarEngine.ResolveCandidatePath(@"~\Downloads", @"C:\Work", aliases));
         }
     }
+
+    [Fact]
+    public void BuildBreadcrumbs_SplitsDriveUncAndPosixPaths()
+    {
+        var rootCrumbs = AddressBarEngine.BuildBreadcrumbs(@"C:\");
+        Assert.Single(rootCrumbs);
+        Assert.Equal(("C:", @"C:\"), (rootCrumbs[0].Label, rootCrumbs[0].FullPath));
+
+        var local = AddressBarEngine.BuildBreadcrumbs(@"C:\dev\MyProj");
+        Assert.Equal(3, local.Count);
+        Assert.Equal(("C:", @"C:\"), (local[0].Label, local[0].FullPath));
+        Assert.Equal(("dev", @"C:\dev"), (local[1].Label, local[1].FullPath));
+        Assert.Equal(("MyProj", @"C:\dev\MyProj"), (local[2].Label, local[2].FullPath));
+
+        var unc = AddressBarEngine.BuildBreadcrumbs(@"\\nas.protek.dk\software\Install");
+        Assert.Equal(3, unc.Count);
+        Assert.Equal((@"\\nas.protek.dk", @"\\nas.protek.dk"), (unc[0].Label, unc[0].FullPath));
+        Assert.Equal(("software", @"\\nas.protek.dk\software"), (unc[1].Label, unc[1].FullPath));
+        Assert.Equal(("Install", @"\\nas.protek.dk\software\Install"), (unc[2].Label, unc[2].FullPath));
+
+        var posix = AddressBarEngine.BuildBreadcrumbs("/usr/local/bin");
+        Assert.Equal(4, posix.Count);
+        Assert.Equal(("/", "/"), (posix[0].Label, posix[0].FullPath));
+        Assert.Equal(("usr", "/usr"), (posix[1].Label, posix[1].FullPath));
+        Assert.Equal(("local", "/usr/local"), (posix[2].Label, posix[2].FullPath));
+        Assert.Equal(("bin", "/usr/local/bin"), (posix[3].Label, posix[3].FullPath));
+    }
 }

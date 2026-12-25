@@ -39,6 +39,8 @@ public sealed class FileCanvas : Control
     private bool _showFolderSizeColumns;
     private IReadOnlyDictionary<string, FolderSizeOverlay>? _folderSizes;
     private long _parentTotalBytes;
+    private bool _isLoading;
+    private string? _errorMessage;
 
     private int _selectedIndex = -1;
     private int _hoverIndex = -1;
@@ -319,6 +321,42 @@ public sealed class FileCanvas : Control
             return true;
         overlay = default;
         return false;
+    }
+
+    public bool IsLoading
+    {
+        get => _isLoading;
+        set
+        {
+            if (_isLoading == value) return;
+            _isLoading = value;
+            InvalidateVisual();
+        }
+    }
+
+    public string? ErrorMessage
+    {
+        get => _errorMessage;
+        set
+        {
+            if (string.Equals(_errorMessage, value, StringComparison.Ordinal)) return;
+            _errorMessage = value;
+            InvalidateVisual();
+        }
+    }
+
+    private void DrawEmptyStateMessage(DrawingContext context, double width, double yOffset, IBrush mutedBrush)
+    {
+        string message = _isLoading
+            ? "Loading…"
+            : !string.IsNullOrEmpty(_errorMessage)
+                ? _errorMessage
+                : (_catalog.TotalCount > 0 && _catalog.VisibleCount == 0
+                    ? "No items match the current filter."
+                    : "This folder is empty.");
+
+        var ft = new FormattedText(message, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 13, mutedBrush);
+        context.DrawText(ft, new Point((width - ft.Width) / 2.0, yOffset));
     }
 
     public double GetExtentHeight()
@@ -672,10 +710,7 @@ public sealed class FileCanvas : Control
         }
 
         if (totalRows == 0)
-        {
-            var empty = new FormattedText("This folder is empty.", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 13, mutedBrush);
-            context.DrawText(empty, new Point((w - empty.Width) / 2.0, HeaderHeight + 48));
-        }
+            DrawEmptyStateMessage(context, w, HeaderHeight + 48, mutedBrush);
     }
 
     private void RenderListMode(
@@ -771,10 +806,7 @@ public sealed class FileCanvas : Control
         }
 
         if (total == 0)
-        {
-            var empty = new FormattedText("This folder is empty.", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 13, mutedBrush);
-            context.DrawText(empty, new Point((bounds.Width - empty.Width) / 2.0, 48));
-        }
+            DrawEmptyStateMessage(context, bounds.Width, 48, mutedBrush);
     }
 
     private void RenderGridMode(
@@ -879,6 +911,9 @@ public sealed class FileCanvas : Control
                 context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - (isSmall ? 17 : 20)));
             }
         }
+
+        if (total == 0)
+            DrawEmptyStateMessage(context, bounds.Width, 48, mutedBrush);
     }
 
     private void DrawHeaderText(DrawingContext ctx, string title, double x, SortKey key, IBrush textBrush, IBrush accentBrush, IBrush mutedBrush)

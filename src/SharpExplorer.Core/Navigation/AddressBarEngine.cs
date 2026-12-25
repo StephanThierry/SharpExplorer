@@ -11,6 +11,8 @@ public enum AddressResolutionKind : byte
     AliasLookup = 4,
 }
 
+public readonly record struct BreadcrumbSegment(string Label, string FullPath);
+
 public readonly record struct AddressResolution(
     AddressResolutionKind Kind,
     string NormalizedPath,
@@ -37,6 +39,72 @@ public static class AddressBarEngine
     {
         string ext = Path.GetExtension(pathOrName);
         return !string.IsNullOrEmpty(ext) && ExecExts.Contains(ext);
+    }
+
+    /// <summary>
+    /// Splits a drive, UNC, or POSIX path into clickable breadcrumb segments
+    /// (e.g., `C:\dev\MyProj` -> `C:` | `dev` | `MyProj`).
+    /// </summary>
+    public static List<BreadcrumbSegment> BuildBreadcrumbs(string? path)
+    {
+        var list = new List<BreadcrumbSegment>();
+        if (string.IsNullOrWhiteSpace(path))
+            return list;
+
+        string raw = path.Trim().Trim('"');
+        if (raw.Length == 0)
+            return list;
+
+        // POSIX absolute path (starts with single `/` and not `//server`)
+        if (raw.StartsWith('/') && !raw.StartsWith("//", StringComparison.Ordinal))
+        {
+            list.Add(new BreadcrumbSegment("/", "/"));
+            string[] parts = raw.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            string acc = "";
+            for (int i = 0; i < parts.Length; i++)
+            {
+                acc += "/" + parts[i];
+                list.Add(new BreadcrumbSegment(parts[i], acc));
+            }
+            return list;
+        }
+
+        string norm = NormalizePath(raw);
+        if (norm.StartsWith(@"\\", StringComparison.Ordinal))
+        {
+            string[] parts = norm[2..].Split('\\', StringSplitOptions.RemoveEmptyEntries);
+            if (parts.Length == 0) return list;
+            string acc = @"\\" + parts[0];
+            list.Add(new BreadcrumbSegment(acc, acc));
+            for (int i = 1; i < parts.Length; i++)
+            {
+                acc += "\\" + parts[i];
+                list.Add(new BreadcrumbSegment(parts[i], acc));
+            }
+            return list;
+        }
+
+        if (norm.Length >= 2 && char.IsAsciiLetter(norm[0]) && norm[1] == ':')
+        {
+            char drive = char.ToUpperInvariant(norm[0]);
+            string root = $"{drive}:\\";
+            list.Add(new BreadcrumbSegment($"{drive}:", root));
+            string rest = norm.Length > 2 ? norm[2..].Trim('\\') : "";
+            if (rest.Length > 0)
+            {
+                string[] parts = rest.Split('\\', StringSplitOptions.RemoveEmptyEntries);
+                string acc = root.TrimEnd('\\');
+                for (int i = 0; i < parts.Length; i++)
+                {
+                    acc += "\\" + parts[i];
+                    list.Add(new BreadcrumbSegment(parts[i], acc));
+                }
+            }
+            return list;
+        }
+
+        list.Add(new BreadcrumbSegment(norm, norm));
+        return list;
     }
 
     /// <summary>

@@ -77,6 +77,8 @@ public sealed partial class MainWindow : Window
         public FolderCatalog Catalog { get; } = new(512);
         public SortSpec SortSpec { get; } = new();
         public FilterOptions Filter { get; } = new();
+        public bool IsLoading { get; set; }
+        public string? ErrorMessage { get; set; }
     }
 
     public MainWindow() : this(App.Platform, App.Settings, demoMode: false) { }
@@ -172,12 +174,18 @@ public sealed partial class MainWindow : Window
             _ = RefreshDrivesAsync();
         };
 
+        BreadcrumbBorder.PointerPressed += OnBreadcrumbPointerPressed;
         AddressBox.TextChanged += (_, _) => OnAddressTextChanged();
         AddressBox.AddHandler(KeyDownEvent, OnAddressKeyDown, RoutingStrategies.Tunnel);
         AddressBox.GotFocus += (_, _) => Dispatcher.UIThread.Post(() =>
         {
             if (AddressBox.IsFocused)
                 AddressBox.SelectAll();
+        });
+        AddressBox.LostFocus += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (!AddressBox.IsFocused && !SuggestPanel.IsVisible)
+                ExitAddressEditMode();
         });
         AddressBox.AddHandler(PointerPressedEvent, OnAddressPointerPressedTunnel, RoutingStrategies.Tunnel);
         FilterBox.TextChanged += (_, _) => ApplyFilter();
@@ -256,6 +264,9 @@ public sealed partial class MainWindow : Window
     private void OnWindowPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
         HideHoverDetails();
+        if (AddressBox.IsVisible && !IsInsideControl(e.Source, AddressBarContainer) && !IsInsideControl(e.Source, SuggestPanel))
+            ExitAddressEditMode();
+
         if (SuggestPanel.IsVisible && !IsInsideControl(e.Source, SuggestPanel) && !IsInsideControl(e.Source, AddressBox))
             DismissSuggestions();
 
@@ -356,11 +367,29 @@ public sealed partial class MainWindow : Window
         string norm = AddressBarEngine.NormalizePath(path);
         _secondaryTab.Path = norm;
         _secondaryTab.Catalog.Clear();
+        _secondaryTab.IsLoading = true;
+        _secondaryTab.ErrorMessage = null;
+        Dispatcher.UIThread.Post(() =>
+        {
+            SecondaryCanvas.IsLoading = true;
+            SecondaryCanvas.ErrorMessage = null;
+            SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec, _queue.GetPendingMarkersForFolder(norm));
+        });
         var batches = new List<DirectoryEntryData>();
         var res = await _platform.FileEnumerator.EnumerateDirectoryAsync(norm, b => { lock (batches) batches.AddRange(b); }, CancellationToken.None).ConfigureAwait(false);
         await Dispatcher.UIThread.InvokeAsync(() =>
         {
-            if (!res.Succeeded) return;
+            _secondaryTab.IsLoading = false;
+            SecondaryCanvas.IsLoading = false;
+            if (!res.Succeeded)
+            {
+                _secondaryTab.ErrorMessage = res.ErrorMessage ?? "Failed to open folder.";
+                SecondaryCanvas.ErrorMessage = _secondaryTab.ErrorMessage;
+                SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec, _queue.GetPendingMarkersForFolder(norm));
+                return;
+            }
+            _secondaryTab.ErrorMessage = null;
+            SecondaryCanvas.ErrorMessage = null;
             foreach (var e in batches)
                 _secondaryTab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
             _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);
@@ -651,6 +680,7 @@ public sealed partial class MainWindow : Window
         BuildQuickAccess();
         RenderPins();
         RenderDrives();
+        if (_tabs.Count > 0) RenderBreadcrumbs(ActiveTab.Path);
         UpdateViewButtonsState();
         UpdateToolbarIcons();
     }
@@ -1472,7 +1502,10 @@ public sealed partial class MainWindow : Window
     {
         var tab = ActiveTab;
         SetAddressTextProgrammatically(tab.Path);
+        RenderBreadcrumbs(tab.Path);
         FilterBox.Text = tab.Filter.Query;
+        Canvas.IsLoading = tab.IsLoading;
+        Canvas.ErrorMessage = tab.ErrorMessage;
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
@@ -1500,11 +1533,16 @@ public sealed partial class MainWindow : Window
         tab.Path = normalized;
         tab.Title = GetTabTitle(normalized);
         SetAddressTextProgrammatically(normalized);
+        RenderBreadcrumbs(normalized);
         SuggestPanel.IsVisible = false;
         RenderTabs();
         RecordHistory(normalized);
 
         tab.Catalog.Clear();
+        tab.IsLoading = true;
+        tab.ErrorMessage = null;
+        Canvas.IsLoading = true;
+        Canvas.ErrorMessage = null;
         StatusMessage.Text = "Loading…";
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
 
@@ -1520,11 +1558,20 @@ public sealed partial class MainWindow : Window
         {
             if (ct.IsCancellationRequested) return;
 
+            tab.IsLoading = false;
+            Canvas.IsLoading = false;
+
             if (!res.Succeeded)
             {
-                StatusMessage.Text = res.ErrorMessage ?? "Failed to open folder.";
+                tab.ErrorMessage = res.ErrorMessage ?? "Failed to open folder.";
+                Canvas.ErrorMessage = tab.ErrorMessage;
+                StatusMessage.Text = tab.ErrorMessage;
+                Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
                 return;
             }
+
+            tab.ErrorMessage = null;
+            Canvas.ErrorMessage = null;
 
             foreach (var e in batches)
                 tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
@@ -1720,7 +1767,7 @@ public sealed partial class MainWindow : Window
             };
             btn.Click += (_, _) =>
             {
-                DismissSuggestions();
+                ExitAddressEditMode(restorePath: false);
                 _ = SubmitAddressAsync(val, fromCompletion: true);
             };
             SuggestList.Children.Add(btn);
@@ -1749,6 +1796,97 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void RenderBreadcrumbs(string path)
+    {
+        BreadcrumbHost.Children.Clear();
+        var segments = AddressBarEngine.BuildBreadcrumbs(path);
+        var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
+        var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
+
+        for (int i = 0; i < segments.Count; i++)
+        {
+            var seg = segments[i];
+            bool isLast = i == segments.Count - 1;
+            string capturedPath = seg.FullPath;
+
+            var btn = new Button
+            {
+                Classes = { "crumb-btn" },
+                Height = 22,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Content = new TextBlock
+                {
+                    Text = seg.Label,
+                    FontSize = 12.2,
+                    FontWeight = isLast ? FontWeight.SemiBold : FontWeight.Normal,
+                    Foreground = textBrush,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            ToolTip.SetTip(btn, seg.FullPath);
+            btn.Click += (_, _) => _ = NavigateToAsync(capturedPath, pushHistory: true);
+            BreadcrumbHost.Children.Add(btn);
+
+            if (!isLast)
+            {
+                BreadcrumbHost.Children.Add(new PathIcon
+                {
+                    Data = Geometry.Parse("M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6z"),
+                    Width = 9,
+                    Height = 9,
+                    Foreground = mutedBrush,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(1, 0)
+                });
+            }
+        }
+    }
+
+    private void OnBreadcrumbPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (!e.GetCurrentPoint(BreadcrumbBorder).Properties.IsLeftButtonPressed)
+            return;
+
+        // Ignore clicks on individual crumb buttons so they navigate immediately
+        for (var cur = e.Source as Visual; cur is not null; cur = cur.GetVisualParent())
+        {
+            if (cur is Button)
+                return;
+            if (ReferenceEquals(cur, BreadcrumbBorder))
+                break;
+        }
+
+        EnterAddressEditMode(selectAll: true);
+        e.Handled = true;
+    }
+
+    private void EnterAddressEditMode(bool selectAll = true)
+    {
+        BreadcrumbBorder.IsVisible = false;
+        AddressBox.IsVisible = true;
+        SetAddressTextProgrammatically(ActiveTab.Path);
+        AddressBox.Focus();
+        if (selectAll)
+        {
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (AddressBox.IsFocused)
+                    AddressBox.SelectAll();
+            });
+        }
+    }
+
+    private void ExitAddressEditMode(bool restorePath = true)
+    {
+        DismissSuggestions();
+        if (restorePath && _tabs.Count > 0)
+            SetAddressTextProgrammatically(ActiveTab.Path);
+        AddressBox.IsVisible = false;
+        BreadcrumbBorder.IsVisible = true;
+        if (_tabs.Count > 0)
+            RenderBreadcrumbs(ActiveTab.Path);
+    }
+
     private void OnAddressPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
         if (!AddressBox.IsFocused && e.GetCurrentPoint(AddressBox).Properties.IsLeftButtonPressed)
@@ -1769,6 +1907,12 @@ public sealed partial class MainWindow : Window
                 DismissSuggestions();
                 if (hadSelection)
                     SetAddressTextProgrammatically(_suggestOriginalText, moveCaretToEnd: true);
+                e.Handled = true;
+            }
+            else
+            {
+                ExitAddressEditMode();
+                Canvas.Focus();
                 e.Handled = true;
             }
             return;
@@ -1795,7 +1939,7 @@ public sealed partial class MainWindow : Window
         {
             bool picked = SuggestPanel.IsVisible && _suggestSelIndex >= 0;
             string target = picked ? _currentSuggestions[_suggestSelIndex] : (AddressBox.Text ?? "");
-            DismissSuggestions();
+            ExitAddressEditMode(restorePath: false);
             _ = SubmitAddressAsync(target, fromCompletion: picked);
             e.Handled = true;
         }
@@ -1965,10 +2109,10 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.L)
+        if ((e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.L)
+            || (e.KeyModifiers.HasFlag(KeyModifiers.Alt) && e.Key == Key.D))
         {
-            AddressBox.Focus();
-            AddressBox.SelectAll();
+            EnterAddressEditMode(selectAll: true);
             e.Handled = true;
         }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.F)
@@ -2868,6 +3012,7 @@ public sealed partial class MainWindow : Window
         tab.Path = @"D:\Projects\SharpExplorer";
         tab.Title = "SharpExplorer";
         SetAddressTextProgrammatically(tab.Path);
+        RenderBreadcrumbs(tab.Path);
 
         var now = new DateTime(2026, 12, 25, 15, 30, 0, DateTimeKind.Utc);
         tab.Catalog.Clear();
@@ -2945,11 +3090,15 @@ public sealed partial class MainWindow : Window
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
         SyncThemeVisuals();
+        BreadcrumbBorder.IsVisible = false;
+        AddressBox.IsVisible = true;
         SetAddressTextProgrammatically(@"\\nas");
         var sugs = AddressBarEngine.SuggestPrefixes(_history, @"\\nas", 8);
         ShowSuggestions(sugs);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-address-suggestions.png"));
         SuggestPanel.IsVisible = false;
+        AddressBox.IsVisible = false;
+        BreadcrumbBorder.IsVisible = true;
 
         // 4. Milestone 2 Status Center Flyout capture (with Running + Queued + Run now + Cancel)
         SetAddressTextProgrammatically(tab.Path);
