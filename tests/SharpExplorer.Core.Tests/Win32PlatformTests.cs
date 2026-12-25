@@ -138,4 +138,23 @@ public sealed class Win32PlatformTests
         Assert.Equal("01:25", SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(85));
         Assert.Equal("01:02:03", SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(3723));
     }
+
+    [Fact]
+    public void AppSettings_ShowFolderSizeColumnsAlwaysDefaultsOffOnLoad()
+    {
+        var defaults = new SharpExplorer.Core.Settings.AppSettings();
+        Assert.False(defaults.ShowFolderSizeColumns);
+
+        string tmp = Path.Combine(Path.GetTempPath(), $"se-settings-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(tmp, "{\"showFolderSizeColumns\": true}");
+            var loaded = SharpExplorer.Core.Settings.SettingsStore.Load(tmp);
+            Assert.False(loaded.ShowFolderSizeColumns);
+        }
+        finally
+        {
+            if (File.Exists(tmp)) File.Delete(tmp);
+        }
+    }
 }

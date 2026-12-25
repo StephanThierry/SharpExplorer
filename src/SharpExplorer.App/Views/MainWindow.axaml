@@ -235,7 +235,8 @@
           </Border>
 
           <!-- Center Preview Stage -->
-          <Border Background="{DynamicResource SeBg}"
+          <Border x:Name="PreviewPaneStageBorder"
+                  Background="{DynamicResource SeBg}"
                   BorderBrush="{DynamicResource SeBorder}"
                   BorderThickness="1"
                   CornerRadius="8"
@@ -279,22 +280,8 @@
                             IsVisible="False"
                             HorizontalScrollBarVisibility="Disabled"
                             VerticalScrollBarVisibility="Auto"
-                            Padding="18,22">
-                <StackPanel Spacing="22">
-                  <Border Width="96" Height="96"
-                          CornerRadius="18"
-                          HorizontalAlignment="Center"
-                          Background="{DynamicResource SeSurface}"
-                          BorderBrush="{DynamicResource SeBorder}"
-                          BorderThickness="1">
-                    <PathIcon x:Name="PreviewPaneFolderBigIcon"
-                              Data="M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
-                              Width="56" Height="56"
-                              HorizontalAlignment="Center"
-                              VerticalAlignment="Center" />
-                  </Border>
-                  <StackPanel x:Name="PreviewPaneFolderInfoHost" Spacing="8" />
-                </StackPanel>
+                            Padding="14,12">
+                <StackPanel x:Name="PreviewPaneFolderInfoHost" Spacing="8" />
               </ScrollViewer>
             </Grid>
           </Border>

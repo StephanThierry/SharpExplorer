@@ -891,10 +891,12 @@ public sealed class FileCanvas : Control
                 else
                 {
                     bool drewThumb = false;
+                    bool isImage = ThumbnailCache.IsSupportedImageExtension(ext);
+                    bool isVideo = !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
                     if (!entry.IsCloudPlaceholder
                         && Thumbnails is not null
                         && !string.IsNullOrEmpty(CurrentDirectory)
-                        && ThumbnailCache.IsSupportedImageExtension(ext))
+                        && (isImage || isVideo))
                     {
                         string fullPath = Path.Combine(CurrentDirectory, name);
                         int requestedW = (int)Math.Ceiling(stageRect.Width);
@@ -916,6 +918,8 @@ public sealed class FileCanvas : Control
                                 dh);
                             context.DrawImage(thumb, new Rect(0, 0, srcW, srcH), dest);
                             context.DrawRectangle(null, borderPen, dest, 3, 3);
+                            if (isVideo)
+                                DrawPlayOverlay(context, dest);
                             drewThumb = true;
                         }
                     }
@@ -1093,6 +1097,31 @@ public sealed class FileCanvas : Control
             if (size >= 22)
                 ctx.DrawLine(linePen, new Point(lx, y + fh * 0.78), new Point(lx + lw * 0.52, y + fh * 0.78));
         }
+    }
+
+    private static void DrawPlayOverlay(DrawingContext context, Rect dest)
+    {
+        double radius = Math.Clamp(Math.Min(dest.Width, dest.Height) * 0.22, 10.0, 28.0);
+        double cx = dest.X + dest.Width / 2.0;
+        double cy = dest.Y + dest.Height / 2.0;
+
+        var badgeBg = new SolidColorBrush(Color.FromArgb(185, 11, 16, 24));
+        var badgeBorder = new Pen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)), 1.4);
+        context.DrawEllipse(badgeBg, badgeBorder, new Point(cx, cy), radius, radius);
+
+        double triH = radius * 0.88;
+        double triW = triH * 0.86;
+        double offsetX = radius * 0.10;
+
+        var geo = new StreamGeometry();
+        using (var g = geo.Open())
+        {
+            g.BeginFigure(new Point(cx - triW * 0.45 + offsetX, cy - triH / 2.0), isFilled: true);
+            g.LineTo(new Point(cx + triW * 0.55 + offsetX, cy));
+            g.LineTo(new Point(cx - triW * 0.45 + offsetX, cy + triH / 2.0));
+            g.EndFigure(isClosed: true);
+        }
+        context.DrawGeometry(Brushes.White, null, geo);
     }
 
     private static void DrawClockIcon(DrawingContext ctx, double cx, double cy, double size, IBrush brush, bool drawBackdrop = false, IBrush? backdropBrush = null)

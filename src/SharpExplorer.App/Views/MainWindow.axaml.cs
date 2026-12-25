@@ -110,7 +110,7 @@ public sealed partial class MainWindow : Window
         LargeThumbScaleLabel.Text = $"{Canvas.LargeThumbnailScale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
         if (!demoMode)
         {
-            _thumbnails = new ThumbnailService();
+            _thumbnails = new ThumbnailService(_videoPreview);
             Canvas.Thumbnails = _thumbnails;
             SecondaryCanvas.Thumbnails = _thumbnails;
         }
@@ -2613,6 +2613,7 @@ public sealed partial class MainWindow : Window
         PreviewPaneVideoScroll.IsVisible = false;
         PreviewPaneFolderScroll.IsVisible = false;
         PreviewPaneFolderInfoHost.Children.Clear();
+        PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
         PreviewPanePlaceholder.Text = message;
         PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
@@ -2680,7 +2681,7 @@ public sealed partial class MainWindow : Window
         if (isDir)
         {
             ShowPreviewPlaceholder(name, "Folder", "", isDirectory: true, meta: null);
-            PreviewPaneFolderBigIcon.Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#F5B942" : "#D98A16"));
+            PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Top;
 
             var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
             var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
@@ -2716,41 +2717,8 @@ public sealed partial class MainWindow : Window
 
             AddFolderInfoRow("Type", "File folder");
 
-            string initialSize;
-            bool needScan = false;
-            if (targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
-            {
-                if (fs.AccessDenied)
-                    initialSize = "Access denied";
-                else if (fs.IsScanning)
-                {
-                    initialSize = $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes))} (calculating…)";
-                    needScan = true;
-                }
-                else
-                    initialSize = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
-            }
-            else
-            {
-                initialSize = "Calculating…";
-                needScan = true;
-            }
-
-            var sizeVal = AddFolderInfoRow("Size", initialSize, mono: true);
-            string modifiedStr = entry.ModifiedUtcTicks > 0
-                ? new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-                : "—";
-            string createdStr = entry.CreatedUtcTicks > 0
-                ? new DateTime(entry.CreatedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
-                : "—";
-
-            AddFolderInfoRow("Modified", modifiedStr, mono: true, topMargin: 8);
-            AddFolderInfoRow("Created", createdStr, mono: true);
-            AddFolderInfoRow("Location", tab.Path, mono: true, wrap: true);
-
-            PreviewPaneFolderScroll.IsVisible = true;
-
-            if (needScan)
+            TextBlock? sizeVal = null;
+            void StartFolderSizeCalc(TextBlock targetText)
             {
                 _ = Task.Run(async () =>
                 {
@@ -2784,10 +2752,83 @@ public sealed partial class MainWindow : Window
                     Dispatcher.UIThread.Post(() =>
                     {
                         if (!ct.IsCancellationRequested && _previewPaneOpen && PreviewPaneFolderScroll.IsVisible)
-                            sizeVal.Text = sizeText;
+                            targetText.Text = sizeText;
                     });
                 }, ct);
             }
+
+            if (targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
+            {
+                string initialSize;
+                bool needScan = false;
+                if (fs.AccessDenied)
+                    initialSize = "Access denied";
+                else if (fs.IsScanning)
+                {
+                    initialSize = $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes))} (calculating…)";
+                    needScan = true;
+                }
+                else
+                    initialSize = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
+
+                sizeVal = AddFolderInfoRow("Size", initialSize, mono: true);
+                if (needScan)
+                    StartFolderSizeCalc(sizeVal);
+            }
+            else
+            {
+                var sizeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("76,*") };
+                sizeRow.Children.Add(new TextBlock
+                {
+                    Text = "Size",
+                    FontSize = 11.5,
+                    Foreground = mutedBrush,
+                    VerticalAlignment = VerticalAlignment.Center
+                });
+
+                var sizeSlot = new Grid { VerticalAlignment = VerticalAlignment.Center };
+                var calcBtn = new Button
+                {
+                    Content = "Calculate",
+                    FontSize = 11,
+                    Padding = new Thickness(8, 2),
+                    CornerRadius = new CornerRadius(5),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                };
+                var resultText = new TextBlock
+                {
+                    IsVisible = false,
+                    FontSize = 11.5,
+                    FontFamily = new FontFamily("Consolas"),
+                    Foreground = textBrush,
+                    TextTrimming = TextTrimming.CharacterEllipsis
+                };
+                calcBtn.Click += (_, _) =>
+                {
+                    calcBtn.IsVisible = false;
+                    resultText.Text = "Calculating…";
+                    resultText.IsVisible = true;
+                    StartFolderSizeCalc(resultText);
+                };
+                sizeSlot.Children.Add(calcBtn);
+                sizeSlot.Children.Add(resultText);
+                Grid.SetColumn(sizeSlot, 1);
+                sizeRow.Children.Add(sizeSlot);
+                PreviewPaneFolderInfoHost.Children.Add(sizeRow);
+            }
+
+            string modifiedStr = entry.ModifiedUtcTicks > 0
+                ? new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : "—";
+            string createdStr = entry.CreatedUtcTicks > 0
+                ? new DateTime(entry.CreatedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : "—";
+
+            AddFolderInfoRow("Modified", modifiedStr, mono: true, topMargin: 8);
+            AddFolderInfoRow("Created", createdStr, mono: true);
+            AddFolderInfoRow("Location", tab.Path, mono: true, wrap: true);
+
+            PreviewPaneFolderScroll.IsVisible = true;
             return;
         }
 

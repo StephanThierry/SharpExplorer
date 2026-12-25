@@ -49,6 +49,7 @@ public sealed class AppSettings
     public bool SidebarDriveSpace { get; set; } = true;
     public bool SidebarDriveFree { get; set; } = false;
     public bool SidebarFolderTree { get; set; } = true;
+    [JsonIgnore]
     public bool ShowFolderSizeColumns { get; set; } = false;
     public bool ShowPreviewPane { get; set; } = false;
     public bool AddressCommands { get; set; } = true;

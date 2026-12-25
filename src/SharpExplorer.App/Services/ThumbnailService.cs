@@ -18,6 +18,7 @@ public sealed class ThumbnailService : IDisposable
     private const long MaxSourceFileBytes = 64L * 1024 * 1024;
 
     private readonly ThumbnailCache _cache;
+    private readonly VideoPreviewService? _videoPreview;
     private readonly SemaphoreSlim _limiter;
     private readonly Dictionary<ulong, LinkedListNode<BitmapEntry>> _bitmaps = [];
     private readonly LinkedList<BitmapEntry> _lru = new();
@@ -29,8 +30,9 @@ public sealed class ThumbnailService : IDisposable
 
     private sealed record BitmapEntry(ulong Key, Bitmap Bitmap);
 
-    public ThumbnailService()
+    public ThumbnailService(VideoPreviewService? videoPreview = null)
     {
+        _videoPreview = videoPreview;
         string? diskDir = null;
         try
         {
@@ -116,39 +118,73 @@ public sealed class ThumbnailService : IDisposable
                 }
                 else
                 {
-                    var fi = new FileInfo(fullPath);
-                    if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes)
+                    bool isVideo = ThumbnailCache.IsSupportedVideoExtension(Path.GetExtension(fullPath));
+                    if (isVideo)
                     {
-                        MarkFailedOnUi(key, ct);
-                        return;
+                        if (_videoPreview is null || !_videoPreview.IsAvailable || !File.Exists(fullPath))
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
+
+                        byte[]? jpeg = await _videoPreview.ExtractGridThumbnailJpegAsync(fullPath, targetWidth, ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested)
+                            return;
+
+                        if (jpeg is null || jpeg.Length == 0)
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
+
+                        using (var ms = new MemoryStream(jpeg, writable: false))
+                            decoded = new Bitmap(ms);
+
+                        try
+                        {
+                            _cache.Put(key, jpeg);
+                        }
+                        catch
+                        {
+                            // Keep in-memory bitmap even if disk cache write fails
+                        }
                     }
-
-                    using var fs = new FileStream(
-                        fullPath,
-                        FileMode.Open,
-                        FileAccess.Read,
-                        FileShare.ReadWrite | FileShare.Delete,
-                        bufferSize: 64 * 1024);
-
-                    if (ct.IsCancellationRequested)
-                        return;
-
-                    decoded = Bitmap.DecodeToWidth(fs, targetWidth, BitmapInterpolationMode.MediumQuality);
-                    if (decoded is null)
+                    else
                     {
-                        MarkFailedOnUi(key, ct);
-                        return;
-                    }
+                        var fi = new FileInfo(fullPath);
+                        if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes)
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
 
-                    try
-                    {
-                        using var saveMs = new MemoryStream();
-                        decoded.Save(saveMs);
-                        _cache.Put(key, saveMs.ToArray());
-                    }
-                    catch
-                    {
-                        // Keep in-memory bitmap even if disk cache write fails
+                        using var fs = new FileStream(
+                            fullPath,
+                            FileMode.Open,
+                            FileAccess.Read,
+                            FileShare.ReadWrite | FileShare.Delete,
+                            bufferSize: 64 * 1024);
+
+                        if (ct.IsCancellationRequested)
+                            return;
+
+                        decoded = Bitmap.DecodeToWidth(fs, targetWidth, BitmapInterpolationMode.MediumQuality);
+                        if (decoded is null)
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
+
+                        try
+                        {
+                            using var saveMs = new MemoryStream();
+                            decoded.Save(saveMs);
+                            _cache.Put(key, saveMs.ToArray());
+                        }
+                        catch
+                        {
+                            // Keep in-memory bitmap even if disk cache write fails
+                        }
                     }
                 }
 

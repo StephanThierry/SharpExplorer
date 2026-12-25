@@ -116,9 +116,9 @@ public sealed class VideoPreviewService : IDisposable
             if (_cache.TryGet(key, out cached) && cached.Length > 0)
                 return cached;
 
-            byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, timestampSeconds, ct).ConfigureAwait(false);
+            byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, timestampSeconds, FrameWidthPx, ct).ConfigureAwait(false);
             if ((jpeg is null || jpeg.Length == 0) && timestampSeconds > 0 && !ct.IsCancellationRequested)
-                jpeg = await RunFfmpegFrameAsync(fullPath, 0.0, ct).ConfigureAwait(false);
+                jpeg = await RunFfmpegFrameAsync(fullPath, 0.0, FrameWidthPx, ct).ConfigureAwait(false);
 
             if (jpeg is { Length: > 0 } && !ct.IsCancellationRequested)
             {
@@ -140,7 +140,39 @@ public sealed class VideoPreviewService : IDisposable
         }
     }
 
-    private async Task<byte[]?> RunFfmpegFrameAsync(string fullPath, double timestampSeconds, CancellationToken ct)
+    public async Task<byte[]?> ExtractGridThumbnailJpegAsync(string fullPath, int maxWidthPx, CancellationToken ct)
+    {
+        if (_disposed || string.IsNullOrEmpty(_ffmpegPath) || ct.IsCancellationRequested)
+            return null;
+
+        bool acquired = false;
+        try
+        {
+            await _frameLimiter.WaitAsync(ct).ConfigureAwait(false);
+            acquired = true;
+            if (ct.IsCancellationRequested) return null;
+
+            int width = Math.Clamp(maxWidthPx, 120, 1280);
+            byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, 3.0, width, ct).ConfigureAwait(false);
+            if ((jpeg is null || jpeg.Length == 0) && !ct.IsCancellationRequested)
+                jpeg = await RunFfmpegFrameAsync(fullPath, 0.0, width, ct).ConfigureAwait(false);
+
+            return jpeg is { Length: > 0 } ? jpeg : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (acquired && !_disposed)
+            {
+                try { _frameLimiter.Release(); } catch (ObjectDisposedException) { }
+            }
+        }
+    }
+
+    private async Task<byte[]?> RunFfmpegFrameAsync(string fullPath, double timestampSeconds, int maxWidthPx, CancellationToken ct)
     {
         if (string.IsNullOrEmpty(_ffmpegPath)) return null;
 
@@ -163,7 +195,7 @@ public sealed class VideoPreviewService : IDisposable
         psi.ArgumentList.Add("-frames:v");
         psi.ArgumentList.Add("1");
         psi.ArgumentList.Add("-vf");
-        psi.ArgumentList.Add($"scale='min({FrameWidthPx},iw)':-2");
+        psi.ArgumentList.Add($"scale='min({maxWidthPx},iw)':-2");
         psi.ArgumentList.Add("-f");
         psi.ArgumentList.Add("image2pipe");
         psi.ArgumentList.Add("-vcodec");
