@@ -65,6 +65,11 @@
   },
   "commits": [
     {
+      "sha": "6cc110e",
+      "message": "Fix transparent dialogs and redesign Settings window with grouped cards",
+      "utc": "2026-12-25T17:25:30+00:00"
+    },
+    {
       "sha": "8a07cbf",
       "message": "Add folder tree mode, right-click context menu, and TreeSize analyzer",
       "utc": "2026-12-25T17:17:00+00:00"
