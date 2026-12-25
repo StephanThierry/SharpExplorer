@@ -2880,14 +2880,15 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        bool isDir = Directory.Exists(src);
         try
         {
             await Task.Run(() =>
             {
-                if (Directory.Exists(src)) Directory.Move(src, dst);
+                if (isDir) Directory.Move(src, dst);
                 else if (File.Exists(src)) File.Move(src, dst);
             });
-            StatusMessage.Text = $"Created folder '{newName}'.";
+            StatusMessage.Text = isDir ? $"Created folder '{newName}'." : $"Created file '{newName}'.";
             if (isSecondary)
                 await LoadSecondaryAsync(tab.Path);
             else
@@ -2895,7 +2896,7 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            StatusMessage.Text = $"Could not rename folder: {ex.Message}";
+            StatusMessage.Text = $"Could not rename item: {ex.Message}";
         }
         targetCanvas.Focus();
     }
@@ -2932,10 +2933,21 @@ public sealed partial class MainWindow : Window
         InlineEditBox.Text = itemName;
         InlineEditBox.IsVisible = true;
         InlineEditBox.Focus();
+        bool isDir = tab.Catalog.GetVisibleEntry(foundIdx).IsDirectory;
         Dispatcher.UIThread.Post(() =>
         {
-            if (_inlineEditActive && InlineEditBox.IsFocused)
-                InlineEditBox.SelectAll();
+            if (!_inlineEditActive || !InlineEditBox.IsFocused) return;
+            if (!isDir)
+            {
+                int dot = itemName.LastIndexOf('.');
+                if (dot > 0)
+                {
+                    InlineEditBox.SelectionStart = 0;
+                    InlineEditBox.SelectionEnd = dot;
+                    return;
+                }
+            }
+            InlineEditBox.SelectAll();
         });
     }
 
@@ -2971,6 +2983,42 @@ public sealed partial class MainWindow : Window
         Dispatcher.UIThread.Post(() =>
         {
             BeginInlineEdit(targetCanvas, tab, isSecondary, folderName);
+        }, DispatcherPriority.Loaded);
+    }
+
+    private async Task StartNewTextFileInlineAsync(TabState tab, bool isSecondary, FileCanvas targetCanvas)
+    {
+        if (string.IsNullOrWhiteSpace(tab.Path) || !Directory.Exists(tab.Path)) return;
+
+        const string baseName = "New Text Document";
+        const string ext = ".txt";
+        string fileName = baseName + ext;
+        int n = 2;
+        while (Directory.Exists(Path.Combine(tab.Path, fileName)) || File.Exists(Path.Combine(tab.Path, fileName)))
+        {
+            fileName = $"{baseName} ({n}){ext}";
+            n++;
+        }
+
+        string fullPath = Path.Combine(tab.Path, fileName);
+        try
+        {
+            await Task.Run(() => File.WriteAllText(fullPath, ""));
+        }
+        catch (Exception ex)
+        {
+            StatusMessage.Text = $"Could not create file: {ex.Message}";
+            return;
+        }
+
+        if (isSecondary)
+            await LoadSecondaryAsync(tab.Path);
+        else
+            await NavigateToAsync(tab.Path, pushHistory: false, selectFileName: fileName);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            BeginInlineEdit(targetCanvas, tab, isSecondary, fileName);
         }, DispatcherPriority.Loaded);
     }
 
@@ -4389,7 +4437,7 @@ public sealed partial class MainWindow : Window
             menu.Items.Add(BuildMenuItem("New Folder", () => _ = StartNewFolderInlineAsync(tab, isSecondary, targetCanvas),
                 "M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.1-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z",
                 new KeyGesture(Key.N, KeyModifiers.Control | KeyModifiers.Shift)));
-            menu.Items.Add(BuildMenuItem("New Text File…", () => _ = CreateNewItemAsync(tab, isSecondary, isDirectory: false),
+            menu.Items.Add(BuildMenuItem("New Text File", () => _ = StartNewTextFileInlineAsync(tab, isSecondary, targetCanvas),
                 "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z"));
 
             menu.Items.Add(new Separator());
