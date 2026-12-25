@@ -168,6 +168,12 @@ public sealed partial class MainWindow : Window
 
         AddressBox.TextChanged += (_, _) => OnAddressTextChanged();
         AddressBox.KeyDown += OnAddressKeyDown;
+        AddressBox.GotFocus += (_, _) => Dispatcher.UIThread.Post(() =>
+        {
+            if (AddressBox.IsFocused)
+                AddressBox.SelectAll();
+        });
+        AddressBox.AddHandler(PointerPressedEvent, OnAddressPointerPressedTunnel, RoutingStrategies.Tunnel);
         FilterBox.TextChanged += (_, _) => ApplyFilter();
 
         Canvas.ItemActivated += OnItemActivated;
@@ -1673,6 +1679,16 @@ public sealed partial class MainWindow : Window
         }
 
         SuggestPanel.IsVisible = true;
+    }
+
+    private void OnAddressPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+    {
+        if (!AddressBox.IsFocused && e.GetCurrentPoint(AddressBox).Properties.IsLeftButtonPressed)
+        {
+            AddressBox.Focus();
+            AddressBox.SelectAll();
+            e.Handled = true;
+        }
     }
 
     private void OnAddressKeyDown(object? sender, KeyEventArgs e)
