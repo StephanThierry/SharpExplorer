@@ -59,6 +59,9 @@ public sealed partial class MainWindow : Window
     private bool _recursiveSearchActive;
     private CancellationTokenSource? _suggestCts;
     private IncrementalWatcher? _watcher;
+    private bool _silentRefreshInFlight;
+    private long _lastSilentRefreshTick;
+    private long _lastGitRefreshTick;
     private string? _suppressedAddressText;
     private bool _isDark = true;
     private bool _updatingScrollBar;
@@ -386,18 +389,97 @@ public sealed partial class MainWindow : Window
         if (_demoMode || !OperatingSystem.IsWindows() || !Directory.Exists(directoryPath)) return;
         try
         {
-            _watcher = new IncrementalWatcher(directoryPath, (_, _) =>
+            _watcher = new IncrementalWatcher(directoryPath, (changedNames, needsFullRescan) =>
             {
+                if (!needsFullRescan && changedNames is { Count: > 0 })
+                {
+                    bool onlyGit = true;
+                    for (int i = 0; i < changedNames.Count; i++)
+                    {
+                        if (!string.Equals(changedNames[i], ".git", StringComparison.OrdinalIgnoreCase))
+                        {
+                            onlyGit = false;
+                            break;
+                        }
+                    }
+                    if (onlyGit) return;
+                }
+
                 Dispatcher.UIThread.Post(() =>
                 {
+                    if (_recursiveSearchActive) return;
                     if (string.Equals(ActiveTab.Path, directoryPath, StringComparison.OrdinalIgnoreCase))
-                        _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                        _ = RefreshCurrentFolderSilentlyAsync(directoryPath);
                 });
-            });
+            }, TimeSpan.FromMilliseconds(350));
         }
         catch
         {
             // Ignore folders that reject watcher handles
+        }
+    }
+
+    private async Task RefreshCurrentFolderSilentlyAsync(string directoryPath)
+    {
+        if (_silentRefreshInFlight) return;
+        long now = Environment.TickCount64;
+        if (now - _lastSilentRefreshTick < 1000) return;
+
+        _silentRefreshInFlight = true;
+        _lastSilentRefreshTick = now;
+
+        try
+        {
+            var batches = new List<DirectoryEntryData>();
+            var res = await _platform.FileEnumerator.EnumerateDirectoryAsync(directoryPath, batch =>
+            {
+                lock (batches) batches.AddRange(batch);
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            if (!res.Succeeded) return;
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                var tab = ActiveTab;
+                if (_recursiveSearchActive || !string.Equals(tab.Path, directoryPath, StringComparison.OrdinalIgnoreCase))
+                    return;
+
+                string? selectedName = Canvas.GetSelectedName();
+                double scrollOffset = Canvas.ScrollOffset;
+
+                tab.Catalog.Clear();
+                foreach (var e in batches)
+                    tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
+
+                tab.Catalog.Sort(tab.SortSpec);
+                tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+                Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(directoryPath));
+
+                if (!string.IsNullOrEmpty(selectedName))
+                {
+                    for (int i = 0; i < tab.Catalog.VisibleCount; i++)
+                    {
+                        ref readonly var ve = ref tab.Catalog.GetVisibleEntry(i);
+                        if (tab.Catalog.GetNameSpan(in ve).Equals(selectedName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                        {
+                            Canvas.SelectIndex(i, ensureVisible: false);
+                            break;
+                        }
+                    }
+                }
+                Canvas.ScrollOffset = scrollOffset;
+                UpdateStatusBar();
+
+                if (!_demoMode && Environment.TickCount64 - _lastGitRefreshTick >= 5000)
+                {
+                    _lastGitRefreshTick = Environment.TickCount64;
+                    _ = RefreshGitBadgesAsync(directoryPath);
+                }
+            });
+        }
+        finally
+        {
+            _silentRefreshInFlight = false;
         }
     }
 
@@ -1674,7 +1756,10 @@ public sealed partial class MainWindow : Window
             if (_settings.SidebarFolderTree) RenderDrives();
             StartIntegratedSizeScan(normalized);
             if (!_demoMode)
+            {
+                _lastGitRefreshTick = Environment.TickCount64;
                 _ = RefreshGitBadgesAsync(normalized);
+            }
         });
     }
 
@@ -1712,7 +1797,7 @@ public sealed partial class MainWindow : Window
                 if (string.IsNullOrWhiteSpace(rootRaw)) return null;
                 string repoRoot = Path.GetFullPath(rootRaw.Trim());
 
-                string? porcelain = RunGit($"-C \"{directoryPath}\" status --porcelain --untracked-files=normal");
+                string? porcelain = RunGit($"--no-optional-locks -C \"{directoryPath}\" status --porcelain --untracked-files=normal");
                 if (porcelain is null) return null;
 
                 var parsed = ExplorerUtilities.ParseGitPorcelainStatus(porcelain);
