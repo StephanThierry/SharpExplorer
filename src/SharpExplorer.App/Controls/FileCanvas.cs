@@ -56,6 +56,7 @@ public sealed class FileCanvas : Control
     private Color? _selectionBgOverride;
     private ViewMode _viewMode = ViewMode.Details;
     private ThumbnailSize _gridThumbnailSize = ThumbnailSize.Large;
+    private double _largeThumbnailScale = 1.0;
     private GroupByMode _groupBy = GroupByMode.None;
     private List<GroupHeader> _groups = [];
 
@@ -102,6 +103,7 @@ public sealed class FileCanvas : Control
     }
     public event Action? NavigateUpRequested;
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
+    public event Action<double>? LargeThumbnailScaleChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
 
     public FileCanvas()
@@ -159,6 +161,20 @@ public sealed class FileCanvas : Control
         }
     }
 
+    public double LargeThumbnailScale
+    {
+        get => _largeThumbnailScale;
+        set
+        {
+            double clamped = Math.Clamp(value, 1.0, 3.5);
+            if (Math.Abs(_largeThumbnailScale - clamped) < 0.005) return;
+            _largeThumbnailScale = clamped;
+            ScrollOffset = _scrollOffset;
+            LargeThumbnailScaleChanged?.Invoke(_largeThumbnailScale);
+            InvalidateVisual();
+        }
+    }
+
     private bool IsGridMode => _viewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos;
     private bool IsListMode => _viewMode == ViewMode.GridList;
 
@@ -181,7 +197,11 @@ public sealed class FileCanvas : Control
         {
             ThumbnailSize.Small => (112.0, 104.0, 56.0, 46.0),
             ThumbnailSize.Medium => (152.0, 142.0, 84.0, 70.0),
-            _ => (200.0, 186.0, 118.0, 100.0),
+            _ => (
+                Math.Min(200.0 * _largeThumbnailScale, Math.Max(200.0, availWidth - pad * 2)),
+                118.0 * _largeThumbnailScale + 68.0,
+                118.0 * _largeThumbnailScale,
+                Math.Min(118.0 * _largeThumbnailScale - 18.0, 100.0 * Math.Min(_largeThumbnailScale, 2.2))),
         };
         if (_viewMode == ViewMode.GridPhotos)
         {
@@ -877,7 +897,8 @@ public sealed class FileCanvas : Control
                         && ThumbnailCache.IsSupportedImageExtension(ext))
                     {
                         string fullPath = Path.Combine(CurrentDirectory, name);
-                        if (Thumbnails.TryGetOrRequest(fullPath, entry.ModifiedUtcTicks, () => InvalidateVisual(), out var thumb)
+                        int requestedW = (int)Math.Ceiling(stageRect.Width);
+                        if (Thumbnails.TryGetOrRequest(fullPath, entry.ModifiedUtcTicks, requestedW, () => InvalidateVisual(), out var thumb)
                             && thumb is not null
                             && thumb.PixelSize.Width > 0
                             && thumb.PixelSize.Height > 0)
@@ -1438,8 +1459,26 @@ public sealed class FileCanvas : Control
         HoverChanged?.Invoke(-1, default);
         if (IsGridMode && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
-            int cur = (int)_gridThumbnailSize + (e.Delta.Y > 0 ? 1 : -1);
-            GridThumbnailSize = (ThumbnailSize)Math.Clamp(cur, 0, 2);
+            if (_gridThumbnailSize == ThumbnailSize.Large)
+            {
+                if (e.Delta.Y > 0)
+                {
+                    LargeThumbnailScale = Math.Round(_largeThumbnailScale + 0.25, 2);
+                }
+                else if (_largeThumbnailScale > 1.01)
+                {
+                    LargeThumbnailScale = Math.Round(_largeThumbnailScale - 0.25, 2);
+                }
+                else
+                {
+                    GridThumbnailSize = ThumbnailSize.Medium;
+                }
+            }
+            else
+            {
+                int cur = (int)_gridThumbnailSize + (e.Delta.Y > 0 ? 1 : -1);
+                GridThumbnailSize = (ThumbnailSize)Math.Clamp(cur, 0, 2);
+            }
             e.Handled = true;
             return;
         }

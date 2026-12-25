@@ -7,12 +7,13 @@ namespace SharpExplorer.App.Services;
 /// <summary>
 /// Non-blocking, NativeAOT-safe image thumbnail loader backed by `ThumbnailCache`
 /// (in-memory LRU + persistent FNV-1a disk cache in `%LocalAppData%\SharpExplorer\thumbs`).
-/// Decodes one cached 220px-wide thumbnail per image so switching Small/Medium/Large Grid sizes
-/// never re-reads large files over SMB/NAS.
+/// Uses two progressive decode tiers (`240px` standard, `720px` high-res) so zooming the
+/// Large Icon Grid up to 3.5x stays crisp with zero flicker.
 /// </summary>
 public sealed class ThumbnailService : IDisposable
 {
-    public const int DecodeWidthPx = 220;
+    public const int StandardWidthPx = 240;
+    public const int HighResWidthPx = 720;
     private const int MaxBitmaps = 320;
     private const long MaxSourceFileBytes = 64L * 1024 * 1024;
 
@@ -42,7 +43,7 @@ public sealed class ThumbnailService : IDisposable
             diskDir = null;
         }
 
-        _cache = new ThumbnailCache(maxMemoryBytes: 32L * 1024 * 1024, diskCacheDir: diskDir);
+        _cache = new ThumbnailCache(maxMemoryBytes: 64L * 1024 * 1024, diskCacheDir: diskDir);
         _limiter = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
     }
 
@@ -57,16 +58,22 @@ public sealed class ThumbnailService : IDisposable
     }
 
     /// <summary>
-    /// UI-thread lookup: returns `true` with `bitmap` if already decoded in memory; otherwise
-    /// schedules bounded background decoding/caching and calls `onReady` on the UI thread.
+    /// UI-thread lookup: returns the best cached bitmap immediately if available (using the
+    /// `240px` standard preview as a progressive placeholder while a `720px` version decodes).
     /// </summary>
-    public bool TryGetOrRequest(string fullPath, long modifiedUtcTicks, Action onReady, out Bitmap? bitmap)
+    public bool TryGetOrRequest(
+        string fullPath,
+        long modifiedUtcTicks,
+        int requestedWidthPx,
+        Action onReady,
+        out Bitmap? bitmap)
     {
         bitmap = null;
         if (_disposed || string.IsNullOrWhiteSpace(fullPath))
             return false;
 
-        ulong key = ThumbnailCache.ComputeKey(fullPath, modifiedUtcTicks, DecodeWidthPx);
+        int targetWidth = requestedWidthPx > StandardWidthPx ? HighResWidthPx : StandardWidthPx;
+        ulong key = ThumbnailCache.ComputeKey(fullPath, modifiedUtcTicks, targetWidth);
         if (_bitmaps.TryGetValue(key, out var node))
         {
             _lru.Remove(node);
@@ -75,8 +82,20 @@ public sealed class ThumbnailService : IDisposable
             return true;
         }
 
+        // Progressive fallback: show cached 240px preview while crisp 720px version decodes
+        bool hasFallback = false;
+        if (targetWidth == HighResWidthPx)
+        {
+            ulong stdKey = ThumbnailCache.ComputeKey(fullPath, modifiedUtcTicks, StandardWidthPx);
+            if (_bitmaps.TryGetValue(stdKey, out var stdNode))
+            {
+                bitmap = stdNode.Value.Bitmap;
+                hasFallback = true;
+            }
+        }
+
         if (_failed.Contains(key) || !_inFlight.Add(key))
-            return false;
+            return hasFallback;
 
         var ct = _cts.Token;
         _ = Task.Run(async () =>
@@ -114,7 +133,7 @@ public sealed class ThumbnailService : IDisposable
                     if (ct.IsCancellationRequested)
                         return;
 
-                    decoded = Bitmap.DecodeToWidth(fs, DecodeWidthPx, BitmapInterpolationMode.MediumQuality);
+                    decoded = Bitmap.DecodeToWidth(fs, targetWidth, BitmapInterpolationMode.MediumQuality);
                     if (decoded is null)
                     {
                         MarkFailedOnUi(key, ct);
@@ -177,7 +196,7 @@ public sealed class ThumbnailService : IDisposable
             }
         }, CancellationToken.None);
 
-        return false;
+        return hasFallback;
     }
 
     private void MarkFailedOnUi(ulong key, CancellationToken ct)

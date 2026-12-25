@@ -85,4 +85,13 @@ public sealed class Win32PlatformTests
         Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("zip"));
         Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(""));
     }
+
+    [Fact]
+    public void AppSettings_LargeThumbnailScaleDefaultsAndClones()
+    {
+        var s = new SharpExplorer.Core.Settings.AppSettings();
+        Assert.Equal(1.0, s.LargeThumbnailScale);
+        s.LargeThumbnailScale = 3.0;
+        Assert.Equal(3.0, s.Clone().LargeThumbnailScale);
+    }
 }

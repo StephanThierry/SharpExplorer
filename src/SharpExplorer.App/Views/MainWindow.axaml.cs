@@ -98,6 +98,10 @@ public sealed partial class MainWindow : Window
         Canvas.RowHeight = settings.DetailsRowHeight;
         Canvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
         SecondaryCanvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
+        Canvas.LargeThumbnailScale = settings.LargeThumbnailScale;
+        SecondaryCanvas.LargeThumbnailScale = settings.LargeThumbnailScale;
+        LargeThumbSlider.Value = Canvas.LargeThumbnailScale;
+        LargeThumbScaleLabel.Text = $"{Canvas.LargeThumbnailScale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
         if (!demoMode)
         {
             _thumbnails = new ThumbnailService();
@@ -146,6 +150,23 @@ public sealed partial class MainWindow : Window
         {
             SecondaryCanvas.GridThumbnailSize = sz;
             UpdateViewButtonsState();
+        };
+        Canvas.LargeThumbnailScaleChanged += scale =>
+        {
+            SecondaryCanvas.LargeThumbnailScale = scale;
+            if (Math.Abs(LargeThumbSlider.Value - scale) >= 0.01)
+                LargeThumbSlider.Value = scale;
+            LargeThumbScaleLabel.Text = $"{scale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
+            _settings.LargeThumbnailScale = scale;
+            if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+        };
+        LargeThumbSlider.PropertyChanged += (_, e) =>
+        {
+            if (e.Property != Slider.ValueProperty) return;
+            double v = Math.Clamp(LargeThumbSlider.Value, 1.0, 3.5);
+            LargeThumbScaleLabel.Text = $"{v.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
+            Canvas.LargeThumbnailScale = v;
+            SecondaryCanvas.LargeThumbnailScale = v;
         };
         FolderSizeToggleButton.Click += (_, _) => ToggleFolderSizeColumns();
         DualPaneButton.Click += (_, _) => ToggleDualPane();
@@ -891,6 +912,7 @@ public sealed partial class MainWindow : Window
         Apply(ViewGridSmallButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Small);
         Apply(ViewGridMediumButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Medium);
         Apply(ViewGridLargeButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Large);
+        LargeThumbSliderPanel.IsVisible = isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Large;
     }
 
     private void ToggleTheme()
