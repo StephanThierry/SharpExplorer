@@ -68,6 +68,7 @@ public sealed partial class MainWindow : Window
     private ContextMenu? _activeContextMenu;
     private CancellationTokenSource? _sizeScanCts;
     private FolderSizeNode? _sizeScanRoot;
+    private readonly Dictionary<string, FolderSizeNode> _sizeNodeCache = new(StringComparer.OrdinalIgnoreCase);
     private DispatcherTimer? _sizeScanTimer;
     private readonly Stopwatch _sizeScanSw = new();
     private string _sizeScanPath = "";
@@ -214,6 +215,7 @@ public sealed partial class MainWindow : Window
         UpButton.Click += (_, _) => GoUp();
         RefreshButton.Click += (_, _) =>
         {
+            _sizeNodeCache.Remove(NormalizeSizeCacheKey(ActiveTab.Path));
             _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
             _ = RefreshDrivesAsync();
         };
@@ -2102,7 +2104,6 @@ public sealed partial class MainWindow : Window
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
-        StartIntegratedSizeScan(tab.Path);
     }
 
     private void OnFilterKeyDown(object? sender, KeyEventArgs e)
@@ -3036,6 +3037,7 @@ public sealed partial class MainWindow : Window
                         var root = FolderSizeScanner.CreateRoot(fullPath);
                         await FolderSizeScanner.ScanAsync(root, ct).ConfigureAwait(false);
                         if (ct.IsCancellationRequested) return;
+                        CacheFolderSizeTree(root);
 
                         if (root.AccessDenied && root.LogicalBytes == 0 && root.FileCount == 0 && root.FolderCount == 0)
                             sizeText = "Access denied";
@@ -3067,7 +3069,14 @@ public sealed partial class MainWindow : Window
 
             string initialSize;
             bool needScan = false;
-            if (targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
+            FolderSizeNode? cachedPreviewNode = null;
+            if (!targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
+            {
+                lock (_sizeNodeCache)
+                    _sizeNodeCache.TryGetValue(NormalizeSizeCacheKey(fullPath), out cachedPreviewNode);
+            }
+
+            if (targetCanvas.TryGetFolderSizeOverlay(name, out fs))
             {
                 if (fs.AccessDenied)
                     initialSize = "Access denied";
@@ -3078,6 +3087,15 @@ public sealed partial class MainWindow : Window
                 }
                 else
                     initialSize = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
+            }
+            else if (cachedPreviewNode is not null && !cachedPreviewNode.IsScanning)
+            {
+                if (cachedPreviewNode.AccessDenied && cachedPreviewNode.LogicalBytes == 0 && cachedPreviewNode.FileCount == 0)
+                    initialSize = "Access denied";
+                else if (cachedPreviewNode.FileCount == 0 && cachedPreviewNode.FolderCount == 0 && cachedPreviewNode.LogicalBytes == 0)
+                    initialSize = "0 B (empty)";
+                else
+                    initialSize = $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, cachedPreviewNode.LogicalBytes))} ({cachedPreviewNode.FileCount:N0} files, {cachedPreviewNode.FolderCount:N0} folders)";
             }
             else
             {
@@ -3471,6 +3489,65 @@ public sealed partial class MainWindow : Window
         _sizeScanPath = "";
     }
 
+    private static string NormalizeSizeCacheKey(string path) => path.Replace('/', '\\').TrimEnd('\\');
+
+    private void CacheFolderSizeTree(FolderSizeNode root)
+    {
+        const int maxCacheEntries = 25_000;
+        var entries = new List<(string Key, FolderSizeNode Node)>();
+        var stack = new Stack<FolderSizeNode>();
+        stack.Push(root);
+        while (stack.Count > 0 && entries.Count < maxCacheEntries)
+        {
+            var cur = stack.Pop();
+            if (cur.IsFile || cur.IsFilesGroup || string.IsNullOrWhiteSpace(cur.FullPath))
+                continue;
+            entries.Add((NormalizeSizeCacheKey(cur.FullPath), cur));
+            var children = cur.GetChildrenSnapshot();
+            for (int i = 0; i < children.Count; i++)
+            {
+                var c = children[i];
+                if (!c.IsFile && !c.IsFilesGroup)
+                    stack.Push(c);
+            }
+        }
+
+        if (entries.Count == 0) return;
+        lock (_sizeNodeCache)
+        {
+            if (_sizeNodeCache.Count + entries.Count > maxCacheEntries)
+                _sizeNodeCache.Clear();
+            for (int i = 0; i < entries.Count; i++)
+                _sizeNodeCache[entries[i].Key] = entries[i].Node;
+        }
+    }
+
+    private void ApplyCachedFolderSizeNode(FolderSizeNode cached)
+    {
+        var overlayMap = new Dictionary<string, FolderSizeOverlay>(StringComparer.OrdinalIgnoreCase);
+        var sizeMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var children = cached.GetChildrenSnapshot();
+        for (int i = 0; i < children.Count; i++)
+        {
+            var c = children[i];
+            if (c.IsFilesGroup || c.IsFile) continue;
+            overlayMap[c.Name] = new FolderSizeOverlay(c.LogicalBytes, c.AllocatedBytes, IsScanning: false, c.AccessDenied);
+            sizeMap[c.Name] = c.LogicalBytes;
+        }
+
+        ActiveTab.Catalog.ApplyFolderSizes(sizeMap);
+        if (ActiveTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
+        {
+            ActiveTab.Catalog.Sort(ActiveTab.SortSpec);
+            ActiveTab.Catalog.ApplyFilter(ActiveTab.Filter, recompile: false);
+        }
+
+        long totalBytes = cached.LogicalBytes;
+        Canvas.SetFolderSizes(overlayMap, totalBytes);
+        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        StatusMessage.Text = $"Folder sizes (cached): {DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, totalBytes))}  ·  {cached.FileCount:N0} files";
+    }
+
     private void StartIntegratedSizeScan(string dirPath)
     {
         StopIntegratedSizeScan();
@@ -3478,6 +3555,15 @@ public sealed partial class MainWindow : Window
         {
             Canvas.SetFolderSizes(null, 0);
             return;
+        }
+
+        lock (_sizeNodeCache)
+        {
+            if (_sizeNodeCache.TryGetValue(NormalizeSizeCacheKey(dirPath), out var cached) && !cached.IsScanning)
+            {
+                ApplyCachedFolderSizeNode(cached);
+                return;
+            }
         }
 
         var root = FolderSizeScanner.CreateRoot(dirPath);
@@ -3558,6 +3644,9 @@ public sealed partial class MainWindow : Window
         long totalBytes = root.LogicalBytes;
         Canvas.SetFolderSizes(overlayMap, totalBytes);
         Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+
+        if (isFinal)
+            CacheFolderSizeTree(root);
 
         StatusMessage.Text = isFinal
             ? $"Folder sizes: {DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, totalBytes))}  ·  {root.FileCount:N0} files  ·  {_sizeScanSw.Elapsed.TotalSeconds:0.0} s"
