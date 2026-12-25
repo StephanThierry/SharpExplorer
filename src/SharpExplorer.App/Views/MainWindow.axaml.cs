@@ -3138,6 +3138,63 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension(ext))
+        {
+            Color currentColor = Color.Parse(_isDark ? "#E6EDF3" : "#18202B");
+            _ = Task.Run(async () =>
+            {
+                Bitmap? bmp = null;
+                string? err = null;
+                try
+                {
+                    if (!File.Exists(fullPath))
+                        err = "File not available on disk.";
+                    else
+                        bmp = await Dispatcher.UIThread.InvokeAsync(() => SvgRasterizer.RenderFileToBitmap(fullPath, 960, currentColor));
+                }
+                catch (Exception ex)
+                {
+                    err = $"SVG preview unavailable: {ex.Message}";
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    bmp?.Dispose();
+                    return;
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_previewPaneOpen)
+                    {
+                        bmp?.Dispose();
+                        return;
+                    }
+                    if (bmp is not null)
+                    {
+                        DisposePreviewPaneBitmap();
+                        _previewPaneBitmap = bmp;
+                        PreviewPaneImage.Source = bmp;
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneFolderScroll.IsVisible = false;
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPaneImage.IsVisible = true;
+                    }
+                    else
+                    {
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPanePlaceholder.Text = err ?? "SVG preview unavailable.";
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPanePlaceholder.IsVisible = true;
+                    }
+                });
+            }, ct);
+            return;
+        }
+
         if (SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(ext))
         {
             _ = Task.Run(() =>

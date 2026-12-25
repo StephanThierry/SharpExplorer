@@ -891,7 +891,7 @@ public sealed class FileCanvas : Control
                 else
                 {
                     bool drewThumb = false;
-                    bool isImage = ThumbnailCache.IsSupportedImageExtension(ext);
+                    bool isImage = ThumbnailCache.IsSupportedImageExtension(ext) || ThumbnailCache.IsSvgExtension(ext);
                     bool isVideo = !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
                     if (!entry.IsCloudPlaceholder
                         && Thumbnails is not null

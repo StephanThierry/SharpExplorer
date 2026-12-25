@@ -118,8 +118,44 @@ public sealed class ThumbnailService : IDisposable
                 }
                 else
                 {
-                    bool isVideo = ThumbnailCache.IsSupportedVideoExtension(Path.GetExtension(fullPath));
-                    if (isVideo)
+                    bool isSvg = ThumbnailCache.IsSvgExtension(Path.GetExtension(fullPath));
+                    bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(Path.GetExtension(fullPath));
+                    if (isSvg)
+                    {
+                        if (!File.Exists(fullPath))
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
+
+                        var svgBitmap = await Dispatcher.UIThread.InvokeAsync(() =>
+                            SvgRasterizer.RenderFileToBitmap(fullPath, targetWidth, Avalonia.Media.Color.Parse("#60A5FA")));
+
+                        if (svgBitmap is null)
+                        {
+                            MarkFailedOnUi(key, ct);
+                            return;
+                        }
+
+                        if (ct.IsCancellationRequested)
+                        {
+                            svgBitmap.Dispose();
+                            return;
+                        }
+
+                        decoded = svgBitmap;
+                        try
+                        {
+                            using var saveMs = new MemoryStream();
+                            decoded.Save(saveMs);
+                            _cache.Put(key, saveMs.ToArray());
+                        }
+                        catch
+                        {
+                            // Keep in-memory bitmap even if disk cache write fails
+                        }
+                    }
+                    else if (isVideo)
                     {
                         if (_videoPreview is null || !_videoPreview.IsAvailable || !File.Exists(fullPath))
                         {

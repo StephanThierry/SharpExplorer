@@ -192,4 +192,14 @@ public sealed class Win32PlatformTests
         Assert.Equal(1080, xcfH);
         Assert.Equal("RGB", xcfMode);
     }
+
+    [Fact]
+    public void ThumbnailCache_RecognizesSvgExtensions()
+    {
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension("svg"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension(".SVG"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension(".svgz"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension("png"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension("pdf"));
+    }
 }

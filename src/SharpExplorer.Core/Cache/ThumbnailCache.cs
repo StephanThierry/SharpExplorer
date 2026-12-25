@@ -35,6 +35,12 @@ public sealed class ThumbnailCache
             "jpg" or "jpeg" or "png" or "webp" or "bmp" or "gif" or "ico" or "jfif";
     }
 
+    public static bool IsSvgExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return false;
+        return ext.TrimStart('.').ToLowerInvariant() is "svg" or "svgz";
+    }
+
     public static bool IsSupportedVideoExtension(string? ext)
     {
         if (string.IsNullOrWhiteSpace(ext)) return false;
