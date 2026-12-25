@@ -367,7 +367,8 @@ public static class AppDialogs
         AppSettings settings,
         bool isDark,
         Action? onCancel,
-        Action? onSave)
+        Action? onSave,
+        Action<PointerPressedEventArgs>? onHeaderPressed = null)
     {
         var bg = ResolveThemeBrushForDark("SeBg", isDark);
         var surface = ResolveThemeBrushForDark("SeSurface", isDark);
@@ -526,9 +527,17 @@ public static class AppDialogs
             Background = surface,
             BorderBrush = border,
             BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(20, 14),
+            Padding = onHeaderPressed is not null ? new Thickness(20, 14, 140, 14) : new Thickness(20, 14),
             Child = headerGrid
         };
+        if (onHeaderPressed is not null)
+        {
+            headerBorder.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(headerBorder).Properties.IsLeftButtonPressed)
+                    onHeaderPressed(e);
+            };
+        }
 
         // Footer bar
         var footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,8,Auto") };
@@ -630,9 +639,13 @@ public static class AppDialogs
             settings,
             IsDarkActive(owner),
             onCancel: () => dlg?.Close(),
-            onSave: () => { saved = true; dlg?.Close(); });
+            onSave: () => { saved = true; dlg?.Close(); },
+            onHeaderPressed: e => dlg?.BeginMoveDrag(e));
 
         dlg = CreateStyledDialog("Settings — SharpExplorer", 650, 620, content, owner, canResize: true, padding: new Thickness(0));
+        dlg.ExtendClientAreaToDecorationsHint = true;
+        dlg.ExtendClientAreaChromeHints = Avalonia.Platform.ExtendClientAreaChromeHints.PreferSystemChrome;
+        dlg.ExtendClientAreaTitleBarHeightHint = 64;
         dlg.MinWidth = 540;
         dlg.MinHeight = 460;
         dlg.KeyDown += (_, e) =>
