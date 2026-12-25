@@ -2576,10 +2576,11 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
             }
         }
-        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.V && _clipboard is { } clip)
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.V && _clipboard is { } clip && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
         {
+            string dstDir = _secondaryActive && _dualPaneOpen ? _secondaryTab.Path : ActiveTab.Path;
             var kind = clip.IsCut ? TransferKind.Move : TransferKind.Copy;
-            _ = StartTransferAsync(kind, clip.Paths, ActiveTab.Path);
+            _ = StartTransferAsync(kind, clip.Paths, dstDir);
             if (clip.IsCut) _clipboard = null;
             e.Handled = true;
         }
@@ -2613,14 +2614,16 @@ public sealed partial class MainWindow : Window
                 _ = AppDialogs.ShowNoticeAsync(this, "Compare Folders", "Open Dual Pane (F3) with two local folders to compare them.");
             e.Handled = true;
         }
-        else if (e.Key == Key.Delete && !AddressBox.IsFocused && !FilterBox.IsFocused)
+        else if (e.Key == Key.Delete && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
         {
-            QueueDeleteSelected();
+            bool useSec = _secondaryActive && _dualPaneOpen;
+            QueueDeleteItem(useSec ? SecondaryCanvas : Canvas, useSec ? _secondaryTab : ActiveTab, useSec);
             e.Handled = true;
         }
-        else if (e.Key == Key.F2)
+        else if (e.Key == Key.F2 && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
         {
-            _ = RenameSelectedAsync();
+            bool useSec = _secondaryActive && _dualPaneOpen;
+            _ = RenameItemAsync(useSec ? SecondaryCanvas : Canvas, useSec ? _secondaryTab : ActiveTab, useSec);
             e.Handled = true;
         }
         else if (e.Key == Key.F3)
@@ -4298,14 +4301,18 @@ public sealed partial class MainWindow : Window
             menu.Items.Add(new Separator());
             menu.Items.Add(BuildMenuItem("Cut", () =>
             {
-                _clipboard = ([fullPath], true);
-                StatusMessage.Text = $"Cut {name}";
+                var selNames = targetCanvas.GetSelectedNames();
+                var paths = selNames.Count > 0 ? selNames.Select(n => Path.Combine(tab.Path, n)).ToList() : [fullPath];
+                _clipboard = (paths, true);
+                StatusMessage.Text = paths.Count == 1 ? $"Cut {Path.GetFileName(paths[0])}" : $"Cut {paths.Count} items";
             }, "M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2z",
                 new KeyGesture(Key.X, KeyModifiers.Control)));
             menu.Items.Add(BuildMenuItem("Copy", () =>
             {
-                _clipboard = ([fullPath], false);
-                StatusMessage.Text = $"Copied {name}";
+                var selNames = targetCanvas.GetSelectedNames();
+                var paths = selNames.Count > 0 ? selNames.Select(n => Path.Combine(tab.Path, n)).ToList() : [fullPath];
+                _clipboard = (paths, false);
+                StatusMessage.Text = paths.Count == 1 ? $"Copied {Path.GetFileName(paths[0])}" : $"Copied {paths.Count} items";
             }, "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
                 new KeyGesture(Key.C, KeyModifiers.Control)));
 
