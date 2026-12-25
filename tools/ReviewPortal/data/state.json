@@ -65,6 +65,11 @@
   },
   "commits": [
     {
+      "sha": "e3014f5",
+      "message": "Rename to Folder Size Analyzer and integrate size columns into Details view",
+      "utc": "2026-12-25T17:38:00+00:00"
+    },
+    {
       "sha": "6cc110e",
       "message": "Fix transparent dialogs and redesign Settings window with grouped cards",
       "utc": "2026-12-25T17:25:30+00:00"
