@@ -17,6 +17,7 @@
         <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" Margin="0,0,0,4">
           <Button x:Name="NewTabButton" Content="+ Tab" Padding="10,3" FontSize="12" CornerRadius="6" />
           <Button x:Name="ViewModeButton" Content="Details / Grid" Padding="10,3" FontSize="12" CornerRadius="6" />
+          <Button x:Name="TileSizeButton" Content="Size: Large" Padding="10,3" FontSize="12" CornerRadius="6" IsVisible="False" />
           <Button x:Name="DualPaneButton" Content="Dual Pane" Padding="10,3" FontSize="12" CornerRadius="6" />
           <Button x:Name="BulkRenameButton" Content="Bulk Rename" Padding="10,3" FontSize="12" CornerRadius="6" />
           <Button x:Name="SettingsButton" Content="Settings" Padding="10,3" FontSize="12" CornerRadius="6" />
@@ -68,7 +69,7 @@
             </StackPanel>
             <StackPanel Spacing="2">
               <TextBlock Text="DRIVES" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SeMuted}" Margin="8,0,0,4" />
-              <StackPanel x:Name="DrivesHost" Spacing="2" />
+              <StackPanel x:Name="DrivesHost" Spacing="6" />
             </StackPanel>
           </StackPanel>
         </ScrollViewer>

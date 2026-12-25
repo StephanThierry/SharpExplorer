@@ -97,6 +97,19 @@ public sealed partial class MainWindow : Window
             Canvas.ViewMode = next;
             SecondaryCanvas.ViewMode = next;
             _settings.DefaultView = next;
+            TileSizeButton.IsVisible = next != ViewMode.Details;
+        };
+        TileSizeButton.Click += (_, _) =>
+        {
+            var nextSize = Canvas.GridThumbnailSize switch
+            {
+                ThumbnailSize.Small => ThumbnailSize.Medium,
+                ThumbnailSize.Medium => ThumbnailSize.Large,
+                _ => ThumbnailSize.Small,
+            };
+            Canvas.GridThumbnailSize = nextSize;
+            SecondaryCanvas.GridThumbnailSize = nextSize;
+            TileSizeButton.Content = $"Size: {nextSize}";
         };
         DualPaneButton.Click += (_, _) => ToggleDualPane();
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
@@ -520,7 +533,9 @@ public sealed partial class MainWindow : Window
         _settings.Theme = _isDark ? ThemePreference.Dark : ThemePreference.Light;
         App.ApplyTheme(_settings.Theme);
         Canvas.IsDarkTheme = _isDark;
+        SecondaryCanvas.IsDarkTheme = _isDark;
         RenderTabs();
+        BuildQuickAccess();
         RenderDrives();
     }
 
@@ -626,17 +641,21 @@ public sealed partial class MainWindow : Window
         if (string.IsNullOrEmpty(docs)) docs = Path.Combine(home, "Documents");
         string downloads = Path.Combine(home, "Downloads");
 
-        AddSidebarItem(QuickAccessHost, "Home", home, null);
-        AddSidebarItem(QuickAccessHost, "Desktop", desktop, null);
-        AddSidebarItem(QuickAccessHost, "Documents", docs, null);
-        AddSidebarItem(QuickAccessHost, "Downloads", downloads, null);
+        AddSidebarItem(QuickAccessHost, "Home", home, null,
+            "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z");
+        AddSidebarItem(QuickAccessHost, "Desktop", desktop, null,
+            "M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7l-2 3v1h8v-1l-2-3h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z");
+        AddSidebarItem(QuickAccessHost, "Documents", docs, null,
+            "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
+        AddSidebarItem(QuickAccessHost, "Downloads", downloads, null,
+            "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z");
     }
 
-    private void AddSidebarItem(StackPanel host, string label, string path, string? subText)
+    private void AddSidebarItem(StackPanel host, string label, string path, string? subText, string? iconPath = null)
     {
         if (string.IsNullOrEmpty(path)) return;
-        var panel = new StackPanel { Spacing = 1 };
-        panel.Children.Add(new TextBlock
+        var textPanel = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+        textPanel.Children.Add(new TextBlock
         {
             Text = label,
             FontSize = 12.5,
@@ -644,7 +663,7 @@ public sealed partial class MainWindow : Window
         });
         if (!string.IsNullOrEmpty(subText))
         {
-            panel.Children.Add(new TextBlock
+            textPanel.Children.Add(new TextBlock
             {
                 Text = subText,
                 FontSize = 10.5,
@@ -653,9 +672,31 @@ public sealed partial class MainWindow : Window
             });
         }
 
+        Control content;
+        if (!string.IsNullOrEmpty(iconPath))
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*") };
+            var icon = new PathIcon
+            {
+                Data = Geometry.Parse(iconPath),
+                Width = 14,
+                Height = 14,
+                Foreground = (IBrush?)Application.Current?.Resources["SeMuted"] ?? Brushes.Gray,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            row.Children.Add(icon);
+            Grid.SetColumn(textPanel, 2);
+            row.Children.Add(textPanel);
+            content = row;
+        }
+        else
+        {
+            content = textPanel;
+        }
+
         var btn = new Button
         {
-            Content = panel,
+            Content = content,
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Left,
             Padding = new Thickness(8, 5),
@@ -691,14 +732,168 @@ public sealed partial class MainWindow : Window
             if (d.Kind is not (DriveKind.Fixed or DriveKind.Removable or DriveKind.External or DriveKind.Network or DriveKind.Optical))
                 continue;
 
-            string title = string.IsNullOrWhiteSpace(d.Label)
-                ? $"Drive ({d.Letter}:)"
-                : $"{d.Label} ({d.Letter}:)";
-
-            string? space = DriveSpaceFormatter.FormatTreeDriveSpace(
-                _drives, d.RootPath, _settings.SidebarDriveSpace, _settings.SidebarDriveFree);
-            AddSidebarItem(DrivesHost, title, d.RootPath, space);
+            AddDriveCard(d);
         }
+    }
+
+    private (string BgHex, string FgHex, string BarHex, string PathData, string KindTag) GetDriveStyle(DriveModel d)
+    {
+        return d.Kind switch
+        {
+            DriveKind.External or DriveKind.Removable => (
+                _isDark ? "#133A32" : "#D1FAE5",
+                _isDark ? "#34D399" : "#059669",
+                _isDark ? "#10B981" : "#059669",
+                "M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.07c.7-.37 1.2-1.08 1.2-1.93 0-1.21-.99-2.2-2.2-2.2S4.8 7.79 4.8 9c0 .85.5 1.56 1.2 1.93V13c0 1.11.89 2 2 2h3v3.05c-.71.37-1.2 1.1-1.2 1.95 0 1.22.99 2.2 2.2 2.2s2.2-.98 2.2-2.2c0-.85-.49-1.58-1.2-1.95V15h3c1.11 0 2-.89 2-2v-2h1V7h-4z",
+                "External"),
+            DriveKind.Network => (
+                _isDark ? "#2A1F47" : "#EDE9FE",
+                _isDark ? "#A78BFA" : "#7C3AED",
+                _isDark ? "#8B5CF6" : "#7C3AED",
+                "M20 13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h7v2H8v2h8v-2h-3v-2h7c.55 0 1-.45 1-1v-4c0-.55-.45-1-1-1zM7 17H5v-2h2v2zm13-13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM7 8H5V6h2v2z",
+                string.IsNullOrWhiteSpace(d.FileSystem) ? "Network" : d.FileSystem),
+            DriveKind.Optical => (
+                _isDark ? "#3B2A14" : "#FEF3C7",
+                _isDark ? "#FBBF24" : "#D97706",
+                _isDark ? "#F59E0B" : "#D97706",
+                "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
+                "Optical"),
+            _ => (
+                _isDark ? "#1D3557" : "#DBEAFE",
+                _isDark ? "#60A5FA" : "#2563EB",
+                _isDark ? "#3B82F6" : "#2563EB",
+                "M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z",
+                string.IsNullOrWhiteSpace(d.FileSystem) ? "Local" : d.FileSystem),
+        };
+    }
+
+    private Border BuildDriveIconBadge(DriveModel d)
+    {
+        var (bgHex, fgHex, _, pathData, _) = GetDriveStyle(d);
+        return new Border
+        {
+            Width = 32,
+            Height = 32,
+            CornerRadius = new CornerRadius(8),
+            Background = new SolidColorBrush(Color.Parse(bgHex)),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new PathIcon
+            {
+                Data = Geometry.Parse(pathData),
+                Width = 17,
+                Height = 17,
+                Foreground = new SolidColorBrush(Color.Parse(fgHex)),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+    }
+
+    private void AddDriveCard(DriveModel d)
+    {
+        var (_, fgHex, barHex, _, kindTag) = GetDriveStyle(d);
+        string title = string.IsNullOrWhiteSpace(d.Label) ? "Local Disk" : d.Label;
+        string? space = DriveSpaceFormatter.FormatTreeDriveSpace(
+            _drives, d.RootPath, _settings.SidebarDriveSpace, _settings.SidebarDriveFree);
+
+        var cardGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,9,*") };
+        cardGrid.Children.Add(BuildDriveIconBadge(d));
+
+        var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+
+        // Top row: label + drive letter pill
+        var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        topRow.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 12.2,
+            FontWeight = FontWeight.SemiBold,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        var letterPill = new Border
+        {
+            CornerRadius = new CornerRadius(4),
+            Padding = new Thickness(5, 1),
+            Margin = new Thickness(4, 0, 0, 0),
+            Background = new SolidColorBrush(_isDark ? Color.Parse("#141A22") : Color.Parse("#E6ECF4")),
+            Child = new TextBlock
+            {
+                Text = $"{d.Letter}:",
+                FontFamily = new FontFamily("Consolas"),
+                FontSize = 10,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = new SolidColorBrush(Color.Parse(fgHex))
+            }
+        };
+        Grid.SetColumn(letterPill, 1);
+        topRow.Children.Add(letterPill);
+        info.Children.Add(topRow);
+
+        // Middle row: proportional usage bar
+        if (d.TotalBytes > 0)
+        {
+            ulong usedBytes = d.TotalBytes >= d.FreeBytes ? d.TotalBytes - d.FreeBytes : 0;
+            double usedFrac = Math.Clamp((double)usedBytes / d.TotalBytes, 0.0, 1.0);
+            string fillHex = usedFrac >= 0.90 ? "#EF4444" : (usedFrac >= 0.80 ? "#F59E0B" : barHex);
+
+            var barGrid = new Grid { Height = 4 };
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.01, usedFrac), GridUnitType.Star));
+            barGrid.ColumnDefinitions.Add(new ColumnDefinition(Math.Max(0.001, 1.0 - usedFrac), GridUnitType.Star));
+            var usedFill = new Border
+            {
+                CornerRadius = new CornerRadius(2),
+                Background = new SolidColorBrush(Color.Parse(fillHex))
+            };
+            barGrid.Children.Add(usedFill);
+
+            var track = new Border
+            {
+                Height = 4,
+                CornerRadius = new CornerRadius(2),
+                Background = new SolidColorBrush(_isDark ? Color.Parse("#2B3442") : Color.Parse("#DCE3EC")),
+                ClipToBounds = true,
+                Child = barGrid
+            };
+            info.Children.Add(track);
+        }
+
+        // Bottom row: space text + filesystem/kind tag
+        var bottomRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        bottomRow.Children.Add(new TextBlock
+        {
+            Text = space ?? (d.TotalBytes == 0 ? "No media" : ""),
+            FontSize = 10,
+            Opacity = 0.78,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        var tagText = new TextBlock
+        {
+            Text = kindTag,
+            FontSize = 9.5,
+            Opacity = 0.55,
+            Margin = new Thickness(4, 0, 0, 0)
+        };
+        Grid.SetColumn(tagText, 1);
+        bottomRow.Children.Add(tagText);
+        info.Children.Add(bottomRow);
+
+        Grid.SetColumn(info, 2);
+        cardGrid.Children.Add(info);
+
+        var btn = new Button
+        {
+            Content = cardGrid,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(8, 7),
+            CornerRadius = new CornerRadius(9),
+            BorderThickness = new Thickness(1),
+            Background = new SolidColorBrush(_isDark ? Color.Parse("#1A212B") : Color.Parse("#F2F5F9")),
+            BorderBrush = new SolidColorBrush(_isDark ? Color.Parse("#2B3544") : Color.Parse("#D5DCE6")),
+        };
+        btn.Click += (_, _) => _ = NavigateToAsync(d.RootPath, pushHistory: true);
+        DrivesHost.Children.Add(btn);
     }
 
     private void BindActiveTab()
@@ -1337,18 +1532,24 @@ public sealed partial class MainWindow : Window
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
         Canvas.IsDarkTheme = true;
+        BuildQuickAccess();
+        RenderDrives();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-dark.png"));
 
         // 2. Light Details capture
         _isDark = false;
         App.ApplyTheme(ThemePreference.Light);
         Canvas.IsDarkTheme = false;
+        BuildQuickAccess();
+        RenderDrives();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-light.png"));
 
         // 3. Dark Address Bar Suggestions capture
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
         Canvas.IsDarkTheme = true;
+        BuildQuickAccess();
+        RenderDrives();
         _suppressAddressChanged = true;
         AddressBox.Text = @"\\nas";
         _suppressAddressChanged = false;
@@ -1379,10 +1580,21 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-dual-pane.png"));
 
-        // 6. Milestone 3 Grid Tiles view capture (single pane)
+        // 6. Milestone 3 Grid Tiles view capture (Large & Small proportional icons)
         ToggleDualPane();
         Canvas.ViewMode = ViewMode.GridTiles;
+        TileSizeButton.IsVisible = true;
+        Canvas.GridThumbnailSize = ThumbnailSize.Large;
+        TileSizeButton.Content = "Size: Large";
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-tiles.png"));
+
+        Canvas.GridThumbnailSize = ThumbnailSize.Small;
+        TileSizeButton.Content = "Size: Small";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-small.png"));
+
+        Canvas.GridThumbnailSize = ThumbnailSize.Large;
+        TileSizeButton.Content = "Size: Large";
+        TileSizeButton.IsVisible = false;
         Canvas.ViewMode = ViewMode.Details;
 
         // 7. Milestone 4 Quick Preview overlay capture

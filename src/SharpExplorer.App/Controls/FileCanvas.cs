@@ -12,6 +12,13 @@ using SortKey = SharpExplorer.Core.Listing.SortKey;
 
 namespace SharpExplorer.App.Controls;
 
+public enum ThumbnailSize : byte
+{
+    Small = 0,
+    Medium = 1,
+    Large = 2,
+}
+
 public readonly record struct OverlayRow(string Name, bool IsDirectory, string Subtitle, PendingItemMarker Marker);
 
 /// <summary>
@@ -36,6 +43,7 @@ public sealed class FileCanvas : Control
     private Color? _accentOverride;
     private Color? _selectionBgOverride;
     private ViewMode _viewMode = ViewMode.Details;
+    private ThumbnailSize _gridThumbnailSize = ThumbnailSize.Large;
     private GroupByMode _groupBy = GroupByMode.None;
     private List<GroupHeader> _groups = [];
 
@@ -87,7 +95,47 @@ public sealed class FileCanvas : Control
     public ViewMode ViewMode
     {
         get => _viewMode;
-        set { _viewMode = value; InvalidateVisual(); }
+        set
+        {
+            _viewMode = value;
+            ScrollOffset = _scrollOffset;
+            InvalidateVisual();
+        }
+    }
+
+    public ThumbnailSize GridThumbnailSize
+    {
+        get => _gridThumbnailSize;
+        set
+        {
+            if (_gridThumbnailSize == value) return;
+            _gridThumbnailSize = value;
+            ScrollOffset = _scrollOffset;
+            InvalidateVisual();
+        }
+    }
+
+    private bool IsGridMode => _viewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos;
+
+    private (double TileW, double TileH, double ThumbAreaH, double IconSize, int Cols, double Pad, double Gap) GetGridMetrics(double availWidth)
+    {
+        double pad = 16;
+        double gap = 12;
+        var (tileW, tileH, thumbAreaH, iconSize) = _gridThumbnailSize switch
+        {
+            ThumbnailSize.Small => (112.0, 104.0, 56.0, 46.0),
+            ThumbnailSize.Medium => (152.0, 142.0, 84.0, 70.0),
+            _ => (200.0, 186.0, 118.0, 100.0),
+        };
+        if (_viewMode == ViewMode.GridPhotos)
+        {
+            tileW *= 1.15;
+            tileH *= 1.10;
+            thumbAreaH *= 1.12;
+            iconSize = Math.Min(thumbAreaH - 12, iconSize * 1.12);
+        }
+        int cols = Math.Max(1, (int)((availWidth - pad * 2 + gap) / (tileW + gap)));
+        return (tileW, tileH, thumbAreaH, iconSize, cols, pad, gap);
     }
 
     public GroupByMode GroupBy
@@ -198,18 +246,41 @@ public sealed class FileCanvas : Control
         InvalidateVisual();
     }
 
-    public double GetExtentHeight() => TotalDisplayRows * _rowHeight;
-    public double GetViewportHeight() => Math.Max(0, Bounds.Height - HeaderHeight);
+    public double GetExtentHeight()
+    {
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(Bounds.Width);
+            int rows = (TotalDisplayRows + m.Cols - 1) / m.Cols;
+            return rows == 0 ? 0 : m.Pad * 2 + rows * m.TileH + Math.Max(0, rows - 1) * m.Gap;
+        }
+        return TotalDisplayRows * _rowHeight;
+    }
+
+    public double GetViewportHeight() => IsGridMode ? Math.Max(0, Bounds.Height) : Math.Max(0, Bounds.Height - HeaderHeight);
 
     private void EnsureVisible(int index)
     {
-        double top = index * _rowHeight;
-        double bottom = top + _rowHeight;
-        double vp = GetViewportHeight();
-        if (top < _scrollOffset)
-            ScrollOffset = top;
-        else if (bottom > _scrollOffset + vp)
-            ScrollOffset = bottom - vp;
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(Bounds.Width);
+            int row = index / m.Cols;
+            double top = m.Pad + row * (m.TileH + m.Gap);
+            double bottom = top + m.TileH;
+            double vp = GetViewportHeight();
+            if (top < _scrollOffset)
+                ScrollOffset = top - m.Pad;
+            else if (bottom > _scrollOffset + vp)
+                ScrollOffset = bottom - vp + m.Pad;
+            return;
+        }
+        double rTop = index * _rowHeight;
+        double rBottom = rTop + _rowHeight;
+        double rVp = GetViewportHeight();
+        if (rTop < _scrollOffset)
+            ScrollOffset = rTop;
+        else if (rBottom > _scrollOffset + rVp)
+            ScrollOffset = rBottom - rVp;
     }
 
     public override void Render(DrawingContext context)
@@ -269,10 +340,14 @@ public sealed class FileCanvas : Control
         }
 
         // Header bar
+        double rowIconSize = Math.Clamp(_rowHeight * 0.60, 14, 24);
+        double iconCx = 14 + rowIconSize / 2.0;
+        double nameStartX = 14 + rowIconSize + 10;
+
         context.FillRectangle(headerBrush, new Rect(0, 0, w, HeaderHeight));
         context.DrawLine(borderPen, new Point(0, HeaderHeight - 0.5), new Point(w, HeaderHeight - 0.5));
 
-        DrawHeaderText(context, "Name", 34, SortKey.Name, textBrush, accentBrush, mutedBrush);
+        DrawHeaderText(context, "Name", nameStartX, SortKey.Name, textBrush, accentBrush, mutedBrush);
         if (!compact) DrawHeaderText(context, "Type", xType + 8, SortKey.Type, textBrush, accentBrush, mutedBrush);
         DrawHeaderText(context, "Size", xSize + 8, SortKey.Size, textBrush, accentBrush, mutedBrush);
         DrawHeaderText(context, "Modified", xMod + 8, SortKey.Modified, textBrush, accentBrush, mutedBrush);
@@ -294,6 +369,7 @@ public sealed class FileCanvas : Control
                 {
                     ref readonly var entry = ref _catalog.GetVisibleEntry(r);
                     string name = _catalog.GetNameString(in entry);
+                    string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                     _nameMarkers.TryGetValue(name, out var marker);
 
                     // Row background
@@ -313,20 +389,20 @@ public sealed class FileCanvas : Control
 
                     double cy = y + _rowHeight / 2.0;
 
-                    // Icon glyph (folder / file / clock for queued delete)
+                    // Proportional icon glyph scaled to row height
                     if (marker == PendingItemMarker.QueuedDelete)
-                        DrawClockIcon(context, 16, cy, dangerBrush);
+                        DrawClockIcon(context, iconCx, cy, rowIconSize, dangerBrush);
                     else if (marker == PendingItemMarker.QueuedArrival)
-                        DrawClockIcon(context, 16, cy, mutedBrush);
+                        DrawClockIcon(context, iconCx, cy, rowIconSize, mutedBrush);
                     else if (entry.IsDirectory)
-                        DrawFolderIcon(context, 10, cy - 5.5, folderBrush);
+                        DrawFolderIcon(context, iconCx, cy, rowIconSize, folderBrush, _isDark);
                     else
-                        DrawFileIcon(context, 12, cy - 6, fileBrush, borderPen);
+                        DrawFileIcon(context, iconCx, cy, rowIconSize, ext, fileBrush, borderPen, _isDark);
 
                     var nameBrush = marker == PendingItemMarker.QueuedArrival ? queuedBrush : textBrush;
                     var typeStr = entry.IsDirectory
                         ? "Folder"
-                        : (entry.ExtensionId == 0 ? "File" : _catalog.Extensions.GetExtension(entry.ExtensionId).ToUpperInvariant() + " File");
+                        : (entry.ExtensionId == 0 ? "File" : ext.ToUpperInvariant() + " File");
                     var sizeStr = entry.IsDirectory ? "—" : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
                     var modStr = marker == PendingItemMarker.QueuedDelete
                         ? "Queued delete"
@@ -339,8 +415,8 @@ public sealed class FileCanvas : Control
                         && _gitStatuses.TryGetValue(name, out gitStatus)
                         && gitStatus != GitFileStatus.Clean;
                     double nameColRight = compact ? xSize : xType;
-                    double maxNameW = Math.Max(40, nameColRight - 40 - (hasGitBadge ? 28 : 0));
-                    DrawCellText(context, name, 34, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
+                    double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0));
+                    DrawCellText(context, name, nameStartX, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
                     if (hasGitBadge)
                     {
                         var (glyph, bgHex, fgHex) = gitStatus switch
@@ -372,10 +448,10 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(altBrush, rowRect);
 
                     double cy = y + _rowHeight / 2.0;
-                    DrawClockIcon(context, 16, cy, ghost.Marker == PendingItemMarker.Arriving ? accentBrush : mutedBrush);
+                    DrawClockIcon(context, iconCx, cy, rowIconSize, ghost.Marker == PendingItemMarker.Arriving ? accentBrush : mutedBrush);
 
                     var labelBrush = ghost.Marker == PendingItemMarker.Arriving ? accentBrush : queuedBrush;
-                    DrawCellText(context, ghost.Name, 34, y, Math.Max(40, (compact ? xSize : xType) - 40), labelBrush, _typeface);
+                    DrawCellText(context, ghost.Name, nameStartX, y, Math.Max(40, (compact ? xSize : xType) - nameStartX - 6), labelBrush, _typeface);
                     if (!compact) DrawCellText(context, ghost.Subtitle, xType + 8, y, typeW - 12, labelBrush, _typeface);
                     DrawCellText(context, "—", xSize + 8, y, sizeW - 10, mutedBrush, _mono);
                     DrawCellText(context, ghost.Marker == PendingItemMarker.QueuedArrival ? "Waiting in queue" : "In progress",
@@ -397,11 +473,15 @@ public sealed class FileCanvas : Control
         IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush)
     {
         context.FillRectangle(bgBrush, bounds);
-        double pad = 16;
-        double gap = 12;
-        double tileW = _viewMode == ViewMode.GridPhotos ? 196 : 168;
-        double tileH = _viewMode == ViewMode.GridPhotos ? 128 : 112;
-        int cols = Math.Max(1, (int)((bounds.Width - pad * 2 + gap) / (tileW + gap)));
+        var m = GetGridMetrics(bounds.Width);
+        double tileW = m.TileW, tileH = m.TileH, thumbAreaH = m.ThumbAreaH, iconSize = m.IconSize, pad = m.Pad, gap = m.Gap;
+        int cols = m.Cols;
+        bool isSmall = _gridThumbnailSize == ThumbnailSize.Small;
+
+        var stageFill = new SolidColorBrush(_isDark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42));
+        var nameFontSize = isSmall ? 10.5 : (_gridThumbnailSize == ThumbnailSize.Medium ? 11.5 : 12.5);
+        var subFontSize = isSmall ? 9.5 : 10.5;
+        var badgeBg = new SolidColorBrush(_isDark ? Color.Parse("#11161D") : Color.Parse("#FFFFFF"));
 
         int total = TotalDisplayRows;
         for (int i = 0; i < total; i++)
@@ -413,10 +493,20 @@ public sealed class FileCanvas : Control
             if (y + tileH < 0 || y > bounds.Height) continue;
 
             var rect = new Rect(x, y, tileW, tileH);
+            double stagePadX = isSmall ? 6 : 8;
+            double stagePadTop = isSmall ? 5 : 8;
+            var stageRect = new Rect(x + stagePadX, y + stagePadTop, tileW - stagePadX * 2, thumbAreaH);
+            double iconCx = stageRect.Center.X;
+            double iconCy = stageRect.Center.Y;
+            double cornerBadgeSize = Math.Max(16, iconSize * 0.34);
+            double cornerX = iconCx + iconSize * 0.30;
+            double cornerY = iconCy + iconSize * 0.28;
+
             if (i < _catalog.VisibleCount)
             {
                 ref readonly var entry = ref _catalog.GetVisibleEntry(i);
                 string name = _catalog.GetNameString(in entry);
+                string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
 
                 IBrush fill = i == _selectedIndex ? selBrush
@@ -424,44 +514,59 @@ public sealed class FileCanvas : Control
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
                     : i == _hoverIndex ? hoverBrush : cardBrush;
 
-                context.DrawRectangle(fill, i == _selectedIndex ? new Pen(accentBrush, 1.5) : borderPen, rect, 8, 8);
-                double cx = x + tileW / 2.0;
-                if (marker == PendingItemMarker.QueuedDelete)
-                    DrawClockIcon(context, cx, y + 36, dangerBrush);
-                else if (entry.IsDirectory)
-                    DrawFolderIcon(context, cx - 10, y + 28, folderBrush);
-                else
-                    DrawFileIcon(context, cx - 6, y + 28, fileBrush, borderPen);
+                context.DrawRectangle(fill, i == _selectedIndex ? new Pen(accentBrush, 1.8) : borderPen, rect, 9, 9);
+                context.DrawRectangle(stageFill, null, stageRect, 6, 6);
 
-                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12, textBrush)
+                if (entry.IsDirectory)
+                    DrawFolderIcon(context, iconCx, iconCy, iconSize, folderBrush, _isDark);
+                else
+                    DrawFileIcon(context, iconCx, iconCy, iconSize, ext, fileBrush, borderPen, _isDark);
+
+                if (marker == PendingItemMarker.QueuedDelete)
+                    DrawClockIcon(context, cornerX, cornerY, cornerBadgeSize, dangerBrush, drawBackdrop: true, backdropBrush: badgeBg);
+
+                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, textBrush)
                 {
-                    MaxTextWidth = tileW - 18,
-                    MaxLineCount = 2,
+                    MaxTextWidth = tileW - 14,
+                    MaxLineCount = isSmall ? 1 : 2,
                     Trimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center
                 };
-                context.DrawText(ft, new Point(x + 9, y + 60));
+                context.DrawText(ft, new Point(x + 7, stageRect.Bottom + (isSmall ? 5 : 7)));
 
                 string sub = marker == PendingItemMarker.QueuedDelete ? "Queued delete"
                     : entry.IsDirectory ? "Folder"
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
-                var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 10.5, marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
-                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - 22));
+                var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
+                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - (isSmall ? 17 : 20)));
             }
             else
             {
                 var ghost = _queuedArrivals[i - _catalog.VisibleCount];
-                context.DrawRectangle(ghost.Marker == PendingItemMarker.Arriving ? arrivingBrush : cardBrush, borderPen, rect, 8, 8);
-                DrawClockIcon(context, x + tileW / 2.0, y + 36, ghost.Marker == PendingItemMarker.Arriving ? accentBrush : mutedBrush);
-                var ft = new FormattedText(ghost.Name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 12, ghost.Marker == PendingItemMarker.Arriving ? accentBrush : queuedBrush)
+                string gExt = Path.GetExtension(ghost.Name).TrimStart('.');
+                bool isArriving = ghost.Marker == PendingItemMarker.Arriving;
+                var gFill = i == _selectedIndex ? selBrush : (isArriving ? arrivingBrush : cardBrush);
+                var gPen = i == _selectedIndex ? new Pen(accentBrush, 1.8) : borderPen;
+
+                context.DrawRectangle(gFill, gPen, rect, 9, 9);
+                context.DrawRectangle(stageFill, null, stageRect, 6, 6);
+
+                using (context.PushOpacity(isArriving ? 0.90 : 0.48))
                 {
-                    MaxTextWidth = tileW - 18,
-                    MaxLineCount = 1,
-                    Trimming = TextTrimming.CharacterEllipsis
+                    DrawFileIcon(context, iconCx, iconCy, iconSize, gExt, isArriving ? accentBrush : mutedBrush, borderPen, _isDark);
+                }
+                DrawClockIcon(context, cornerX, cornerY, cornerBadgeSize, isArriving ? accentBrush : mutedBrush, drawBackdrop: true, backdropBrush: badgeBg);
+
+                var ft = new FormattedText(ghost.Name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, nameFontSize, isArriving ? accentBrush : queuedBrush)
+                {
+                    MaxTextWidth = tileW - 14,
+                    MaxLineCount = isSmall ? 1 : 2,
+                    Trimming = TextTrimming.CharacterEllipsis,
+                    TextAlignment = TextAlignment.Center
                 };
-                context.DrawText(ft, new Point(x + (tileW - ft.Width) / 2.0, y + 62));
-                var sft = new FormattedText(ghost.Subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 10.5, mutedBrush);
-                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - 22));
+                context.DrawText(ft, new Point(x + 7, stageRect.Bottom + (isSmall ? 5 : 7)));
+                var sft = new FormattedText(ghost.Subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, isArriving ? accentBrush : mutedBrush);
+                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - (isSmall ? 17 : 20)));
             }
         }
     }
@@ -491,34 +596,142 @@ public sealed class FileCanvas : Control
         ctx.DrawText(ft, new Point(x, rowY + (_rowHeight - ft.Height) / 2.0));
     }
 
-    private static void DrawFolderIcon(DrawingContext ctx, double x, double y, IBrush fill)
+    private static Color GetExtensionAccentColor(string? ext)
     {
-        ctx.DrawRectangle(fill, null, new Rect(x, y, 6.5, 3), 1, 1);
-        ctx.DrawRectangle(fill, null, new Rect(x, y + 2, 15, 10), 1.8, 1.8);
+        return (ext ?? "").TrimStart('.').ToLowerInvariant() switch
+        {
+            "pdf" => Color.Parse("#EF4444"),
+            "png" or "jpg" or "jpeg" or "gif" or "webp" or "svg" or "bmp" => Color.Parse("#10B981"),
+            "zip" or "7z" or "rar" or "tar" or "gz" or "xz" or "zst" => Color.Parse("#F59E0B"),
+            "md" or "txt" or "rtf" or "doc" or "docx" => Color.Parse("#38BDF8"),
+            "cs" or "slnx" or "csproj" or "props" or "json" or "xml" or "axaml" => Color.Parse("#818CF8"),
+            "iso" or "img" or "mp4" or "mkv" or "mov" => Color.Parse("#A855F7"),
+            _ => Color.Parse("#64748B"),
+        };
     }
 
-    private static void DrawFileIcon(DrawingContext ctx, double x, double y, IBrush accent, Pen borderPen)
+    private static void DrawFolderIcon(DrawingContext ctx, double cx, double cy, double size, IBrush fill, bool isDark)
     {
-        var rect = new Rect(x, y, 11, 13);
-        ctx.DrawRectangle(new SolidColorBrush(Color.FromArgb(40, 124, 165, 214)), borderPen, rect, 1.5, 1.5);
-        ctx.DrawLine(new Pen(accent, 1.2), new Point(x + 2.5, y + 5), new Point(x + 8.5, y + 5));
-        ctx.DrawLine(new Pen(accent, 1.2), new Point(x + 2.5, y + 8), new Point(x + 7.5, y + 8));
+        double fw = size * 0.94;
+        double fh = size * 0.74;
+        double x = cx - fw / 2.0;
+        double y = cy - fh / 2.0;
+        double r = Math.Max(1.6, size * 0.08);
+        double tabW = fw * 0.40;
+        double tabH = fh * 0.24;
+
+        var tabBrush = new SolidColorBrush(Color.FromRgb(
+            (byte)(isDark ? 214 : 186),
+            (byte)(isDark ? 154 : 114),
+            (byte)(isDark ? 42 : 12)));
+        ctx.DrawRectangle(tabBrush, null, new Rect(x, y, tabW, tabH + r), r, r);
+        ctx.DrawRectangle(fill, null, new Rect(x, y + tabH * 0.65, fw, fh - tabH * 0.65), r, r);
+
+        if (size >= 32)
+        {
+            double hlH = Math.Max(2, fh * 0.09);
+            var hlBrush = new SolidColorBrush(Color.FromArgb(isDark ? (byte)56 : (byte)70, 255, 255, 255));
+            ctx.DrawRectangle(hlBrush, null, new Rect(x + r * 0.4, y + tabH * 0.72, fw - r * 0.8, hlH), hlH / 2.0, hlH / 2.0);
+        }
     }
 
-    private static void DrawClockIcon(DrawingContext ctx, double cx, double cy, IBrush brush)
+    private void DrawFileIcon(DrawingContext ctx, double cx, double cy, double size, string? ext, IBrush defaultAccent, Pen borderPen, bool isDark)
     {
-        var pen = new Pen(brush, 1.4);
-        ctx.DrawEllipse(null, pen, new Point(cx, cy), 6, 6);
-        ctx.DrawLine(pen, new Point(cx, cy), new Point(cx, cy - 3.2));
-        ctx.DrawLine(pen, new Point(cx, cy), new Point(cx + 2.5, cy + 1.2));
+        double fw = size * 0.76;
+        double fh = size * 0.92;
+        double x = cx - fw / 2.0;
+        double y = cy - fh / 2.0;
+        double r = Math.Max(1.5, size * 0.075);
+
+        string cleanExt = (ext ?? "").TrimStart('.').ToUpperInvariant();
+        Color accentCol = string.IsNullOrEmpty(cleanExt) && defaultAccent is SolidColorBrush scb
+            ? scb.Color
+            : GetExtensionAccentColor(cleanExt);
+        var accentBrush = new SolidColorBrush(accentCol);
+        var bodyFill = new SolidColorBrush(isDark ? Color.Parse("#1B2330") : Color.Parse("#FFFFFF"));
+        var outlinePen = new Pen(new SolidColorBrush(Color.FromArgb(isDark ? (byte)155 : (byte)130, accentCol.R, accentCol.G, accentCol.B)), Math.Max(1.0, size * 0.032));
+
+        ctx.DrawRectangle(bodyFill, outlinePen, new Rect(x, y, fw, fh), r, r);
+
+        // Top-right folded corner motif on medium/large icons
+        if (size >= 24)
+        {
+            double fold = fw * 0.28;
+            var foldBrush = new SolidColorBrush(Color.FromArgb(isDark ? (byte)72 : (byte)52, accentCol.R, accentCol.G, accentCol.B));
+            ctx.DrawRectangle(foldBrush, null, new Rect(x + fw - fold, y, fold, fold), r * 0.6, r * 0.6);
+        }
+
+        // Content motif / lines scaled proportionally
+        double lineStroke = Math.Max(1.1, size * 0.042);
+        var linePen = new Pen(new SolidColorBrush(Color.FromArgb(isDark ? (byte)120 : (byte)95, accentCol.R, accentCol.G, accentCol.B)), lineStroke);
+        double lx = x + fw * 0.16;
+        double lw = fw * 0.68;
+
+        if (size >= 36 && !string.IsNullOrEmpty(cleanExt))
+        {
+            // Clean extension badge centered inside medium/large file icon
+            string badge = cleanExt.Length > 4 ? cleanExt[..4] : cleanExt;
+            double pillH = Math.Max(14, fh * 0.27);
+            double pillW = fw * 0.80;
+            var pillRect = new Rect(cx - pillW / 2.0, y + fh * 0.56, pillW, pillH);
+            ctx.DrawRectangle(accentBrush, null, pillRect, Math.Max(3, size * 0.06), Math.Max(3, size * 0.06));
+            var badgeText = new FormattedText(badge, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, Math.Clamp(size * 0.18, 8.5, 16), Brushes.White);
+            ctx.DrawText(badgeText, new Point(pillRect.X + (pillRect.Width - badgeText.Width) / 2.0, pillRect.Y + (pillRect.Height - badgeText.Height) / 2.0));
+
+            ctx.DrawLine(linePen, new Point(lx, y + fh * 0.24), new Point(lx + lw * 0.62, y + fh * 0.24));
+            ctx.DrawLine(linePen, new Point(lx, y + fh * 0.37), new Point(lx + lw, y + fh * 0.37));
+        }
+        else
+        {
+            ctx.DrawLine(linePen, new Point(lx, y + fh * 0.38), new Point(lx + lw, y + fh * 0.38));
+            ctx.DrawLine(linePen, new Point(lx, y + fh * 0.60), new Point(lx + lw * 0.72, y + fh * 0.60));
+            if (size >= 22)
+                ctx.DrawLine(linePen, new Point(lx, y + fh * 0.78), new Point(lx + lw * 0.52, y + fh * 0.78));
+        }
+    }
+
+    private static void DrawClockIcon(DrawingContext ctx, double cx, double cy, double size, IBrush brush, bool drawBackdrop = false, IBrush? backdropBrush = null)
+    {
+        double radius = size * 0.42;
+        double stroke = Math.Max(1.4, size * 0.09);
+        var pen = new Pen(brush, stroke);
+        if (drawBackdrop)
+            ctx.DrawEllipse(backdropBrush ?? Brushes.Black, null, new Point(cx, cy), radius + stroke * 1.4, radius + stroke * 1.4);
+        ctx.DrawEllipse(null, pen, new Point(cx, cy), radius, radius);
+        ctx.DrawLine(pen, new Point(cx, cy), new Point(cx, cy - radius * 0.56));
+        ctx.DrawLine(pen, new Point(cx, cy), new Point(cx + radius * 0.42, cy + radius * 0.22));
+    }
+
+    private int HitTestGridIndex(Point pt)
+    {
+        var m = GetGridMetrics(Bounds.Width);
+        double py = pt.Y + _scrollOffset - m.Pad;
+        double px = pt.X - m.Pad;
+        if (px < 0 || py < 0) return -1;
+        double cellW = m.TileW + m.Gap;
+        double cellH = m.TileH + m.Gap;
+        int col = (int)(px / cellW);
+        int row = (int)(py / cellH);
+        if (col >= m.Cols) return -1;
+        if (px - col * cellW > m.TileW || py - row * cellH > m.TileH) return -1;
+        int idx = row * m.Cols + col;
+        return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
         var pt = e.GetPosition(this);
-        int next = pt.Y < HeaderHeight ? -1 : (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
-        if (next >= TotalDisplayRows) next = -1;
+        int next;
+        if (IsGridMode)
+        {
+            next = HitTestGridIndex(pt);
+        }
+        else
+        {
+            next = pt.Y < HeaderHeight ? -1 : (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
+            if (next >= TotalDisplayRows) next = -1;
+        }
         if (next != _hoverIndex)
         {
             _hoverIndex = next;
@@ -541,6 +754,22 @@ public sealed class FileCanvas : Control
         base.OnPointerPressed(e);
         Focus();
         var pt = e.GetPosition(this);
+
+        if (IsGridMode)
+        {
+            int gIdx = HitTestGridIndex(pt);
+            if (gIdx >= 0)
+            {
+                SelectIndex(gIdx, ensureVisible: false);
+                if (e.ClickCount >= 2)
+                    ItemActivated?.Invoke(gIdx);
+            }
+            else
+            {
+                SelectIndex(-1, ensureVisible: false);
+            }
+            return;
+        }
 
         if (pt.Y < HeaderHeight)
         {
@@ -573,7 +802,15 @@ public sealed class FileCanvas : Control
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
-        ScrollOffset -= e.Delta.Y * _rowHeight * 3;
+        if (IsGridMode && e.KeyModifiers.HasFlag(KeyModifiers.Control))
+        {
+            int cur = (int)_gridThumbnailSize + (e.Delta.Y > 0 ? 1 : -1);
+            GridThumbnailSize = (ThumbnailSize)Math.Clamp(cur, 0, 2);
+            e.Handled = true;
+            return;
+        }
+        double step = IsGridMode ? GetGridMetrics(Bounds.Width).TileH * 0.65 : _rowHeight * 3;
+        ScrollOffset -= e.Delta.Y * step;
         e.Handled = true;
     }
 

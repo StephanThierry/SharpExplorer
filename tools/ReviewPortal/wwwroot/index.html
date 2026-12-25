@@ -96,6 +96,9 @@
   .q-radio-dot { width: 15px; height: 15px; min-width: 15px; border-radius: 50%; border: 2px solid var(--border); margin-top: 2px; display: inline-flex; align-items: center; justify-content: center; }
   .q-vcard.selected .q-radio-dot { border-color: var(--accent); background: var(--accent); }
   .q-vcard.selected .q-radio-dot::after { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #fff; }
+  .q-check-box { width: 16px; height: 16px; min-width: 16px; border-radius: 4px; border: 2px solid var(--border); margin-top: 1px; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; font-weight: 800; color: transparent; }
+  .q-vcard.selected .q-check-box { border-color: var(--accent); background: var(--accent); color: #fff; }
+  .q-vcard.selected .q-check-box::after { content: "✓"; }
   .q-vcard-sub { font-size: 12px; color: var(--muted); }
   .q-vcard-tradeoff { font-size: 11.5px; color: var(--muted); border-top: 1px dashed var(--border); padding-top: 5px; margin-top: auto; }
   .q-swatches { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-top: 2px; }
@@ -428,7 +431,7 @@ function versionedUrl(url, st) {
 }
 
 function getPending(qId) {
-  if (!pendingAnswers[qId]) pendingAnswers[qId] = { selected: '', custom: '' };
+  if (!pendingAnswers[qId]) pendingAnswers[qId] = { selected: '', selectedList: null, custom: '' };
   return pendingAnswers[qId];
 }
 
@@ -694,7 +697,31 @@ function renderOptionVisual(opt, q) {
 }
 
 function selectOptionFromEl(el) {
-  selectOptionCard(el.dataset.qid, el.dataset.val);
+  const q = (latestState?.questions || []).find(x => x.id === el.dataset.qid);
+  if (q?.allowMultiple) toggleOptionCard(el.dataset.qid, el.dataset.val);
+  else selectOptionCard(el.dataset.qid, el.dataset.val);
+}
+
+function toggleOptionCard(qId, value) {
+  const q = (latestState?.questions || []).find(x => x.id === qId);
+  const p = getPending(qId);
+  if (!Array.isArray(p.selectedList)) {
+    p.selectedList = Array.isArray(q?.userAnswers) ? [...q.userAnswers] : [];
+  }
+  const idx = p.selectedList.indexOf(value);
+  if (idx >= 0) p.selectedList.splice(idx, 1);
+  else p.selectedList.push(value);
+
+  const qEl = document.querySelector(`[data-qcard="${CSS.escape(qId)}"]`);
+  if (!qEl) return;
+  qEl.querySelectorAll('.q-vcard').forEach(card => {
+    card.classList.toggle('selected', p.selectedList.includes(card.dataset.val));
+  });
+  qEl.querySelectorAll('input[type="checkbox"]').forEach(chk => {
+    chk.checked = p.selectedList.includes(chk.value);
+  });
+  const countEl = qEl.querySelector('.q-sel-count');
+  if (countEl) countEl.textContent = `${p.selectedList.length} selected`;
 }
 
 function selectOptionCard(qId, value) {
@@ -806,7 +833,11 @@ async function refreshState(forceFeedbackRender = false) {
 function renderFeedback(st) {
   document.getElementById('questions-list').innerHTML = (st.questions || []).map(q => {
     const p = getPending(q.id);
+    const isMulti = !!q.allowMultiple;
     const activeSelection = p.selected || q.userAnswer || '';
+    const activeSelectionList = isMulti
+      ? (Array.isArray(p.selectedList) ? p.selectedList : (Array.isArray(q.userAnswers) ? q.userAnswers : []))
+      : [];
     const refCaps = (q.referenceCaptures && q.referenceCaptures.length)
       ? q.referenceCaptures
       : (q.screenshotUrl ? [{ label: 'Current Reference', url: q.screenshotUrl, caption: q.screenshotCaption || '' }] : []);
@@ -826,27 +857,32 @@ function renderFeedback(st) {
           </div>`).join('')}
       </div>` : '';
 
+    const multiHeaderSuffix = isMulti
+      ? `<span class="row-actions" style="gap:6px"><span class="badge default">Select any that apply</span><span class="muted q-sel-count">${activeSelectionList.length} selected</span></span>`
+      : '';
+
     let optionsHtml = '';
     if (q.visualOptions && q.visualOptions.length) {
       const compareHeader = optionImageCount >= 2 ? `
         <div class="q-compare-bar">
-          <span class="q-context-label" style="margin:0">Choose an Option</span>
+          <span class="q-context-label" style="margin:0"><span>${isMulti ? 'Select Any Options' : 'Choose an Option'}</span> ${multiHeaderSuffix}</span>
           <button type="button" class="btn sm" data-qid="${esc(q.id)}" onclick="openQuestionLightbox(this.dataset.qid, null, 'compare')">⇄ Compare Options Side-by-Side</button>
-        </div>` : `<div class="q-context-label"><span>Choose an Option</span></div>`;
+        </div>` : `<div class="q-context-label"><span>${isMulti ? 'Select Any Options' : 'Choose an Option'}</span>${multiHeaderSuffix}</div>`;
 
       optionsHtml = compareHeader + `<div class="q-options-grid">` + q.visualOptions.map(opt => {
-        const isSel = activeSelection === opt.value;
+        const isSel = isMulti ? activeSelectionList.includes(opt.value) : (activeSelection === opt.value);
         const badgeCls = /default/i.test(opt.badge || '') ? 'default' : 'neutral';
         const swatchesHtml = (opt.swatches && opt.swatches.length)
           ? `<div class="q-swatches">${opt.swatches.map(hex => `<span class="q-swatch" title="${esc(hex)}"><span class="q-swatch-dot" style="background:${esc(hex)}"></span>${esc(hex)}</span>`).join('')}</div>`
           : '';
+        const indicator = isMulti ? '<span class="q-check-box"></span>' : '<span class="q-radio-dot"></span>';
         return `
           <div class="q-vcard ${isSel ? 'selected' : ''}" data-qid="${esc(q.id)}" data-val="${esc(opt.value)}" onclick="selectOptionFromEl(this)">
             ${renderOptionVisual(opt, q)}
             <div class="q-vcard-body">
               <div class="q-vcard-title">
                 <span style="display:flex;align-items:flex-start;gap:7px">
-                  <span class="q-radio-dot"></span>
+                  ${indicator}
                   <span>${esc(opt.title)}</span>
                 </span>
                 ${opt.badge ? `<span class="badge ${badgeCls}">${esc(opt.badge)}</span>` : ''}
@@ -858,12 +894,21 @@ function renderFeedback(st) {
           </div>`;
       }).join('') + `</div>`;
     } else {
-      optionsHtml = (q.options || []).map(o => `
-        <label class="q-opt">
-          <input type="radio" name="q-${esc(q.id)}" value="${esc(o)}" ${activeSelection === o ? 'checked' : ''} data-qid="${esc(q.id)}" data-val="${esc(o)}" onchange="selectOptionFromEl(this)" />
-          ${esc(o)}
-        </label>`).join('');
+      optionsHtml = (isMulti ? `<div class="q-context-label"><span>Select Any Options</span>${multiHeaderSuffix}</div>` : '') +
+        (q.options || []).map(o => {
+          const isSel = isMulti ? activeSelectionList.includes(o) : (activeSelection === o);
+          return `
+            <label class="q-opt">
+              <input type="${isMulti ? 'checkbox' : 'radio'}" name="q-${esc(q.id)}" value="${esc(o)}" ${isSel ? 'checked' : ''} data-qid="${esc(q.id)}" data-val="${esc(o)}" onchange="selectOptionFromEl(this)" />
+              ${esc(o)}
+            </label>`;
+        }).join('');
     }
+
+    const customPlaceholder = isMulti ? 'Add custom utility or note (optional)…' : 'Or type a custom answer…';
+    const savedDisplay = isMulti && Array.isArray(q.userAnswers) && q.userAnswers.length
+      ? q.userAnswers.map(a => `<span class="badge pass" style="margin:2px 4px 2px 0;text-transform:none">${esc(a)}</span>`).join('')
+      : `<strong>${esc(q.userAnswer)}</strong>`;
 
     return `
       <div class="q-card" data-qcard="${esc(q.id)}">
@@ -873,12 +918,12 @@ function renderFeedback(st) {
         </div>
         <p class="muted" style="margin:0 0 8px">${esc(q.context)}</p>
         <div class="q-default-line"><strong>Active Default:</strong> <span class="mono">${esc(q.activeDefault)}</span></div>
-        ${q.userAnswer ? `<div class="q-answer-saved">Saved Answer: <strong>${esc(q.userAnswer)}</strong></div>` : ''}
+        ${q.userAnswer ? `<div class="q-answer-saved">Saved Answer: ${savedDisplay}</div>` : ''}
         ${q.agentNote ? `<div class="muted" style="margin-bottom:8px">Agent Note: ${esc(q.agentNote)}</div>` : ''}
         ${refsHtml}
         ${optionsHtml}
         <div class="row-actions" style="margin-top:12px">
-          <input type="text" id="custom-${esc(q.id)}" value="${esc(p.custom)}" oninput="onCustomInput('${esc(q.id)}', this.value)" style="flex:1" placeholder="Or type a custom answer…" />
+          <input type="text" id="custom-${esc(q.id)}" value="${esc(p.custom)}" oninput="onCustomInput('${esc(q.id)}', this.value)" style="flex:1" placeholder="${customPlaceholder}" />
           <button type="button" class="btn primary" data-qid="${esc(q.id)}" onclick="submitAnswer(this.dataset.qid)">Save Answer</button>
         </div>
       </div>`;
@@ -903,8 +948,27 @@ function commentOnCapture(title) {
 }
 
 async function submitAnswer(id) {
+  const q = (latestState?.questions || []).find(x => x.id === id);
   const p = getPending(id);
   const custom = document.getElementById('custom-' + id)?.value?.trim() || p.custom.trim();
+
+  if (q?.allowMultiple) {
+    const base = Array.isArray(p.selectedList)
+      ? [...p.selectedList]
+      : (Array.isArray(q.userAnswers) ? [...q.userAnswers] : []);
+    if (custom && !base.includes(custom)) base.push(custom);
+    if (!base.length) return alert('Select one or more options or type a custom answer.');
+    const res = await fetch(`/api/questions/${encodeURIComponent(id)}/answer`, {
+      method: 'POST', headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ answer: base.join(' + '), selectedOptions: base })
+    });
+    if (res.ok) {
+      delete pendingAnswers[id];
+      refreshState(true);
+    }
+    return;
+  }
+
   const radio = document.querySelector(`input[name="q-${CSS.escape(id)}"]:checked`)?.value;
   const answer = custom || p.selected || radio;
   if (!answer) return alert('Select a visual option or type a custom answer.');

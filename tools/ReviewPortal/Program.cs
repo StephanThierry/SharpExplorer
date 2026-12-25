@@ -112,7 +112,14 @@ app.MapGet("/api/state", async () =>
 
 app.MapPost("/api/questions/{id}/answer", async (string id, AnswerRequest req) =>
 {
-    if (string.IsNullOrWhiteSpace(req.Answer))
+    var selected = (req.SelectedOptions ?? [])
+        .Select(s => s?.Trim() ?? "")
+        .Where(s => s.Length > 0)
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .ToList();
+    string custom = req.Answer?.Trim() ?? "";
+
+    if (selected.Count == 0 && string.IsNullOrWhiteSpace(custom))
         return Results.BadRequest(new { error = "Answer cannot be empty." });
 
     await stateLock.WaitAsync();
@@ -123,7 +130,27 @@ app.MapPost("/api/questions/{id}/answer", async (string id, AnswerRequest req) =
         if (q is null)
             return Results.NotFound(new { error = $"Question '{id}' not found." });
 
-        q.UserAnswer = req.Answer.Trim();
+        if (q.AllowMultiple)
+        {
+            if (selected.Count == 0 && !string.IsNullOrWhiteSpace(custom))
+                selected.Add(custom);
+            else if (!string.IsNullOrWhiteSpace(custom) && !selected.Contains(custom, StringComparer.OrdinalIgnoreCase))
+            {
+                // Avoid duplicating joined summary if caller passed both answer & selectedOptions
+                string joined = string.Join(" + ", selected);
+                if (!string.Equals(custom, joined, StringComparison.OrdinalIgnoreCase))
+                    selected.Add(custom);
+            }
+            q.UserAnswers = selected;
+            q.UserAnswer = string.Join(" + ", selected);
+        }
+        else
+        {
+            string finalAnswer = !string.IsNullOrWhiteSpace(custom) ? custom : selected[0];
+            q.UserAnswer = finalAnswer;
+            q.UserAnswers = null;
+        }
+
         q.AnsweredAtUtc = DateTimeOffset.UtcNow;
         q.Status = "answered";
         state.LastUpdatedUtc = DateTimeOffset.UtcNow;
@@ -483,6 +510,12 @@ async Task EnrichStateWithVisualQuestionsUnsafeAsync()
             existing.Options = def.Options;
             changed = true;
         }
+        if (def.AllowMultiple && !existing.AllowMultiple)
+        {
+            existing.AllowMultiple = true;
+            existing.Context = def.Context;
+            changed = true;
+        }
     }
 
     if (changed)
@@ -674,7 +707,8 @@ static List<QuestionItem> BuildDefaultQuestions()
         {
             Id = "q-m5-utilities",
             Title = "Milestone 5 Optional Utilities Priority",
-            Context = "Milestone 5 lists optional utilities (FTP/SFTP, disk usage treemap, duplicate finder, file compare, checksum hashing, shelf/drop-stack, ACL editor, Git status badges). Pick which visual workflow we should polish first.",
+            Context = "Milestone 5 lists optional utilities (FTP/SFTP, disk usage treemap, duplicate finder, file compare, checksum hashing, shelf/drop-stack, ACL editor, Git status badges). Select any combination of utilities you want prioritized:",
+            AllowMultiple = true,
             ActiveDefault = "Checksum hashing + File/Folder compare + Git status badges first",
             ScreenshotUrl = "/captures/m4-quick-preview.png",
             ScreenshotCaption = "Current built-in power-tool overlay style (Quick Preview, SHA-256 verification badge).",
@@ -825,8 +859,10 @@ sealed class QuestionItem
     public string? ScreenshotCaption { get; set; }
     public List<QuestionVisualRef>? ReferenceCaptures { get; set; }
     public List<QuestionVisualOption>? VisualOptions { get; set; }
+    public bool AllowMultiple { get; set; }
     public string Status { get; set; } = "open";
     public string? UserAnswer { get; set; }
+    public List<string>? UserAnswers { get; set; }
     public string? AgentNote { get; set; }
     public DateTimeOffset CreatedAtUtc { get; set; }
     public DateTimeOffset? AnsweredAtUtc { get; set; }
@@ -871,7 +907,7 @@ sealed class ActivityItem
     public string Message { get; set; } = "";
 }
 
-sealed record AnswerRequest(string Answer);
+sealed record AnswerRequest(string? Answer, List<string>? SelectedOptions = null);
 sealed record CommentRequest(string Text, string? Scope, string? Target);
 sealed record ExplorerDemoRequest(string? Filter, string? SortBy, bool Descending);
 sealed record AddressDemoRequest(string? Input);
