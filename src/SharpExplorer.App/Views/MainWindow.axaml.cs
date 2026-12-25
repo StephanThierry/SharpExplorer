@@ -120,6 +120,8 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.LargeThumbnailScale = settings.LargeThumbnailScale;
         LargeThumbSlider.Value = Canvas.LargeThumbnailScale;
         LargeThumbScaleLabel.Text = $"{Canvas.LargeThumbnailScale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
+        if (WorkspaceGrid.ColumnDefinitions.Count > 0)
+            WorkspaceGrid.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(settings.SidebarWidth, 190, 460), GridUnitType.Pixel);
         if (!demoMode)
         {
             _thumbnails = new ThumbnailService(_videoPreview);
@@ -286,6 +288,12 @@ public sealed partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            if (!_demoMode && WorkspaceGrid.ColumnDefinitions.Count > 0)
+            {
+                double sw = WorkspaceGrid.ColumnDefinitions[0].ActualWidth;
+                if (sw >= 190 && sw <= 460)
+                    _settings.SidebarWidth = Math.Round(sw, 1);
+            }
             HideHoverDetails();
             CancelRecursiveSearch();
             CancelPreviewPaneLoad();

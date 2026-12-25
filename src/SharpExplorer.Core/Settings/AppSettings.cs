@@ -61,6 +61,7 @@ public sealed class AppSettings
     public bool WslStripZoneIdentifier { get; set; } = true;
     public int DetailsRowHeight { get; set; } = 28;
     public double LargeThumbnailScale { get; set; } = 1.0;
+    public double SidebarWidth { get; set; } = 264.0;
     public ThemePreference Theme { get; set; } = ThemePreference.System;
     public ViewMode DefaultView { get; set; } = ViewMode.Details;
     public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -93,6 +94,7 @@ public sealed class AppSettings
         WslStripZoneIdentifier = WslStripZoneIdentifier,
         DetailsRowHeight = DetailsRowHeight,
         LargeThumbnailScale = LargeThumbnailScale,
+        SidebarWidth = SidebarWidth,
         Theme = Theme,
         DefaultView = DefaultView,
         Aliases = new Dictionary<string, string>(Aliases, StringComparer.OrdinalIgnoreCase),
