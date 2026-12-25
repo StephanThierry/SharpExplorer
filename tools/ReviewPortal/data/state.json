@@ -65,6 +65,11 @@
   },
   "commits": [
     {
+      "sha": "8a07cbf",
+      "message": "Add folder tree mode, right-click context menu, and TreeSize analyzer",
+      "utc": "2026-12-25T17:17:00+00:00"
+    },
+    {
       "sha": "ae4c570",
       "message": "Seamless titlebar, wide tabs, vector icons, pinned section, and draggable dividers",
       "utc": "2026-12-25T17:03:00+00:00"
