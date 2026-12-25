@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 
 namespace SharpExplorer.Core.Utilities;
 
-public enum TreeSizeSortColumn : byte
+public enum FolderSizeSortColumn : byte
 {
     Name = 0,
     Size = 1,
@@ -13,11 +13,11 @@ public enum TreeSizeSortColumn : byte
     Modified = 6,
 }
 
-public readonly record struct TreeSizeFlatRow(FolderSizeNode Node, int Depth, bool HasChildren);
+public readonly record struct FolderSizeFlatRow(FolderSizeNode Node, int Depth, bool HasChildren);
 
 /// <summary>
 /// Thread-safe hierarchical node representing a drive, folder, virtual `[N Files]` group,
-/// or individual file in the TreeSize-style Folder Size Analyzer.
+/// or individual file in the Folder Size Analyzer.
 /// </summary>
 public sealed class FolderSizeNode
 {
@@ -294,7 +294,7 @@ public sealed class FolderSizeNode
 }
 
 /// <summary>
-/// Concurrent non-blocking directory size analyzer matching TreeSize-style inspection.
+/// Concurrent non-blocking directory size analyzer.
 /// Skips reparse points to avoid junction/symlink cycles and tracks per-subtree pending work
 /// so the UI can show live hourglass badges on folders still being processed.
 /// </summary>
@@ -457,12 +457,12 @@ public static class FolderSizeScanner
         }
     }
 
-    public static List<TreeSizeFlatRow> FlattenVisible(
+    public static List<FolderSizeFlatRow> FlattenVisible(
         FolderSizeNode root,
-        TreeSizeSortColumn sortColumn = TreeSizeSortColumn.Size,
+        FolderSizeSortColumn sortColumn = FolderSizeSortColumn.Size,
         bool descending = true)
     {
-        var rows = new List<TreeSizeFlatRow>(64);
+        var rows = new List<FolderSizeFlatRow>(64);
         FlattenRecursive(root, 0, sortColumn, descending, rows);
         return rows;
     }
@@ -470,12 +470,12 @@ public static class FolderSizeScanner
     private static void FlattenRecursive(
         FolderSizeNode node,
         int depth,
-        TreeSizeSortColumn sortColumn,
+        FolderSizeSortColumn sortColumn,
         bool descending,
-        List<TreeSizeFlatRow> output)
+        List<FolderSizeFlatRow> output)
     {
         bool hasChildren = node.HasExpandableChildren;
-        output.Add(new TreeSizeFlatRow(node, depth, hasChildren));
+        output.Add(new FolderSizeFlatRow(node, depth, hasChildren));
 
         if (!node.IsExpanded || !hasChildren)
             return;
@@ -487,17 +487,17 @@ public static class FolderSizeScanner
             FlattenRecursive(children[i], depth + 1, sortColumn, descending, output);
     }
 
-    public static int CompareNodes(FolderSizeNode a, FolderSizeNode b, TreeSizeSortColumn col, bool descending)
+    public static int CompareNodes(FolderSizeNode a, FolderSizeNode b, FolderSizeSortColumn col, bool descending)
     {
         int cmp = col switch
         {
-            TreeSizeSortColumn.Name => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name),
-            TreeSizeSortColumn.Size => a.LogicalBytes.CompareTo(b.LogicalBytes),
-            TreeSizeSortColumn.Allocated => a.AllocatedBytes.CompareTo(b.AllocatedBytes),
-            TreeSizeSortColumn.Files => a.FileCount.CompareTo(b.FileCount),
-            TreeSizeSortColumn.Folders => a.FolderCount.CompareTo(b.FolderCount),
-            TreeSizeSortColumn.Percent => a.PercentOfParent.CompareTo(b.PercentOfParent),
-            TreeSizeSortColumn.Modified => a.LastModifiedUtcTicks.CompareTo(b.LastModifiedUtcTicks),
+            FolderSizeSortColumn.Name => StringComparer.OrdinalIgnoreCase.Compare(a.Name, b.Name),
+            FolderSizeSortColumn.Size => a.LogicalBytes.CompareTo(b.LogicalBytes),
+            FolderSizeSortColumn.Allocated => a.AllocatedBytes.CompareTo(b.AllocatedBytes),
+            FolderSizeSortColumn.Files => a.FileCount.CompareTo(b.FileCount),
+            FolderSizeSortColumn.Folders => a.FolderCount.CompareTo(b.FolderCount),
+            FolderSizeSortColumn.Percent => a.PercentOfParent.CompareTo(b.PercentOfParent),
+            FolderSizeSortColumn.Modified => a.LastModifiedUtcTicks.CompareTo(b.LastModifiedUtcTicks),
             _ => a.LogicalBytes.CompareTo(b.LogicalBytes),
         };
 
@@ -508,7 +508,7 @@ public static class FolderSizeScanner
     }
 
     /// <summary>
-    /// Creates a deterministic TreeSize showcase fixture illustrating live hourglass badges,
+    /// Creates a deterministic Folder Size Analyzer showcase fixture illustrating live hourglass badges,
     /// access-denied warning triangles, proportional gold bars, and `[N Files]` grouping.
     /// </summary>
     public static FolderSizeNode CreateDemoFixture()

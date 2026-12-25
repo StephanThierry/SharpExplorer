@@ -389,6 +389,7 @@ public static class AppDialogs
         var chkSpace = new CheckBox { Content = "Show drive space in sidebar", IsChecked = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.8 };
         var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree, IsEnabled = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.5, Margin = new Thickness(24, 0, 0, 0) };
         var chkHidden = new CheckBox { Content = "Show hidden files and folders", IsChecked = settings.ShowHidden, Foreground = text, FontSize = 12.8 };
+        var chkInlineSizes = new CheckBox { Content = "Show Folder Size Analyzer columns in Details view (Size, Allocated, % of Parent)", IsChecked = settings.ShowFolderSizeColumns, Foreground = text, FontSize = 12.8 };
 
         chkSpace.IsCheckedChanged += (_, _) => chkFree.IsEnabled = chkSpace.IsChecked == true;
 
@@ -476,7 +477,9 @@ public static class AppDialogs
             Hint("Switch between expandable folder tree and drive cards anytime from the sidebar header."),
             chkSpace,
             chkFree,
-            chkHidden);
+            chkHidden,
+            chkInlineSizes,
+            Hint("Computes folder sizes live in the background with hourglass indicators for active subfolders."));
 
         var opsCard = MakeCard(
             "FILE OPERATIONS & SAFETY",
@@ -563,6 +566,7 @@ public static class AppDialogs
             settings.SidebarDriveSpace = chkSpace.IsChecked == true;
             settings.SidebarDriveFree = chkFree.IsChecked == true;
             settings.ShowHidden = chkHidden.IsChecked == true;
+            settings.ShowFolderSizeColumns = chkInlineSizes.IsChecked == true;
             settings.QueueFileOps = chkQueue.IsChecked == true;
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;

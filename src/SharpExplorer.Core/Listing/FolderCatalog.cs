@@ -14,6 +14,8 @@ public enum SortKey : byte
     Tag = 5,
     Path = 6,
     Sync = 7,
+    Allocated = 8,
+    Percent = 9,
 }
 
 public enum FolderOrder : byte
@@ -337,6 +339,23 @@ public sealed class FolderCatalog
         return idx;
     }
 
+    public void ApplyFolderSizes(IReadOnlyDictionary<string, long> folderSizes)
+    {
+        for (int i = 0; i < _count; i++)
+        {
+            if (!_entries[i].IsDirectory) continue;
+            string name = Arena.GetString(_entries[i].NameOffset, _entries[i].NameLength);
+            if (folderSizes.TryGetValue(name, out long sz))
+            {
+                var cur = _entries[i];
+                _entries[i] = new Entry(
+                    cur.NameOffset, cur.NameLength, cur.StemLength, cur.ExtensionId,
+                    cur.Flags, sz, cur.ModifiedUtcTicks, cur.CreatedUtcTicks,
+                    cur.Sync, cur.TagMask, cur.PendingMarker);
+            }
+        }
+    }
+
     public void Sort(SortSpec spec)
     {
         for (int i = 0; i < _count; i++) _sorted[i] = i;
@@ -492,6 +511,8 @@ public sealed class FolderCatalog
                 SortKey.Modified => ea.ModifiedUtcTicks.CompareTo(eb.ModifiedUtcTicks),
                 SortKey.Created => ea.CreatedUtcTicks.CompareTo(eb.CreatedUtcTicks),
                 SortKey.Size => ea.Size.CompareTo(eb.Size),
+                SortKey.Allocated => SharpExplorer.Core.Utilities.FolderSizeNode.ComputeAllocatedBytes(ea.Size).CompareTo(SharpExplorer.Core.Utilities.FolderSizeNode.ComputeAllocatedBytes(eb.Size)),
+                SortKey.Percent => ea.Size.CompareTo(eb.Size),
                 SortKey.Type => string.CompareOrdinal(catalog.Extensions.GetExtension(ea.ExtensionId), catalog.Extensions.GetExtension(eb.ExtensionId)),
                 SortKey.Tag => ea.TagMask.CompareTo(eb.TagMask),
                 SortKey.Sync => ea.Sync.CompareTo(eb.Sync),

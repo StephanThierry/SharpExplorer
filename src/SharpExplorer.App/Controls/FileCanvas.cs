@@ -21,6 +21,8 @@ public enum ThumbnailSize : byte
 
 public readonly record struct OverlayRow(string Name, bool IsDirectory, string Subtitle, PendingItemMarker Marker);
 
+public readonly record struct FolderSizeOverlay(long LogicalBytes, long AllocatedBytes, bool IsScanning, bool AccessDenied);
+
 /// <summary>
 /// Custom virtualized GPU-drawn file list control using Avalonia's Skia `DrawingContext`.
 /// Renders only visible rows with zero per-frame retained visual-tree elements.
@@ -34,6 +36,9 @@ public sealed class FileCanvas : Control
     private IReadOnlyList<OverlayRow> _queuedArrivals = [];
     private Dictionary<string, PendingItemMarker> _nameMarkers = new(StringComparer.OrdinalIgnoreCase);
     private IReadOnlyDictionary<string, GitFileStatus>? _gitStatuses;
+    private bool _showFolderSizeColumns;
+    private IReadOnlyDictionary<string, FolderSizeOverlay>? _folderSizes;
+    private long _parentTotalBytes;
 
     private int _selectedIndex = -1;
     private int _hoverIndex = -1;
@@ -49,12 +54,16 @@ public sealed class FileCanvas : Control
 
     private double _colTypeWidth = 110;
     private double _colSizeWidth = 100;
+    private double _colAllocWidth = 94;
+    private double _colPercentWidth = 104;
     private double _colModifiedWidth = 152;
     private int _hoverDivider;
     private int _resizeDivider;
     private double _resizeStartX;
     private double _resizeStartTypeW;
     private double _resizeStartSizeW;
+    private double _resizeStartAllocW;
+    private double _resizeStartPctW;
     private double _resizeStartModW;
     private bool _pendingRightClick;
     private int _pendingRightClickIndex = -1;
@@ -270,6 +279,24 @@ public sealed class FileCanvas : Control
         InvalidateVisual();
     }
 
+    public bool ShowFolderSizeColumns
+    {
+        get => _showFolderSizeColumns;
+        set
+        {
+            if (_showFolderSizeColumns == value) return;
+            _showFolderSizeColumns = value;
+            InvalidateVisual();
+        }
+    }
+
+    public void SetFolderSizes(IReadOnlyDictionary<string, FolderSizeOverlay>? sizes, long parentTotalBytes)
+    {
+        _folderSizes = sizes;
+        _parentTotalBytes = Math.Max(0, parentTotalBytes);
+        InvalidateVisual();
+    }
+
     public double GetExtentHeight()
     {
         if (IsGridMode)
@@ -365,16 +392,47 @@ public sealed class FileCanvas : Control
 
         context.FillRectangle(bgBrush, bounds);
 
-        // Column X boundaries (responsive for narrow Dual Pane mode)
+        // Column X boundaries (responsive for narrow Dual Pane mode & optional Integrated Folder Size columns)
         double w = bounds.Width;
         var col = GetDetailsColumnLayout(w);
         bool compact = col.Compact;
+        bool showSizes = col.ShowSizeCols;
         double typeW = col.TypeW;
         double sizeW = col.SizeW;
+        double allocW = col.AllocW;
+        double pctW = col.PctW;
         double modW = col.ModW;
         double xType = col.XType;
         double xSize = col.XSize;
+        double xAlloc = col.XAlloc;
+        double xPct = col.XPct;
         double xMod = col.XMod;
+
+        LinearGradientBrush? nameBarBrush = null;
+        IBrush? pctTrackBrush = null;
+        Pen? pctBorderPen = null;
+        LinearGradientBrush? pctFillBrush = null;
+        if (showSizes)
+        {
+            nameBarBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+                GradientStops = _isDark
+                    ? [new GradientStop(Color.FromArgb(110, 120, 88, 22), 0), new GradientStop(Color.FromArgb(150, 168, 122, 24), 1)]
+                    : [new GradientStop(Color.FromArgb(145, 254, 243, 199), 0), new GradientStop(Color.FromArgb(185, 252, 211, 77), 1)]
+            };
+            pctTrackBrush = new SolidColorBrush(Color.Parse(_isDark ? "#1B2330" : "#E5E7EB"));
+            pctBorderPen = new Pen(new SolidColorBrush(Color.Parse(_isDark ? "#334155" : "#CBD5E1")), 1);
+            pctFillBrush = new LinearGradientBrush
+            {
+                StartPoint = new RelativePoint(0, 0, RelativeUnit.Relative),
+                EndPoint = new RelativePoint(1, 0, RelativeUnit.Relative),
+                GradientStops = _isDark
+                    ? [new GradientStop(Color.Parse("#3B4F8A"), 0), new GradientStop(Color.Parse("#6366F1"), 1)]
+                    : [new GradientStop(Color.Parse("#C7D2FE"), 0), new GradientStop(Color.Parse("#818CF8"), 1)]
+            };
+        }
 
         // Grid Tiles View Mode
         if (IsGridMode)
@@ -401,6 +459,11 @@ public sealed class FileCanvas : Control
         DrawHeaderText(context, "Name", nameStartX, SortKey.Name, textBrush, accentBrush, mutedBrush);
         if (!compact) DrawHeaderText(context, "Type", xType + 8, SortKey.Type, textBrush, accentBrush, mutedBrush);
         DrawHeaderText(context, "Size", xSize + 8, SortKey.Size, textBrush, accentBrush, mutedBrush);
+        if (showSizes)
+        {
+            DrawHeaderText(context, "Allocated", xAlloc + 8, SortKey.Allocated, textBrush, accentBrush, mutedBrush);
+            DrawHeaderText(context, "% of Parent", xPct + 8, SortKey.Percent, textBrush, accentBrush, mutedBrush);
+        }
         DrawHeaderText(context, "Modified", xMod + 8, SortKey.Modified, textBrush, accentBrush, mutedBrush);
 
         // Draggable column header dividers
@@ -412,6 +475,11 @@ public sealed class FileCanvas : Control
         }
         if (!compact) DrawDivider(xType, 1);
         DrawDivider(xSize, 2);
+        if (showSizes)
+        {
+            DrawDivider(xAlloc, 4);
+            DrawDivider(xPct, 5);
+        }
         DrawDivider(xMod, 3);
 
         // Virtualized row window
@@ -450,6 +518,31 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(accentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
 
                     double cy = y + _rowHeight / 2.0;
+                    double nameColRight = compact ? xSize : xType;
+
+                    bool hasFolderSize = false;
+                    long logicalBytes = Math.Max(0, entry.Size);
+                    long allocBytes = entry.IsDirectory ? 0 : FolderSizeNode.ComputeAllocatedBytes(logicalBytes);
+                    bool isScanningSize = false;
+                    bool sizeDenied = false;
+                    if (showSizes && entry.IsDirectory && _folderSizes is not null && _folderSizes.TryGetValue(name, out var fsOverlay))
+                    {
+                        hasFolderSize = true;
+                        logicalBytes = Math.Max(0, fsOverlay.LogicalBytes);
+                        allocBytes = Math.Max(0, fsOverlay.AllocatedBytes);
+                        isScanningSize = fsOverlay.IsScanning;
+                        sizeDenied = fsOverlay.AccessDenied;
+                    }
+                    double pctOfParent = showSizes && _parentTotalBytes > 0
+                        ? Math.Clamp(logicalBytes * 100.0 / _parentTotalBytes, 0.0, 100.0)
+                        : 0.0;
+
+                    if (showSizes && nameBarBrush is not null && pctOfParent > 0.05)
+                    {
+                        double maxBarW = Math.Max(0, nameColRight - nameStartX - 6);
+                        double fillW = Math.Max(3, maxBarW * (pctOfParent / 100.0));
+                        context.DrawRectangle(nameBarBrush, null, new Rect(nameStartX - 4, y + 3, fillW, _rowHeight - 6), 2, 2);
+                    }
 
                     // Proportional icon glyph scaled to row height
                     if (marker == PendingItemMarker.QueuedDelete)
@@ -461,11 +554,24 @@ public sealed class FileCanvas : Control
                     else
                         DrawFileIcon(context, iconCx, cy, rowIconSize, ext, fileBrush, borderPen, _isDark);
 
+                    if (showSizes && entry.IsDirectory && marker == PendingItemMarker.None)
+                    {
+                        if (isScanningSize)
+                            DrawHourglassBadge(context, iconCx + 5, cy + 2, _isDark);
+                        else if (sizeDenied)
+                            DrawWarningBadge(context, iconCx + 5, cy + 2, _isDark);
+                    }
+
                     var nameBrush = marker == PendingItemMarker.QueuedArrival ? queuedBrush : textBrush;
                     var typeStr = entry.IsDirectory
                         ? "Folder"
                         : (entry.ExtensionId == 0 ? "File" : ext.ToUpperInvariant() + " File");
-                    var sizeStr = entry.IsDirectory ? "—" : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
+                    var sizeStr = entry.IsDirectory
+                        ? (!showSizes ? "—" : (hasFolderSize && (logicalBytes > 0 || !isScanningSize) ? DriveSpaceFormatter.FormatCompactBytes((ulong)logicalBytes) : "…"))
+                        : DriveSpaceFormatter.FormatCompactBytes((ulong)logicalBytes);
+                    var allocStr = entry.IsDirectory
+                        ? (hasFolderSize && (allocBytes > 0 || !isScanningSize) ? DriveSpaceFormatter.FormatCompactBytes((ulong)allocBytes) : "…")
+                        : DriveSpaceFormatter.FormatCompactBytes((ulong)allocBytes);
                     var modStr = marker == PendingItemMarker.QueuedDelete
                         ? "Queued delete"
                         : (entry.ModifiedUtcTicks > 0
@@ -476,7 +582,6 @@ public sealed class FileCanvas : Control
                     bool hasGitBadge = _gitStatuses is not null
                         && _gitStatuses.TryGetValue(name, out gitStatus)
                         && gitStatus != GitFileStatus.Clean;
-                    double nameColRight = compact ? xSize : xType;
                     double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0));
                     DrawCellText(context, name, nameStartX, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
                     if (hasGitBadge)
@@ -494,7 +599,27 @@ public sealed class FileCanvas : Control
                         context.DrawText(ft, new Point(pillRect.X + (pillRect.Width - ft.Width) / 2.0, pillRect.Y + (pillRect.Height - ft.Height) / 2.0));
                     }
                     if (!compact) DrawCellText(context, typeStr, xType + 8, y, typeW - 12, mutedBrush, _typeface);
-                    DrawCellText(context, sizeStr, xSize + 8, y, sizeW - 10, mutedBrush, _mono);
+                    DrawCellText(context, sizeStr, xSize + 8, y, sizeW - 10, showSizes && entry.IsDirectory ? textBrush : mutedBrush, _mono);
+                    if (showSizes && pctTrackBrush is not null && pctBorderPen is not null && pctFillBrush is not null)
+                    {
+                        DrawCellText(context, allocStr, xAlloc + 8, y, allocW - 10, mutedBrush, _mono);
+
+                        var pctRect = new Rect(xPct + 8, y + 5, Math.Max(24, pctW - 16), _rowHeight - 10);
+                        context.DrawRectangle(pctTrackBrush, pctBorderPen, pctRect, 3, 3);
+                        if (pctOfParent > 0.05)
+                        {
+                            double innerW = Math.Max(2, (pctRect.Width - 2) * (pctOfParent / 100.0));
+                            context.DrawRectangle(pctFillBrush, null, new Rect(pctRect.X + 1, pctRect.Y + 1, innerW, pctRect.Height - 2), 2, 2);
+                        }
+                        var pctFt = new FormattedText(
+                            $"{pctOfParent.ToString("0.0", CultureInfo.InvariantCulture)} %",
+                            CultureInfo.InvariantCulture,
+                            FlowDirection.LeftToRight,
+                            pctOfParent >= 50.0 ? _typefaceBold : _typeface,
+                            10.8,
+                            _isDark || pctOfParent >= 55 ? Brushes.White : textBrush);
+                        context.DrawText(pctFt, new Point(pctRect.X + (pctRect.Width - pctFt.Width) / 2.0, cy - pctFt.Height / 2.0));
+                    }
                     DrawCellText(context, modStr, xMod + 8, y, modW - 8,
                         marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush, _typeface);
                 }
@@ -863,6 +988,56 @@ public sealed class FileCanvas : Control
         ctx.DrawLine(pen, new Point(cx, cy), new Point(cx + radius * 0.42, cy + radius * 0.22));
     }
 
+    private static void DrawHourglassBadge(DrawingContext ctx, double cx, double cy, bool isDark)
+    {
+        var bg = new SolidColorBrush(isDark ? Color.Parse("#0F172A") : Color.Parse("#FFFFFF"));
+        var framePen = new Pen(new SolidColorBrush(isDark ? Color.Parse("#E2E8F0") : Color.Parse("#334155")), 1.1);
+        var sandBrush = new SolidColorBrush(Color.Parse("#38BDF8"));
+
+        ctx.DrawEllipse(bg, null, new Point(cx, cy), 5.8, 5.8);
+
+        double w = 3.5;
+        double h = 4.0;
+        var topTri = new StreamGeometry();
+        using (var g = topTri.Open())
+        {
+            g.BeginFigure(new Point(cx - w, cy - h), true);
+            g.LineTo(new Point(cx + w, cy - h));
+            g.LineTo(new Point(cx, cy));
+            g.EndFigure(true);
+        }
+        var botTri = new StreamGeometry();
+        using (var g = botTri.Open())
+        {
+            g.BeginFigure(new Point(cx, cy), true);
+            g.LineTo(new Point(cx + w, cy + h));
+            g.LineTo(new Point(cx - w, cy + h));
+            g.EndFigure(true);
+        }
+        ctx.DrawGeometry(new SolidColorBrush(Color.FromArgb(95, 56, 189, 248)), framePen, topTri);
+        ctx.DrawGeometry(sandBrush, framePen, botTri);
+        ctx.DrawLine(framePen, new Point(cx - w - 0.5, cy - h), new Point(cx + w + 0.5, cy - h));
+        ctx.DrawLine(framePen, new Point(cx - w - 0.5, cy + h), new Point(cx + w + 0.5, cy + h));
+    }
+
+    private static void DrawWarningBadge(DrawingContext ctx, double cx, double cy, bool isDark)
+    {
+        var bg = new SolidColorBrush(Color.Parse("#F59E0B"));
+        var stroke = new Pen(new SolidColorBrush(isDark ? Color.Parse("#0E1116") : Color.Parse("#78350F")), 1.0);
+        var tri = new StreamGeometry();
+        using (var g = tri.Open())
+        {
+            g.BeginFigure(new Point(cx, cy - 4.8), true);
+            g.LineTo(new Point(cx + 4.8, cy + 4.1));
+            g.LineTo(new Point(cx - 4.8, cy + 4.1));
+            g.EndFigure(true);
+        }
+        ctx.DrawGeometry(bg, stroke, tri);
+        var bang = new Pen(new SolidColorBrush(Color.Parse("#111827")), 1.3);
+        ctx.DrawLine(bang, new Point(cx, cy - 2.0), new Point(cx, cy + 1.2));
+        ctx.DrawEllipse(new SolidColorBrush(Color.Parse("#111827")), null, new Point(cx, cy + 2.7), 0.65, 0.65);
+    }
+
     private int HitTestGridIndex(Point pt)
     {
         var m = GetGridMetrics(Bounds.Width);
@@ -894,16 +1069,35 @@ public sealed class FileCanvas : Control
         return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
     }
 
-    private (bool Compact, double XType, double XSize, double XMod, double TypeW, double SizeW, double ModW) GetDetailsColumnLayout(double w)
+    private readonly record struct DetailsColumnLayout(
+        bool Compact,
+        bool ShowSizeCols,
+        double XType,
+        double XSize,
+        double XAlloc,
+        double XPct,
+        double XMod,
+        double TypeW,
+        double SizeW,
+        double AllocW,
+        double PctW,
+        double ModW);
+
+    private DetailsColumnLayout GetDetailsColumnLayout(double w)
     {
-        bool compact = w < 580;
+        bool showSizes = _showFolderSizeColumns && w >= 620;
+        bool compact = showSizes ? w < 820 : w < 580;
         double modW = compact ? 118 : _colModifiedWidth;
-        double sizeW = compact ? 76 : _colSizeWidth;
+        double pctW = showSizes ? _colPercentWidth : 0;
+        double allocW = showSizes ? _colAllocWidth : 0;
+        double sizeW = compact ? 80 : _colSizeWidth;
         double typeW = compact ? 0 : _colTypeWidth;
-        double xMod = Math.Max(180, w - modW - 10);
-        double xSize = Math.Max(120, xMod - sizeW);
+        double xMod = Math.Max(220, w - modW - 10);
+        double xPct = Math.Max(170, xMod - pctW);
+        double xAlloc = Math.Max(140, xPct - allocW);
+        double xSize = Math.Max(110, xAlloc - sizeW);
         double xType = Math.Max(80, xSize - typeW);
-        return (compact, xType, xSize, xMod, typeW, sizeW, modW);
+        return new DetailsColumnLayout(compact, showSizes, xType, xSize, xAlloc, xPct, xMod, typeW, sizeW, allocW, pctW, modW);
     }
 
     private int HitTestHeaderDivider(Point pt)
@@ -912,6 +1106,8 @@ public sealed class FileCanvas : Control
         var col = GetDetailsColumnLayout(Bounds.Width);
         if (!col.Compact && Math.Abs(pt.X - col.XType) <= 6) return 1;
         if (Math.Abs(pt.X - col.XSize) <= 6) return 2;
+        if (col.ShowSizeCols && Math.Abs(pt.X - col.XAlloc) <= 6) return 4;
+        if (col.ShowSizeCols && Math.Abs(pt.X - col.XPct) <= 6) return 5;
         if (Math.Abs(pt.X - col.XMod) <= 6) return 3;
         return 0;
     }
@@ -927,17 +1123,27 @@ public sealed class FileCanvas : Control
             double maxTotal = Math.Max(260, Bounds.Width - 150);
             if (_resizeDivider == 1)
             {
-                double maxType = Math.Max(60, maxTotal - _resizeStartSizeW - _resizeStartModW);
+                double maxType = Math.Max(60, maxTotal - _resizeStartSizeW - _resizeStartAllocW - _resizeStartPctW - _resizeStartModW);
                 _colTypeWidth = Math.Clamp(_resizeStartTypeW - dx, 60, maxType);
             }
             else if (_resizeDivider == 2)
             {
-                double maxSize = Math.Max(60, maxTotal - _resizeStartTypeW - _resizeStartModW);
+                double maxSize = Math.Max(60, maxTotal - _resizeStartTypeW - _resizeStartAllocW - _resizeStartPctW - _resizeStartModW);
                 _colSizeWidth = Math.Clamp(_resizeStartSizeW - dx, 60, maxSize);
+            }
+            else if (_resizeDivider == 4)
+            {
+                double maxAlloc = Math.Max(70, maxTotal - _resizeStartTypeW - _resizeStartSizeW - _resizeStartPctW - _resizeStartModW);
+                _colAllocWidth = Math.Clamp(_resizeStartAllocW - dx, 70, maxAlloc);
+            }
+            else if (_resizeDivider == 5)
+            {
+                double maxPct = Math.Max(84, maxTotal - _resizeStartTypeW - _resizeStartSizeW - _resizeStartAllocW - _resizeStartModW);
+                _colPercentWidth = Math.Clamp(_resizeStartPctW - dx, 84, maxPct);
             }
             else if (_resizeDivider == 3)
             {
-                double maxMod = Math.Max(90, maxTotal - _resizeStartTypeW - _resizeStartSizeW);
+                double maxMod = Math.Max(90, maxTotal - _resizeStartTypeW - _resizeStartSizeW - _resizeStartAllocW - _resizeStartPctW);
                 _colModifiedWidth = Math.Clamp(_resizeStartModW - dx, 90, maxMod);
             }
             Cursor = _resizeCursor;
@@ -1090,6 +1296,8 @@ public sealed class FileCanvas : Control
                 _resizeStartX = pt.X;
                 _resizeStartTypeW = _colTypeWidth;
                 _resizeStartSizeW = _colSizeWidth;
+                _resizeStartAllocW = _colAllocWidth;
+                _resizeStartPctW = _colPercentWidth;
                 _resizeStartModW = _colModifiedWidth;
                 e.Pointer.Capture(this);
                 Cursor = _resizeCursor;
@@ -1100,6 +1308,8 @@ public sealed class FileCanvas : Control
 
             var col = GetDetailsColumnLayout(Bounds.Width);
             SortKey key = pt.X >= col.XMod ? SortKey.Modified
+                : (col.ShowSizeCols && pt.X >= col.XPct) ? SortKey.Percent
+                : (col.ShowSizeCols && pt.X >= col.XAlloc) ? SortKey.Allocated
                 : pt.X >= col.XSize ? SortKey.Size
                 : (!col.Compact && pt.X >= col.XType) ? SortKey.Type
                 : SortKey.Name;

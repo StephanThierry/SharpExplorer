@@ -56,6 +56,11 @@ public sealed partial class MainWindow : Window
     private int _suggestSelIndex = -1;
     private List<string> _currentSuggestions = [];
     private ContextMenu? _activeContextMenu;
+    private CancellationTokenSource? _sizeScanCts;
+    private FolderSizeNode? _sizeScanRoot;
+    private DispatcherTimer? _sizeScanTimer;
+    private readonly Stopwatch _sizeScanSw = new();
+    private string _sizeScanPath = "";
 
     private sealed class TabState
     {
@@ -81,6 +86,8 @@ public sealed partial class MainWindow : Window
         Canvas.IsDarkTheme = _isDark;
         SecondaryCanvas.IsDarkTheme = _isDark;
         Canvas.RowHeight = settings.DetailsRowHeight;
+        Canvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
+        SecondaryCanvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
 
         WireEvents();
         UpdateViewButtonsState();
@@ -124,6 +131,7 @@ public sealed partial class MainWindow : Window
             SecondaryCanvas.GridThumbnailSize = sz;
             UpdateViewButtonsState();
         };
+        FolderSizeToggleButton.Click += (_, _) => ToggleFolderSizeColumns();
         DualPaneButton.Click += (_, _) => ToggleDualPane();
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
         PinCurrentButton.Click += (_, _) => PinCurrentFolder();
@@ -188,6 +196,7 @@ public sealed partial class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            StopIntegratedSizeScan();
             _watcher?.Dispose();
             _watcher = null;
         };
@@ -347,9 +356,12 @@ public sealed partial class MainWindow : Window
         {
             _queue.QueueFileOps = _settings.QueueFileOps;
             ActiveTab.Filter.ShowHidden = _settings.ShowHidden;
+            Canvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
+            SecondaryCanvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
             App.ApplyTheme(_settings.Theme);
             SyncThemeVisuals();
             ApplyFilter();
+            StartIntegratedSizeScan(ActiveTab.Path);
             if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
             StatusMessage.Text = "Settings saved.";
         }
@@ -761,6 +773,9 @@ public sealed partial class MainWindow : Window
         ToolTip.SetTip(SidebarModeToggleButton, _settings.SidebarFolderTree ? "Switch to Drive Cards" : "Switch to Folder Tree");
         SetIconFg(ThemeButton, iconFg);
         SetIconFg(SettingsButton, iconFg);
+
+        FolderSizeToggleButton.Background = _settings.ShowFolderSizeColumns ? activeBg : Brushes.Transparent;
+        SetIconFg(FolderSizeToggleButton, _settings.ShowFolderSizeColumns ? activeFg : iconFg);
 
         DualPaneButton.Background = _dualPaneOpen ? activeBg : Brushes.Transparent;
         SetIconFg(DualPaneButton, _dualPaneOpen ? activeFg : iconFg);
@@ -1434,6 +1449,7 @@ public sealed partial class MainWindow : Window
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
+        StartIntegratedSizeScan(tab.Path);
     }
 
     private async Task NavigateToAsync(string path, bool pushHistory)
@@ -1494,6 +1510,7 @@ public sealed partial class MainWindow : Window
             UpdateStatusBar();
             UpdateToolbarIcons();
             if (_settings.SidebarFolderTree) RenderDrives();
+            StartIntegratedSizeScan(normalized);
             if (!_demoMode)
                 _ = RefreshGitBadgesAsync(normalized);
         });
@@ -1752,6 +1769,7 @@ public sealed partial class MainWindow : Window
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
+        StartIntegratedSizeScan(tab.Path);
     }
 
     private void OnColumnHeaderClicked(SortKey key, bool shiftHeld)
@@ -1762,7 +1780,7 @@ public sealed partial class MainWindow : Window
         else if (tab.SortSpec.Primary.Key == key)
             tab.SortSpec.SetPrimary(key, !tab.SortSpec.Primary.Descending);
         else
-            tab.SortSpec.SetPrimary(key, false);
+            tab.SortSpec.SetPrimary(key, key is SortKey.Size or SortKey.Allocated or SortKey.Percent);
 
         tab.Catalog.Sort(tab.SortSpec);
         tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
@@ -2160,10 +2178,132 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    private void OpenTreeSizeAnalyzer(string folderPath)
+    private void ToggleFolderSizeColumns()
+    {
+        _settings.ShowFolderSizeColumns = !_settings.ShowFolderSizeColumns;
+        Canvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
+        SecondaryCanvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
+        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+        UpdateToolbarIcons();
+        if (_settings.ShowFolderSizeColumns)
+        {
+            StartIntegratedSizeScan(ActiveTab.Path);
+        }
+        else
+        {
+            StopIntegratedSizeScan();
+            Canvas.SetFolderSizes(null, 0);
+            StatusMessage.Text = "Folder size columns hidden.";
+        }
+    }
+
+    private void StopIntegratedSizeScan()
+    {
+        _sizeScanTimer?.Stop();
+        _sizeScanCts?.Cancel();
+        _sizeScanCts?.Dispose();
+        _sizeScanCts = null;
+        _sizeScanRoot = null;
+        _sizeScanPath = "";
+    }
+
+    private void StartIntegratedSizeScan(string dirPath)
+    {
+        StopIntegratedSizeScan();
+        if (!_settings.ShowFolderSizeColumns || _demoMode || string.IsNullOrWhiteSpace(dirPath) || !Directory.Exists(dirPath))
+        {
+            Canvas.SetFolderSizes(null, 0);
+            return;
+        }
+
+        var root = FolderSizeScanner.CreateRoot(dirPath);
+        _sizeScanRoot = root;
+        _sizeScanPath = dirPath;
+        _sizeScanCts = new CancellationTokenSource();
+        var ct = _sizeScanCts.Token;
+        _sizeScanSw.Restart();
+
+        // Seed instant hourglass overlays for every visible folder so feedback is immediate
+        var seed = new Dictionary<string, FolderSizeOverlay>(StringComparer.OrdinalIgnoreCase);
+        long directFileBytes = 0;
+        for (int i = 0; i < ActiveTab.Catalog.TotalCount; i++)
+        {
+            ref readonly var e = ref ActiveTab.Catalog.GetEntry(i);
+            if (e.IsDirectory)
+                seed[ActiveTab.Catalog.GetNameString(in e)] = new FolderSizeOverlay(0, 0, IsScanning: true, AccessDenied: false);
+            else
+                directFileBytes += Math.Max(0, e.Size);
+        }
+        Canvas.SetFolderSizes(seed, directFileBytes);
+        StatusMessage.Text = "Analyzing folder sizes…";
+
+        _sizeScanTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+        _sizeScanTimer.Tick -= OnSizeScanTick;
+        _sizeScanTimer.Tick += OnSizeScanTick;
+        _sizeScanTimer.Start();
+
+        _ = Task.Run(async () =>
+        {
+            await FolderSizeScanner.ScanAsync(root, ct).ConfigureAwait(false);
+            if (ct.IsCancellationRequested) return;
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (ct.IsCancellationRequested || !ReferenceEquals(_sizeScanRoot, root)) return;
+                _sizeScanTimer?.Stop();
+                _sizeScanSw.Stop();
+                PushIntegratedSizeSnapshot(isFinal: true);
+            });
+        });
+    }
+
+    private void OnSizeScanTick(object? sender, EventArgs e) => PushIntegratedSizeSnapshot(isFinal: false);
+
+    private void PushIntegratedSizeSnapshot(bool isFinal)
+    {
+        var root = _sizeScanRoot;
+        if (root is null || !string.Equals(ActiveTab.Path, _sizeScanPath, StringComparison.OrdinalIgnoreCase))
+            return;
+
+        var overlayMap = new Dictionary<string, FolderSizeOverlay>(StringComparer.OrdinalIgnoreCase);
+        var sizeMap = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+        var children = root.GetChildrenSnapshot();
+        for (int i = 0; i < children.Count; i++)
+        {
+            var c = children[i];
+            if (c.IsFilesGroup || c.IsFile) continue;
+            overlayMap[c.Name] = new FolderSizeOverlay(c.LogicalBytes, c.AllocatedBytes, !isFinal && c.IsScanning, c.AccessDenied);
+            sizeMap[c.Name] = c.LogicalBytes;
+        }
+
+        for (int i = 0; i < ActiveTab.Catalog.TotalCount; i++)
+        {
+            ref readonly var e = ref ActiveTab.Catalog.GetEntry(i);
+            if (!e.IsDirectory) continue;
+            string name = ActiveTab.Catalog.GetNameString(in e);
+            if (!overlayMap.ContainsKey(name))
+                overlayMap[name] = new FolderSizeOverlay(0, 0, !isFinal, AccessDenied: false);
+        }
+
+        ActiveTab.Catalog.ApplyFolderSizes(sizeMap);
+        if (ActiveTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
+        {
+            ActiveTab.Catalog.Sort(ActiveTab.SortSpec);
+            ActiveTab.Catalog.ApplyFilter(ActiveTab.Filter, recompile: false);
+        }
+
+        long totalBytes = root.LogicalBytes;
+        Canvas.SetFolderSizes(overlayMap, totalBytes);
+        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+
+        StatusMessage.Text = isFinal
+            ? $"Folder sizes: {DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, totalBytes))}  ·  {root.FileCount:N0} files  ·  {_sizeScanSw.Elapsed.TotalSeconds:0.0} s"
+            : $"Analyzing folder sizes…  ·  {root.FileCount:N0} files  ·  {root.FolderCount:N0} folders";
+    }
+
+    private void OpenFolderSizeAnalyzer(string folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath)) return;
-        var win = new TreeSizeWindow(
+        var win = new FolderSizeWindow(
             folderPath,
             _platform,
             _isDark,
@@ -2184,7 +2324,7 @@ public sealed partial class MainWindow : Window
             "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"));
         menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, fromSecondary: false),
             "M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"));
-        menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(fullPath),
+        menu.Items.Add(BuildMenuItem("Folder Size Analyzer…", () => OpenFolderSizeAnalyzer(fullPath),
             "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
         menu.Items.Add(BuildMenuItem(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", () => TogglePinPath(fullPath),
             "M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"));
@@ -2237,7 +2377,7 @@ public sealed partial class MainWindow : Window
                     "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"));
                 menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, isSecondary),
                     "M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"));
-                menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(fullPath),
+                menu.Items.Add(BuildMenuItem("Folder Size Analyzer…", () => OpenFolderSizeAnalyzer(fullPath),
                     "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
                 bool pinned = _pins.IsPinned(fullPath);
                 menu.Items.Add(BuildMenuItem(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", () => TogglePinPath(fullPath),
@@ -2374,7 +2514,12 @@ public sealed partial class MainWindow : Window
             menu.Items.Add(BuildMenuItem("Bulk Rename Folder…", () => _ = OpenBulkRenameForTabAsync(tab, isSecondary),
                 "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM14 3h7v2h-7V3zm0 4h7v2h-7V7z",
                 new KeyGesture(Key.R, KeyModifiers.Control | KeyModifiers.Shift)));
-            menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(dirPath),
+            menu.Items.Add(BuildMenuItem(
+                _settings.ShowFolderSizeColumns ? "Hide Folder Size Columns" : "Show Folder Size Columns",
+                ToggleFolderSizeColumns,
+                "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z",
+                isDefault: _settings.ShowFolderSizeColumns));
+            menu.Items.Add(BuildMenuItem("Folder Size Analyzer…", () => OpenFolderSizeAnalyzer(dirPath),
                 "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
             menu.Items.Add(BuildMenuItem("Compare with Other Pane…", () =>
             {
@@ -2632,15 +2777,15 @@ public sealed partial class MainWindow : Window
         Canvas.SetGitStatuses(null);
         StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
 
-        // 13. TreeSize-style Folder Size Analyzer capture
-        var treeVisual = TreeSizeWindow.CreateDemoCaptureVisual(isDark: true);
-        var treeSize = new Size(1160, 560);
-        treeVisual.Measure(treeSize);
-        treeVisual.Arrange(new Rect(treeSize));
-        treeVisual.UpdateLayout();
-        using var treeRtb = new RenderTargetBitmap(new PixelSize(1160, 560), new Vector(96, 96));
-        treeRtb.Render(treeVisual);
-        treeRtb.Save(Path.Combine(outputDir, "m5-treesize-analyzer.png"));
+        // 13. Folder Size Analyzer capture
+        var analyzerVisual = FolderSizeWindow.CreateDemoCaptureVisual(isDark: true);
+        var analyzerSize = new Size(1160, 560);
+        analyzerVisual.Measure(analyzerSize);
+        analyzerVisual.Arrange(new Rect(analyzerSize));
+        analyzerVisual.UpdateLayout();
+        using var analyzerRtb = new RenderTargetBitmap(new PixelSize(1160, 560), new Vector(96, 96));
+        analyzerRtb.Render(analyzerVisual);
+        analyzerRtb.Save(Path.Combine(outputDir, "m5-folder-size-analyzer.png"));
 
         // 14. Redesigned Settings window capture (Light theme centered over populated Light MainWindow to prove zero bleed-through)
         _isDark = false;
@@ -2654,6 +2799,45 @@ public sealed partial class MainWindow : Window
         winRootGrid.Children.Add(settingsVisual);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-settings-light.png"));
         winRootGrid.Children.Remove(settingsVisual);
+
+        // 15. Integrated Folder Size Analyzer columns inside normal Details view (Dark theme)
+        _isDark = true;
+        App.ApplyTheme(ThemePreference.Dark);
+        SyncThemeVisuals();
+        _settings.ShowFolderSizeColumns = true;
+        Canvas.ShowFolderSizeColumns = true;
+        UpdateToolbarIcons();
+        const long MB = 1024L * 1024L;
+        var demoSizes = new Dictionary<string, FolderSizeOverlay>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["src"] = new(284 * MB, 286 * MB, IsScanning: true, AccessDenied: false),
+            ["tests"] = new(42 * MB, 43 * MB, IsScanning: false, AccessDenied: false),
+            ["tools"] = new(96 * MB, 97 * MB, IsScanning: false, AccessDenied: false),
+        };
+        tab.Catalog.ApplyFolderSizes(new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["src"] = 284 * MB,
+            ["tests"] = 42 * MB,
+            ["tools"] = 96 * MB,
+        });
+        tab.SortSpec.SetPrimary(SortKey.Size, descending: true);
+        tab.Catalog.Sort(tab.SortSpec);
+        tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+        long demoTotal = (284 + 42 + 96) * MB + 64_100_000 + 4_520_000 + 2_890_100 + 1_240_300 + 31_420 + 12_840 + 1_120 + 642;
+        Canvas.SetFolderSizes(demoSizes, demoTotal);
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        Canvas.SelectIndex(0, ensureVisible: false);
+        StatusMessage.Text = "Analyzing folder sizes…  ·  4,821 files  ·  312 folders";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-integrated-sizes.png"));
+
+        // Reset demo state
+        _settings.ShowFolderSizeColumns = false;
+        Canvas.ShowFolderSizeColumns = false;
+        Canvas.SetFolderSizes(null, 0);
+        tab.SortSpec.SetPrimary(SortKey.Name, descending: false);
+        tab.Catalog.Sort(tab.SortSpec);
+        tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+        UpdateToolbarIcons();
     }
 
     private async Task PumpAndCaptureAsync(string filePath)

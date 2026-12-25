@@ -9,11 +9,11 @@ using SharpExplorer.Core.Utilities;
 namespace SharpExplorer.App.Controls;
 
 /// <summary>
-/// Virtualized GPU-drawn TreeSize-style analyzer canvas displaying live folder sizes,
+/// Virtualized GPU-drawn analyzer canvas displaying live folder sizes,
 /// proportional warm-gold bars, hourglass icons for scanning subtrees, access-denied warnings,
 /// and `% of Parent` progress bars.
 /// </summary>
-public sealed class TreeSizeCanvas : Control
+public sealed class FolderSizeCanvas : Control
 {
     public const double HeaderHeight = 30.0;
     public const double RowHeight = 28.0;
@@ -22,22 +22,22 @@ public sealed class TreeSizeCanvas : Control
     private readonly Typeface _typefaceBold = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
     private readonly Typeface _mono = new("Consolas");
 
-    private IReadOnlyList<TreeSizeFlatRow> _rows = [];
+    private IReadOnlyList<FolderSizeFlatRow> _rows = [];
     private int _selectedIndex = -1;
     private int _hoverIndex = -1;
     private double _scrollOffset;
     private bool _isDark = true;
-    private TreeSizeSortColumn _sortColumn = TreeSizeSortColumn.Size;
+    private FolderSizeSortColumn _sortColumn = FolderSizeSortColumn.Size;
     private bool _sortDescending = true;
     private bool _pendingRightClick;
 
     public event Action<FolderSizeNode?>? SelectionChanged;
     public event Action<FolderSizeNode>? RowToggled;
-    public event Action<TreeSizeSortColumn, bool>? SortChanged;
+    public event Action<FolderSizeSortColumn, bool>? SortChanged;
     public event Action<FolderSizeNode?, Point>? ContextMenuRequested;
     public event Action<double, double, double>? ScrollStateChanged;
 
-    public TreeSizeCanvas()
+    public FolderSizeCanvas()
     {
         Focusable = true;
         ClipToBounds = true;
@@ -49,7 +49,7 @@ public sealed class TreeSizeCanvas : Control
         set { _isDark = value; InvalidateVisual(); }
     }
 
-    public TreeSizeSortColumn SortColumn => _sortColumn;
+    public FolderSizeSortColumn SortColumn => _sortColumn;
     public bool SortDescending => _sortDescending;
 
     public FolderSizeNode? SelectedNode =>
@@ -70,7 +70,7 @@ public sealed class TreeSizeCanvas : Control
     public double GetExtentHeight() => _rows.Count * RowHeight;
     public double GetViewportHeight() => Math.Max(0, Bounds.Height - HeaderHeight);
 
-    public void Bind(IReadOnlyList<TreeSizeFlatRow> rows, FolderSizeNode? preserveSelection = null)
+    public void Bind(IReadOnlyList<FolderSizeFlatRow> rows, FolderSizeNode? preserveSelection = null)
     {
         _rows = rows;
         if (preserveSelection is not null)
@@ -189,13 +189,13 @@ public sealed class TreeSizeCanvas : Control
         context.FillRectangle(headerBrush, new Rect(0, 0, w, HeaderHeight));
         context.DrawLine(borderPen, new Point(0, HeaderHeight - 0.5), new Point(w, HeaderHeight - 0.5));
 
-        DrawHeader(context, "Name", 10, col.XSize - 10, TreeSizeSortColumn.Name, false, accentBrush, mutedBrush);
-        DrawHeader(context, "Size", col.XSize, col.SizeW, TreeSizeSortColumn.Size, true, accentBrush, mutedBrush);
-        DrawHeader(context, "Allocated", col.XAlloc, col.AllocW, TreeSizeSortColumn.Allocated, true, accentBrush, mutedBrush);
-        DrawHeader(context, "Files", col.XFiles, col.FilesW, TreeSizeSortColumn.Files, true, accentBrush, mutedBrush);
-        DrawHeader(context, "Folders", col.XFolders, col.FoldersW, TreeSizeSortColumn.Folders, true, accentBrush, mutedBrush);
-        DrawHeader(context, "% of Parent", col.XPct, col.PctW, TreeSizeSortColumn.Percent, true, accentBrush, mutedBrush);
-        DrawHeader(context, "Last Modified", col.XMod, col.ModW, TreeSizeSortColumn.Modified, true, accentBrush, mutedBrush);
+        DrawHeader(context, "Name", 10, col.XSize - 10, FolderSizeSortColumn.Name, false, accentBrush, mutedBrush);
+        DrawHeader(context, "Size", col.XSize, col.SizeW, FolderSizeSortColumn.Size, true, accentBrush, mutedBrush);
+        DrawHeader(context, "Allocated", col.XAlloc, col.AllocW, FolderSizeSortColumn.Allocated, true, accentBrush, mutedBrush);
+        DrawHeader(context, "Files", col.XFiles, col.FilesW, FolderSizeSortColumn.Files, true, accentBrush, mutedBrush);
+        DrawHeader(context, "Folders", col.XFolders, col.FoldersW, FolderSizeSortColumn.Folders, true, accentBrush, mutedBrush);
+        DrawHeader(context, "% of Parent", col.XPct, col.PctW, FolderSizeSortColumn.Percent, true, accentBrush, mutedBrush);
+        DrawHeader(context, "Last Modified", col.XMod, col.ModW, FolderSizeSortColumn.Modified, true, accentBrush, mutedBrush);
 
         foreach (double x in new[] { col.XSize, col.XAlloc, col.XFiles, col.XFolders, col.XPct, col.XMod })
             context.DrawLine(borderPen, new Point(x, 6), new Point(x, HeaderHeight - 6));
@@ -328,7 +328,7 @@ public sealed class TreeSizeCanvas : Control
         }
     }
 
-    private void DrawHeader(DrawingContext ctx, string title, double x, double width, TreeSizeSortColumn col, bool alignRight, IBrush accent, IBrush muted)
+    private void DrawHeader(DrawingContext ctx, string title, double x, double width, FolderSizeSortColumn col, bool alignRight, IBrush accent, IBrush muted)
     {
         bool active = _sortColumn == col;
         string suffix = active ? (_sortDescending ? " ▼" : " ▲") : "";
@@ -428,16 +428,16 @@ public sealed class TreeSizeCanvas : Control
         return idx >= 0 && idx < _rows.Count ? idx : -1;
     }
 
-    private TreeSizeSortColumn HitTestHeaderColumn(double x)
+    private FolderSizeSortColumn HitTestHeaderColumn(double x)
     {
         var col = GetColumns(Bounds.Width);
-        if (x >= col.XMod) return TreeSizeSortColumn.Modified;
-        if (x >= col.XPct) return TreeSizeSortColumn.Percent;
-        if (x >= col.XFolders) return TreeSizeSortColumn.Folders;
-        if (x >= col.XFiles) return TreeSizeSortColumn.Files;
-        if (x >= col.XAlloc) return TreeSizeSortColumn.Allocated;
-        if (x >= col.XSize) return TreeSizeSortColumn.Size;
-        return TreeSizeSortColumn.Name;
+        if (x >= col.XMod) return FolderSizeSortColumn.Modified;
+        if (x >= col.XPct) return FolderSizeSortColumn.Percent;
+        if (x >= col.XFolders) return FolderSizeSortColumn.Folders;
+        if (x >= col.XFiles) return FolderSizeSortColumn.Files;
+        if (x >= col.XAlloc) return FolderSizeSortColumn.Allocated;
+        if (x >= col.XSize) return FolderSizeSortColumn.Size;
+        return FolderSizeSortColumn.Name;
     }
 
     protected override void OnPointerMoved(PointerEventArgs e)
@@ -494,7 +494,7 @@ public sealed class TreeSizeCanvas : Control
             else
             {
                 _sortColumn = clickedCol;
-                _sortDescending = clickedCol != TreeSizeSortColumn.Name;
+                _sortDescending = clickedCol != FolderSizeSortColumn.Name;
             }
             SortChanged?.Invoke(_sortColumn, _sortDescending);
             InvalidateVisual();

@@ -99,9 +99,12 @@
           </StackPanel>
         </Border>
 
-        <!-- Action Icons: Dual Pane, Bulk Rename, Theme, Settings -->
+        <!-- Action Icons: Folder Size Columns, Dual Pane, Bulk Rename, Theme, Settings -->
         <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
           <Border Width="1" Height="18" Background="{DynamicResource SeBorder}" Margin="0,0,6,0" />
+          <Button x:Name="FolderSizeToggleButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Toggle Integrated Folder Size Columns (Size, Allocated, % of Parent)">
+            <PathIcon Data="M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z" Width="14" Height="14" />
+          </Button>
           <Button x:Name="DualPaneButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Dual Pane (F3)">
             <PathIcon Data="M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z" Width="15" Height="15" />
           </Button>

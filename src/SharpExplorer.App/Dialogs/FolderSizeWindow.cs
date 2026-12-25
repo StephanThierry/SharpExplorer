@@ -14,11 +14,11 @@ using SharpExplorer.Platform.Abstractions;
 namespace SharpExplorer.App.Dialogs;
 
 /// <summary>
-/// Resizable TreeSize-style Folder Size Analyzer window featuring parallel non-blocking scanning,
+/// Resizable Folder Size Analyzer window featuring parallel non-blocking scanning,
 /// live hourglass indicators for in-progress subtrees, proportional gold bars, `% of Parent` bars,
 /// sorting, and full right-click context menu integration.
 /// </summary>
-public sealed class TreeSizeWindow : Window
+public sealed class FolderSizeWindow : Window
 {
     private readonly IPlatformServices _platform;
     private readonly Action<string>? _openInMainWindow;
@@ -26,7 +26,7 @@ public sealed class TreeSizeWindow : Window
     private readonly bool _isDark;
 
     private FolderSizeNode _root;
-    private readonly TreeSizeCanvas _canvas;
+    private readonly FolderSizeCanvas _canvas;
     private readonly ScrollBar _scrollBar;
     private readonly TextBlock _statusText;
     private readonly TextBlock _selectedPathText;
@@ -38,7 +38,7 @@ public sealed class TreeSizeWindow : Window
     private bool _updatingScrollBar;
     private ContextMenu? _activeMenu;
 
-    public TreeSizeWindow(
+    public FolderSizeWindow(
         string rootPath,
         IPlatformServices platform,
         bool isDark,
@@ -51,7 +51,7 @@ public sealed class TreeSizeWindow : Window
         _openInNewTab = openInNewTab;
         _root = FolderSizeScanner.CreateRoot(rootPath);
 
-        Title = $"Folder Size Analyzer (TreeSize) — {_root.FullPath}";
+        Title = $"Folder Size Analyzer — {_root.FullPath}";
         Icon = (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Icon;
         Width = 1080;
         Height = 640;
@@ -61,7 +61,7 @@ public sealed class TreeSizeWindow : Window
         RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
         Background = AppDialogs.ResolveThemeBrushForDark("SeBg", isDark);
 
-        _canvas = new TreeSizeCanvas { IsDarkTheme = isDark };
+        _canvas = new FolderSizeCanvas { IsDarkTheme = isDark };
         _scrollBar = new ScrollBar { Orientation = Orientation.Vertical, Minimum = 0, Maximum = 0, AllowAutoHide = false };
         _statusText = new TextBlock { FontSize = 12, Opacity = 0.85, VerticalAlignment = VerticalAlignment.Center };
         _selectedPathText = new TextBlock
@@ -289,14 +289,14 @@ public sealed class TreeSizeWindow : Window
     }
 
     /// <summary>
-    /// Builds a standalone deterministic visual for `--demo-capture` so `m5-treesize-analyzer.png`
+    /// Builds a standalone deterministic visual for `--demo-capture` so `m5-folder-size-analyzer.png`
     /// renders crisply in `RenderTargetBitmap` without spawning a second OS window.
     /// </summary>
     public static Control CreateDemoCaptureVisual(bool isDark)
     {
         var root = FolderSizeScanner.CreateDemoFixture();
-        var rows = FolderSizeScanner.FlattenVisible(root, TreeSizeSortColumn.Size, descending: true);
-        var canvas = new TreeSizeCanvas { IsDarkTheme = isDark };
+        var rows = FolderSizeScanner.FlattenVisible(root, FolderSizeSortColumn.Size, descending: true);
+        var canvas = new FolderSizeCanvas { IsDarkTheme = isDark };
         canvas.Bind(rows);
         canvas.SelectIndex(0, ensureVisible: false);
 
@@ -313,7 +313,7 @@ public sealed class TreeSizeWindow : Window
             Spacing = 2,
             Children =
             {
-                new TextBlock { Text = @"Folder Size Analyzer (TreeSize) — C:\", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = text },
+                new TextBlock { Text = @"Folder Size Analyzer — C:\", FontSize = 15, FontWeight = FontWeight.SemiBold, Foreground = text },
                 new TextBlock { Text = "Scanning…  ·  1,118,263 files  ·  270,177 folders  ·  1.4 s", FontSize = 12, Foreground = muted }
             }
         });
