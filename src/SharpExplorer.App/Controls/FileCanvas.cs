@@ -195,11 +195,11 @@ public sealed class FileCanvas : Control
         double gap = 12;
         var (tileW, tileH, thumbAreaH, iconSize) = _gridThumbnailSize switch
         {
-            ThumbnailSize.Small => (112.0, 104.0, 56.0, 46.0),
-            ThumbnailSize.Medium => (152.0, 142.0, 84.0, 70.0),
+            ThumbnailSize.Small => (112.0, 108.0, 56.0, 46.0),
+            ThumbnailSize.Medium => (152.0, 162.0, 84.0, 70.0),
             _ => (
                 Math.Min(200.0 * _largeThumbnailScale, Math.Max(200.0, availWidth - pad * 2)),
-                118.0 * _largeThumbnailScale + 68.0,
+                118.0 * _largeThumbnailScale + 84.0,
                 118.0 * _largeThumbnailScale,
                 Math.Min(118.0 * _largeThumbnailScale - 18.0, 100.0 * Math.Min(_largeThumbnailScale, 2.2))),
         };
@@ -938,13 +938,15 @@ public sealed class FileCanvas : Control
                     Trimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center
                 };
-                context.DrawText(ft, new Point(x + 7, stageRect.Bottom + (isSmall ? 5 : 7)));
+                double nameTop = stageRect.Bottom + (isSmall ? 6 : 8);
+                context.DrawText(ft, new Point(x + 7, nameTop));
 
                 string sub = marker == PendingItemMarker.QueuedDelete ? "Queued delete"
                     : entry.IsDirectory ? "Folder"
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
                 var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
-                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - (isSmall ? 17 : 20)));
+                double subY = Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
+                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, Math.Min(subY, y + tileH - sft.Height - 4)));
             }
             else
             {
@@ -970,9 +972,11 @@ public sealed class FileCanvas : Control
                     Trimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center
                 };
-                context.DrawText(ft, new Point(x + 7, stageRect.Bottom + (isSmall ? 5 : 7)));
+                double nameTop = stageRect.Bottom + (isSmall ? 6 : 8);
+                context.DrawText(ft, new Point(x + 7, nameTop));
                 var sft = new FormattedText(ghost.Subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, isArriving ? accentBrush : mutedBrush);
-                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, y + tileH - (isSmall ? 17 : 20)));
+                double subY = Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
+                context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, Math.Min(subY, y + tileH - sft.Height - 4)));
             }
         }
 
