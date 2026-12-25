@@ -13,9 +13,11 @@ public static class AppDialogs
 {
     public static Window CreateStyledDialog(string title, double width, double height, Control content)
     {
+        var mainIcon = (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Icon;
         return new Window
         {
             Title = title,
+            Icon = mainIcon,
             Width = width,
             Height = height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,

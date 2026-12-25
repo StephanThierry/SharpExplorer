@@ -5,6 +5,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using SharpExplorer.App.Controls;
 using SharpExplorer.App.Dialogs;
@@ -69,13 +70,24 @@ public sealed partial class MainWindow : Window
         _settings = settings;
         _demoMode = demoMode;
         _queue.QueueFileOps = settings.QueueFileOps;
-        _isDark = settings.Theme != ThemePreference.Light;
+        _isDark = ResolveIsDark();
         Canvas.IsDarkTheme = _isDark;
+        SecondaryCanvas.IsDarkTheme = _isDark;
         Canvas.RowHeight = settings.DetailsRowHeight;
 
         WireEvents();
+        UpdateViewButtonsState();
         SeedHistory();
         BuildQuickAccess();
+
+        ActualThemeVariantChanged += (_, _) =>
+        {
+            if (!_demoMode) SyncThemeVisuals();
+        };
+        Opened += (_, _) =>
+        {
+            if (!_demoMode) SyncThemeVisuals();
+        };
 
         string startDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         if (string.IsNullOrEmpty(startDir) || !Directory.Exists(startDir))
@@ -91,25 +103,15 @@ public sealed partial class MainWindow : Window
     private void WireEvents()
     {
         NewTabButton.Click += (_, _) => AddTab(ActiveTab.Path, navigate: true);
-        ViewModeButton.Click += (_, _) =>
+        ViewDetailsButton.Click += (_, _) => SetViewSelection(ViewMode.Details);
+        ViewListButton.Click += (_, _) => SetViewSelection(ViewMode.GridList);
+        ViewGridSmallButton.Click += (_, _) => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Small);
+        ViewGridMediumButton.Click += (_, _) => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Medium);
+        ViewGridLargeButton.Click += (_, _) => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Large);
+        Canvas.ThumbnailSizeChanged += sz =>
         {
-            var next = Canvas.ViewMode == ViewMode.Details ? ViewMode.GridTiles : ViewMode.Details;
-            Canvas.ViewMode = next;
-            SecondaryCanvas.ViewMode = next;
-            _settings.DefaultView = next;
-            TileSizeButton.IsVisible = next != ViewMode.Details;
-        };
-        TileSizeButton.Click += (_, _) =>
-        {
-            var nextSize = Canvas.GridThumbnailSize switch
-            {
-                ThumbnailSize.Small => ThumbnailSize.Medium,
-                ThumbnailSize.Medium => ThumbnailSize.Large,
-                _ => ThumbnailSize.Small,
-            };
-            Canvas.GridThumbnailSize = nextSize;
-            SecondaryCanvas.GridThumbnailSize = nextSize;
-            TileSizeButton.Content = $"Size: {nextSize}";
+            SecondaryCanvas.GridThumbnailSize = sz;
+            UpdateViewButtonsState();
         };
         DualPaneButton.Click += (_, _) => ToggleDualPane();
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
@@ -527,16 +529,63 @@ public sealed partial class MainWindow : Window
         _history.Add(new FolderVisit(@"\\nas.protek.dk\media\Photos\2026", now - 6000, 4));
     }
 
-    private void ToggleTheme()
+    private bool ResolveIsDark() => _settings.Theme switch
     {
-        _isDark = !_isDark;
-        _settings.Theme = _isDark ? ThemePreference.Dark : ThemePreference.Light;
-        App.ApplyTheme(_settings.Theme);
+        ThemePreference.Light => false,
+        ThemePreference.Dark => true,
+        _ => (ActualThemeVariant ?? Application.Current?.ActualThemeVariant) == ThemeVariant.Dark,
+    };
+
+    private void SyncThemeVisuals()
+    {
+        _isDark = ResolveIsDark();
         Canvas.IsDarkTheme = _isDark;
         SecondaryCanvas.IsDarkTheme = _isDark;
         RenderTabs();
         BuildQuickAccess();
         RenderDrives();
+        UpdateViewButtonsState();
+    }
+
+    private void SetViewSelection(ViewMode mode, ThumbnailSize? thumbSize = null)
+    {
+        Canvas.ViewMode = mode;
+        SecondaryCanvas.ViewMode = mode;
+        if (thumbSize is { } sz)
+        {
+            Canvas.GridThumbnailSize = sz;
+            SecondaryCanvas.GridThumbnailSize = sz;
+        }
+        _settings.DefaultView = mode;
+        UpdateViewButtonsState();
+    }
+
+    private void UpdateViewButtonsState()
+    {
+        var activeBg = new SolidColorBrush(Color.Parse(_isDark ? "#1D3557" : "#DBEAFE"));
+        var activeFg = new SolidColorBrush(Color.Parse(_isDark ? "#60A5FA" : "#2563EB"));
+        var inactiveFg = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#5B6675"));
+
+        void Apply(Button btn, bool active)
+        {
+            btn.Background = active ? activeBg : Brushes.Transparent;
+            if (btn.Content is PathIcon icon)
+                icon.Foreground = active ? activeFg : inactiveFg;
+        }
+
+        bool isGrid = Canvas.ViewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos;
+        Apply(ViewDetailsButton, Canvas.ViewMode == ViewMode.Details);
+        Apply(ViewListButton, Canvas.ViewMode == ViewMode.GridList);
+        Apply(ViewGridSmallButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Small);
+        Apply(ViewGridMediumButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Medium);
+        Apply(ViewGridLargeButton, isGrid && Canvas.GridThumbnailSize == ThumbnailSize.Large);
+    }
+
+    private void ToggleTheme()
+    {
+        _settings.Theme = _isDark ? ThemePreference.Light : ThemePreference.Dark;
+        App.ApplyTheme(_settings.Theme);
+        SyncThemeVisuals();
     }
 
     private void AddTab(string initialPath, bool navigate)
@@ -654,11 +703,15 @@ public sealed partial class MainWindow : Window
     private void AddSidebarItem(StackPanel host, string label, string path, string? subText, string? iconPath = null)
     {
         if (string.IsNullOrEmpty(path)) return;
+        var textPrimary = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+        var textMuted = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#5B6675"));
+
         var textPanel = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
         textPanel.Children.Add(new TextBlock
         {
             Text = label,
             FontSize = 12.5,
+            Foreground = textPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         if (!string.IsNullOrEmpty(subText))
@@ -667,7 +720,7 @@ public sealed partial class MainWindow : Window
             {
                 Text = subText,
                 FontSize = 10.5,
-                Opacity = 0.65,
+                Foreground = textMuted,
                 TextTrimming = TextTrimming.CharacterEllipsis
             });
         }
@@ -681,7 +734,7 @@ public sealed partial class MainWindow : Window
                 Data = Geometry.Parse(iconPath),
                 Width = 14,
                 Height = 14,
-                Foreground = (IBrush?)Application.Current?.Resources["SeMuted"] ?? Brushes.Gray,
+                Foreground = textMuted,
                 VerticalAlignment = VerticalAlignment.Center
             };
             row.Children.Add(icon);
@@ -802,12 +855,17 @@ public sealed partial class MainWindow : Window
         var info = new StackPanel { Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
 
         // Top row: label + drive letter pill
+        var titleBrush = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+        var spaceBrush = new SolidColorBrush(Color.Parse(_isDark ? "#9AA5B4" : "#4B5563"));
+        var tagBrush = new SolidColorBrush(Color.Parse(_isDark ? "#7D8897" : "#64748B"));
+
         var topRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         topRow.Children.Add(new TextBlock
         {
             Text = title,
             FontSize = 12.2,
             FontWeight = FontWeight.SemiBold,
+            Foreground = titleBrush,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center
         });
@@ -816,7 +874,9 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(4),
             Padding = new Thickness(5, 1),
             Margin = new Thickness(4, 0, 0, 0),
-            Background = new SolidColorBrush(_isDark ? Color.Parse("#141A22") : Color.Parse("#E6ECF4")),
+            Background = new SolidColorBrush(_isDark ? Color.Parse("#11161D") : Color.Parse("#E2E8F0")),
+            BorderThickness = new Thickness(1),
+            BorderBrush = new SolidColorBrush(_isDark ? Color.Parse("#2B3544") : Color.Parse("#CBD5E1")),
             Child = new TextBlock
             {
                 Text = $"{d.Letter}:",
@@ -864,14 +924,14 @@ public sealed partial class MainWindow : Window
         {
             Text = space ?? (d.TotalBytes == 0 ? "No media" : ""),
             FontSize = 10,
-            Opacity = 0.78,
+            Foreground = spaceBrush,
             TextTrimming = TextTrimming.CharacterEllipsis
         });
         var tagText = new TextBlock
         {
             Text = kindTag,
             FontSize = 9.5,
-            Opacity = 0.55,
+            Foreground = tagBrush,
             Margin = new Thickness(4, 0, 0, 0)
         };
         Grid.SetColumn(tagText, 1);
@@ -1386,6 +1446,31 @@ public sealed partial class MainWindow : Window
             ToggleQuickPreview();
             e.Handled = true;
         }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D1)
+        {
+            SetViewSelection(ViewMode.Details);
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D2)
+        {
+            SetViewSelection(ViewMode.GridList);
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D3)
+        {
+            SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Small);
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D4)
+        {
+            SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Medium);
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D5)
+        {
+            SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Large);
+            e.Handled = true;
+        }
         else if (e.Key == Key.F5 && _dualPaneOpen)
         {
             var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
@@ -1580,26 +1665,21 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-dual-pane.png"));
 
-        // 6. Milestone 3 Grid Tiles view capture (Large & Small proportional icons)
+        // 6. Milestone 3 List & Grid Tiles view captures (List + Large / Medium / Small proportional icons)
         ToggleDualPane();
-        Canvas.ViewMode = ViewMode.GridTiles;
-        TileSizeButton.IsVisible = true;
-        Canvas.GridThumbnailSize = ThumbnailSize.Large;
-        TileSizeButton.Content = "Size: Large";
+        SetViewSelection(ViewMode.GridList);
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-list-view.png"));
+
+        SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Large);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-tiles.png"));
 
-        Canvas.GridThumbnailSize = ThumbnailSize.Medium;
-        TileSizeButton.Content = "Size: Medium";
+        SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Medium);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-medium.png"));
 
-        Canvas.GridThumbnailSize = ThumbnailSize.Small;
-        TileSizeButton.Content = "Size: Small";
+        SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Small);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-small.png"));
 
-        Canvas.GridThumbnailSize = ThumbnailSize.Large;
-        TileSizeButton.Content = "Size: Large";
-        TileSizeButton.IsVisible = false;
-        Canvas.ViewMode = ViewMode.Details;
+        SetViewSelection(ViewMode.Details, ThumbnailSize.Large);
 
         // 7. Milestone 4 Quick Preview overlay capture
         QuickPreviewTitle.Text = "PLAN.md — Quick Preview";

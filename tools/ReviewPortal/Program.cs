@@ -52,6 +52,18 @@ app.MapGet("/", async ctx =>
     await ctx.Response.SendFileAsync(index);
 });
 
+app.MapGet("/icon.png", async ctx =>
+{
+    var icon = Path.Combine(wwwrootDir, "icon.png");
+    if (!File.Exists(icon))
+    {
+        ctx.Response.StatusCode = 404;
+        return;
+    }
+    ctx.Response.ContentType = "image/png";
+    await ctx.Response.SendFileAsync(icon);
+});
+
 app.MapGet("/captures/{file}", async (string file, HttpContext ctx) =>
 {
     if (file.Contains("..") || file.Contains('/') || file.Contains('\\'))

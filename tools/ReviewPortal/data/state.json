@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "All 4 Review Portal tabs refreshed with uncropped captures, Drive Cards, proportional Grid icons (S/M/L), live cache-busting, and verified metrics (14 PNGs, 32/32 tests, 18.41 MB NativeAOT)",
-  "lastUpdatedUtc": "2026-12-25T16:28:30+00:00",
+  "currentTask": "Added Explorer folder # icon, fixed System/Light drive-card palette & scrollbar margin, and added 5-icon View Switcher + multi-column List view (15 PNGs, 18.56 MB NativeAOT)",
+  "lastUpdatedUtc": "2026-12-25T16:44:00+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -48,7 +48,7 @@
     },
     "tests": {
       "status": "pass",
-      "detail": "32 / 32 passed in 347 ms (SharpExplorer.Core.Tests)"
+      "detail": "32 / 32 passed in 130 ms (SharpExplorer.Core.Tests)"
     },
     "allocBudget": {
       "status": "pass",
@@ -56,11 +56,11 @@
     },
     "uiCapture": {
       "status": "pass",
-      "detail": "14 desktop PNG captures generated (10 milestone incl. Grid S/M/L \u002B 4 q-accent-* comparisons)"
+      "detail": "15 desktop PNG captures generated (11 milestone incl. List view \u002B Grid S/M/L \u002B 4 q-accent-* comparisons)"
     },
     "nativeAot": {
       "status": "pass",
-      "detail": "win-x64 NativeAOT published (18.41 MB exe, 111.77 MB incl. PDBs); smoke test ExitCode=0, 13 PNGs"
+      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.56 MB exe, 111.97 MB incl. PDBs); smoke test ExitCode=0, 15 PNGs"
     }
   },
   "commits": [
@@ -119,7 +119,15 @@
       "title": "Dual-Pane Split View (F3 / F5 / F6)",
       "caption": "Side-by-side virtualized panes with responsive compact column layout.",
       "milestone": "M3",
-      "capturedAtUtc": "2026-12-25T16:22:14+00:00"
+      "capturedAtUtc": "2026-12-25T16:42:34+00:00"
+    },
+    {
+      "id": "m3-list-view",
+      "file": "m3-list-view.png",
+      "title": "Multi-Column List View (Ctrl+2)",
+      "caption": "Compact multi-column List view with proportional 16px icons, sizes, pending markers, and active List icon in the 5-icon view switcher.",
+      "milestone": "M3",
+      "capturedAtUtc": "2026-12-25T16:42:34+00:00"
     },
     {
       "id": "m3-grid-tiles",
@@ -195,8 +203,8 @@
     },
     {
       "metric": "NativeAOT Binary (win-x64)",
-      "result": "18.41 MB",
-      "detail": "SharpExplorer.App.exe (111.77 MB publish dir incl. PDBs; smoke test ExitCode=0, 13 PNGs)",
+      "result": "18.56 MB",
+      "detail": "SharpExplorer.App.exe w/ folder # icon (111.97 MB incl. PDBs; smoke test ExitCode=0, 15 PNGs)",
       "status": "pass"
     }
   ],
@@ -456,6 +464,11 @@
   ],
   "comments": [],
   "activity": [
+    {
+      "utc": "2026-12-25T16:44:00+00:00",
+      "kind": "agent",
+      "message": "Created Explorer folder # icon (ICO/PNG), fixed System/Light drive-card palette \u0026 scrollbar margin, and added segmented 5-icon View Switcher (Details, List, Grid S/M/L + Ctrl+1..5) and multi-column List view. NativeAOT republished (18.56 MB exe, 15 PNGs)."
+    },
     {
       "utc": "2026-12-25T16:28:30+00:00",
       "kind": "agent",

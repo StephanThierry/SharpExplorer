@@ -59,6 +59,7 @@ public sealed class FileCanvas : Control
     public event Action<int>? ItemActivated;
     public event Action<SortKey, bool>? ColumnHeaderClicked;
     public event Action? NavigateUpRequested;
+    public event Action<ThumbnailSize>? ThumbnailSizeChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
 
     public FileCanvas()
@@ -111,11 +112,24 @@ public sealed class FileCanvas : Control
             if (_gridThumbnailSize == value) return;
             _gridThumbnailSize = value;
             ScrollOffset = _scrollOffset;
+            ThumbnailSizeChanged?.Invoke(_gridThumbnailSize);
             InvalidateVisual();
         }
     }
 
     private bool IsGridMode => _viewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos;
+    private bool IsListMode => _viewMode == ViewMode.GridList;
+
+    private (double ColW, double RowH, int Cols, double Pad, double ColGap) GetListMetrics(double availWidth)
+    {
+        double pad = 10;
+        double colGap = 8;
+        double minColW = 228;
+        double rowH = Math.Max(26, _rowHeight);
+        int cols = Math.Max(1, (int)((availWidth - pad * 2 + colGap) / (minColW + colGap)));
+        double colW = (availWidth - pad * 2 - Math.Max(0, cols - 1) * colGap) / cols;
+        return (Math.Max(120, colW), rowH, cols, pad, colGap);
+    }
 
     private (double TileW, double TileH, double ThumbAreaH, double IconSize, int Cols, double Pad, double Gap) GetGridMetrics(double availWidth)
     {
@@ -254,10 +268,16 @@ public sealed class FileCanvas : Control
             int rows = (TotalDisplayRows + m.Cols - 1) / m.Cols;
             return rows == 0 ? 0 : m.Pad * 2 + rows * m.TileH + Math.Max(0, rows - 1) * m.Gap;
         }
+        if (IsListMode)
+        {
+            var lm = GetListMetrics(Bounds.Width);
+            int rows = (TotalDisplayRows + lm.Cols - 1) / lm.Cols;
+            return rows == 0 ? 0 : lm.Pad * 2 + rows * lm.RowH;
+        }
         return TotalDisplayRows * _rowHeight;
     }
 
-    public double GetViewportHeight() => IsGridMode ? Math.Max(0, Bounds.Height) : Math.Max(0, Bounds.Height - HeaderHeight);
+    public double GetViewportHeight() => (IsGridMode || IsListMode) ? Math.Max(0, Bounds.Height) : Math.Max(0, Bounds.Height - HeaderHeight);
 
     private void EnsureVisible(int index)
     {
@@ -272,6 +292,19 @@ public sealed class FileCanvas : Control
                 ScrollOffset = top - m.Pad;
             else if (bottom > _scrollOffset + vp)
                 ScrollOffset = bottom - vp + m.Pad;
+            return;
+        }
+        if (IsListMode)
+        {
+            var lm = GetListMetrics(Bounds.Width);
+            int row = index / lm.Cols;
+            double top = lm.Pad + row * lm.RowH;
+            double bottom = top + lm.RowH;
+            double vp = GetViewportHeight();
+            if (top < _scrollOffset)
+                ScrollOffset = top - lm.Pad;
+            else if (bottom > _scrollOffset + vp)
+                ScrollOffset = bottom - vp + lm.Pad;
             return;
         }
         double rTop = index * _rowHeight;
@@ -333,9 +366,16 @@ public sealed class FileCanvas : Control
         double xType = Math.Max(80, xSize - typeW);
 
         // Grid Tiles View Mode
-        if (_viewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos)
+        if (IsGridMode)
         {
             RenderGridMode(context, bounds, bgBrush, cardBrush: headerBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush);
+            return;
+        }
+
+        // Compact Multi-Column List View Mode
+        if (IsListMode)
+        {
+            RenderListMode(context, bounds, bgBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush);
             return;
         }
 
@@ -464,6 +504,105 @@ public sealed class FileCanvas : Control
         {
             var empty = new FormattedText("This folder is empty.", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 13, mutedBrush);
             context.DrawText(empty, new Point((w - empty.Width) / 2.0, HeaderHeight + 48));
+        }
+    }
+
+    private void RenderListMode(
+        DrawingContext context, Rect bounds, IBrush bgBrush, Pen borderPen,
+        IBrush textBrush, IBrush mutedBrush, IBrush accentBrush, IBrush selBrush, IBrush hoverBrush,
+        IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush)
+    {
+        context.FillRectangle(bgBrush, bounds);
+        var lm = GetListMetrics(bounds.Width);
+        double iconSize = 16.0;
+        int total = TotalDisplayRows;
+
+        for (int i = 0; i < total; i++)
+        {
+            int col = i % lm.Cols;
+            int row = i / lm.Cols;
+            double x = lm.Pad + col * (lm.ColW + lm.ColGap);
+            double y = lm.Pad + row * lm.RowH - _scrollOffset;
+            if (y + lm.RowH < 0 || y > bounds.Height) continue;
+
+            var rect = new Rect(x, y, lm.ColW, lm.RowH - 2);
+            double cy = rect.Center.Y;
+            double iconCx = x + 16;
+            double nameX = x + 31;
+
+            if (i < _catalog.VisibleCount)
+            {
+                ref readonly var entry = ref _catalog.GetVisibleEntry(i);
+                string name = _catalog.GetNameString(in entry);
+                string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
+                _nameMarkers.TryGetValue(name, out var marker);
+
+                IBrush? fill = i == _selectedIndex ? selBrush
+                    : marker == PendingItemMarker.QueuedDelete ? deleteBrush
+                    : marker == PendingItemMarker.Arriving ? arrivingBrush
+                    : i == _hoverIndex ? hoverBrush : null;
+
+                if (fill is not null)
+                    context.DrawRectangle(fill, null, rect, 5, 5);
+                if (i == _selectedIndex)
+                    context.FillRectangle(accentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
+
+                if (marker == PendingItemMarker.QueuedDelete)
+                    DrawClockIcon(context, iconCx, cy, iconSize, dangerBrush);
+                else if (entry.IsDirectory)
+                    DrawFolderIcon(context, iconCx, cy, iconSize, folderBrush, _isDark);
+                else
+                    DrawFileIcon(context, iconCx, cy, iconSize, ext, fileBrush, borderPen, _isDark);
+
+                string rightText = marker == PendingItemMarker.QueuedDelete ? "Delete"
+                    : entry.IsDirectory ? ""
+                    : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
+                double rightReserve = string.IsNullOrEmpty(rightText) ? 8 : 66;
+                double maxNameW = Math.Max(40, lm.ColW - 31 - rightReserve);
+
+                var nft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12.2, textBrush)
+                {
+                    MaxTextWidth = maxNameW,
+                    MaxLineCount = 1,
+                    Trimming = TextTrimming.CharacterEllipsis
+                };
+                context.DrawText(nft, new Point(nameX, cy - nft.Height / 2.0));
+
+                if (!string.IsNullOrEmpty(rightText))
+                {
+                    var sft = new FormattedText(rightText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mono, 10.5,
+                        marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
+                    context.DrawText(sft, new Point(rect.Right - sft.Width - 8, cy - sft.Height / 2.0));
+                }
+            }
+            else
+            {
+                var ghost = _queuedArrivals[i - _catalog.VisibleCount];
+                bool isArriving = ghost.Marker == PendingItemMarker.Arriving;
+                IBrush? fill = i == _selectedIndex ? selBrush : (isArriving ? arrivingBrush : (i == _hoverIndex ? hoverBrush : null));
+                if (fill is not null)
+                    context.DrawRectangle(fill, null, rect, 5, 5);
+                DrawClockIcon(context, iconCx, cy, iconSize, isArriving ? accentBrush : mutedBrush);
+
+                string rightText = isArriving ? "Arriving" : "Waiting";
+                var labelBrush = isArriving ? accentBrush : queuedBrush;
+                var nft = new FormattedText(ghost.Name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 12.2, labelBrush)
+                {
+                    MaxTextWidth = Math.Max(40, lm.ColW - 31 - 66),
+                    MaxLineCount = 1,
+                    Trimming = TextTrimming.CharacterEllipsis
+                };
+                context.DrawText(nft, new Point(nameX, cy - nft.Height / 2.0));
+
+                var sft = new FormattedText(rightText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 10.5, labelBrush);
+                context.DrawText(sft, new Point(rect.Right - sft.Width - 8, cy - sft.Height / 2.0));
+            }
+        }
+
+        if (total == 0)
+        {
+            var empty = new FormattedText("This folder is empty.", CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 13, mutedBrush);
+            context.DrawText(empty, new Point((bounds.Width - empty.Width) / 2.0, 48));
         }
     }
 
@@ -718,6 +857,21 @@ public sealed class FileCanvas : Control
         return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
     }
 
+    private int HitTestListIndex(Point pt)
+    {
+        var lm = GetListMetrics(Bounds.Width);
+        double py = pt.Y + _scrollOffset - lm.Pad;
+        double px = pt.X - lm.Pad;
+        if (px < 0 || py < 0) return -1;
+        double cellW = lm.ColW + lm.ColGap;
+        int col = (int)(px / cellW);
+        int row = (int)(py / lm.RowH);
+        if (col >= lm.Cols) return -1;
+        if (px - col * cellW > lm.ColW) return -1;
+        int idx = row * lm.Cols + col;
+        return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
@@ -726,6 +880,10 @@ public sealed class FileCanvas : Control
         if (IsGridMode)
         {
             next = HitTestGridIndex(pt);
+        }
+        else if (IsListMode)
+        {
+            next = HitTestListIndex(pt);
         }
         else
         {
@@ -755,9 +913,9 @@ public sealed class FileCanvas : Control
         Focus();
         var pt = e.GetPosition(this);
 
-        if (IsGridMode)
+        if (IsGridMode || IsListMode)
         {
-            int gIdx = HitTestGridIndex(pt);
+            int gIdx = IsGridMode ? HitTestGridIndex(pt) : HitTestListIndex(pt);
             if (gIdx >= 0)
             {
                 SelectIndex(gIdx, ensureVisible: false);
