@@ -2614,6 +2614,7 @@ public sealed partial class MainWindow : Window
         PreviewPaneFolderScroll.IsVisible = false;
         PreviewPaneFolderInfoHost.Children.Clear();
         PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
+        PreviewPaneStageBorder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPanePlaceholder.Text = message;
         PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
@@ -2682,6 +2683,7 @@ public sealed partial class MainWindow : Window
         {
             ShowPreviewPlaceholder(name, "Folder", "", isDirectory: true, meta: null);
             PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Top;
+            PreviewPaneStageBorder.IsVisible = true;
 
             var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
             var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
@@ -2878,6 +2880,7 @@ public sealed partial class MainWindow : Window
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
                         PreviewPaneFolderScroll.IsVisible = false;
+                        PreviewPaneStageBorder.IsVisible = true;
                         PreviewPaneImage.IsVisible = true;
                     }
                     else
@@ -2885,6 +2888,7 @@ public sealed partial class MainWindow : Window
                         PreviewPaneImage.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPanePlaceholder.Text = err ?? "Preview unavailable.";
+                        PreviewPaneStageBorder.IsVisible = true;
                         PreviewPanePlaceholder.IsVisible = true;
                     }
                 });
@@ -3009,6 +3013,7 @@ public sealed partial class MainWindow : Window
             }
 
             ApplyVideoGridLayout(twoColumns: false);
+            PreviewPaneStageBorder.IsVisible = true;
             PreviewPaneVideoScroll.IsVisible = true;
             long modTicks = entry.ModifiedUtcTicks;
             var baseMeta = meta.ToList();
@@ -3171,6 +3176,7 @@ public sealed partial class MainWindow : Window
                     PreviewPaneImage.IsVisible = false;
                     PreviewPanePlaceholder.IsVisible = false;
                     PreviewPaneText.Text = text;
+                    PreviewPaneStageBorder.IsVisible = true;
                     PreviewPaneTextScroll.IsVisible = true;
                 }
                 else
@@ -3178,6 +3184,7 @@ public sealed partial class MainWindow : Window
                     PreviewPaneImage.IsVisible = false;
                     PreviewPaneTextScroll.IsVisible = false;
                     PreviewPanePlaceholder.Text = fallback ?? "Preview unavailable.";
+                    PreviewPaneStageBorder.IsVisible = true;
                     PreviewPanePlaceholder.IsVisible = true;
                 }
             });
@@ -4021,6 +4028,7 @@ public sealed partial class MainWindow : Window
                 ("Path", @"D:\Projects\SharpExplorer\PLAN.md", true),
             ]);
         PreviewPanePlaceholder.IsVisible = false;
+        PreviewPaneStageBorder.IsVisible = true;
         PreviewPaneTextScroll.IsVisible = true;
         PreviewPaneText.Text = "# SharpExplorer — Architecture\n\n## Highlights\n- Virtualized Skia FileCanvas with steady-state zero-GC sorting & filtering\n- Win32 FindFirstFileExW + non-prompting NetShareEnum UNC shares\n- Default-on FIFO operation queue with Run now & Cancel\n- Integrated Folder Size Analyzer columns (Size, Allocated, % of Parent)\n- Two-tier progressive image thumbnails (240px / 720px)\n- Large Grid thumbnail slider (1.0x – 3.5x)\n- Docked, resizable Preview Pane (Alt+P) for images, text, and folders\n\n## Shortcuts\n- Alt+P        Toggle Preview Pane\n- F3           Toggle Dual Pane\n- Space        Quick Preview overlay\n- Ctrl+1..5    Details / List / Grid sizes\n- Ctrl+Shift+R Bulk Rename";
         StatusMessage.Text = "Preview Pane (Alt+P) · % Folder Size Columns · Distinct Dual Pane & Preview icons";

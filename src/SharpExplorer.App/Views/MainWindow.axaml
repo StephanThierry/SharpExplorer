@@ -236,6 +236,7 @@
 
           <!-- Center Preview Stage -->
           <Border x:Name="PreviewPaneStageBorder"
+                  IsVisible="False"
                   Background="{DynamicResource SeBg}"
                   BorderBrush="{DynamicResource SeBorder}"
                   BorderThickness="1"
