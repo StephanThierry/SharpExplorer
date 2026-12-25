@@ -54,6 +54,71 @@ public static class AddressBarEngine
     }
 
     /// <summary>
+    /// Expands surrounding quotes, `file://` URIs, `%ENV%` variables, and leading `~` home paths.
+    /// </summary>
+    public static string ExpandPathTokens(string rawText)
+    {
+        string s = rawText.Trim().Trim('"');
+        if (s.Length == 0) return s;
+
+        if (s.StartsWith("file://", StringComparison.OrdinalIgnoreCase)
+            && Uri.TryCreate(s, UriKind.Absolute, out var uri)
+            && uri.IsFile)
+        {
+            s = uri.LocalPath;
+        }
+
+        if (s.Contains('%'))
+            s = Environment.ExpandEnvironmentVariables(s);
+
+        if (s == "~" || s.StartsWith("~/", StringComparison.Ordinal) || s.StartsWith("~\\", StringComparison.Ordinal))
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            if (!string.IsNullOrEmpty(home))
+                s = s.Length == 1 ? home : Path.Combine(home, s[2..]);
+        }
+
+        return s.Trim().Trim('"');
+    }
+
+    /// <summary>
+    /// Resolves any user-entered file or folder path (quoted, `file://` URI, `%ENV%`, `~`,
+    /// `@alias`, UNC, bare drive `D:`, or relative to `currentDirectory`) to a normalized full path.
+    /// </summary>
+    public static string ResolveCandidatePath(
+        string rawText,
+        string? currentDirectory,
+        IReadOnlyDictionary<string, string>? aliases)
+    {
+        string expanded = ExpandPathTokens(rawText);
+        if (expanded.Length == 0) return "";
+
+        string resolved = expanded;
+        if (expanded.StartsWith('@'))
+        {
+            int sep = expanded.IndexOfAny(['\\', '/']);
+            string aliasName = sep < 0 ? expanded[1..] : expanded[1..sep];
+            if (aliases is not null && aliases.TryGetValue(aliasName, out string? target))
+                resolved = sep < 0 ? target : Path.Combine(target, expanded[(sep + 1)..]);
+        }
+
+        string norm = NormalizePath(resolved);
+        if (!IsPlainPlace(norm) && !string.IsNullOrWhiteSpace(currentDirectory))
+        {
+            try
+            {
+                return Path.GetFullPath(Path.Combine(currentDirectory, norm));
+            }
+            catch
+            {
+                return norm;
+            }
+        }
+
+        return norm;
+    }
+
+    /// <summary>
     /// Lexical normalization preserving verbatim `\\?\` paths.
     /// </summary>
     public static string NormalizePath(string input, char defaultDrive = 'C')
@@ -80,10 +145,12 @@ public static class AddressBarEngine
         if (slashed.StartsWith('\\') && !slashed.StartsWith(@"\\", StringComparison.Ordinal))
             slashed = $"{char.ToUpperInvariant(defaultDrive)}:{slashed}";
 
-        // Collapse duplicate slashes after drive prefix
+        // Collapse duplicate slashes after drive prefix; bare drive `D:` -> `D:\`
         if (slashed.Length >= 2 && char.IsAsciiLetter(slashed[0]) && slashed[1] == ':')
         {
             char drive = char.ToUpperInvariant(slashed[0]);
+            if (slashed.Length == 2)
+                return $"{drive}:\\";
             string rest = slashed[2..];
             while (rest.Contains(@"\\", StringComparison.Ordinal))
                 rest = rest.Replace(@"\\", @"\", StringComparison.Ordinal);

@@ -1458,7 +1458,7 @@ public sealed partial class MainWindow : Window
         StartIntegratedSizeScan(tab.Path);
     }
 
-    private async Task NavigateToAsync(string path, bool pushHistory)
+    private async Task NavigateToAsync(string path, bool pushHistory, string? selectFileName = null)
     {
         if (string.IsNullOrWhiteSpace(path)) return;
         string normalized = AddressBarEngine.NormalizePath(path);
@@ -1511,6 +1511,18 @@ public sealed partial class MainWindow : Window
             tab.Catalog.Sort(tab.SortSpec);
             tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
             Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
+            if (!string.IsNullOrEmpty(selectFileName))
+            {
+                for (int i = 0; i < tab.Catalog.VisibleCount; i++)
+                {
+                    ref readonly var ve = ref tab.Catalog.GetVisibleEntry(i);
+                    if (tab.Catalog.GetNameSpan(in ve).Equals(selectFileName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        Canvas.SelectIndex(i, ensureVisible: true);
+                        break;
+                    }
+                }
+            }
             StatusMessage.Text = "";
             AttachWatcher(normalized);
             UpdateStatusBar();
@@ -1740,23 +1752,39 @@ public sealed partial class MainWindow : Window
 
         if (resolution.Kind == AddressResolutionKind.Empty) return;
 
-        if (resolution.CanProbeFileOrCommand && resolution.Kind == AddressResolutionKind.PotentialFile)
+        string candidate = AddressBarEngine.ResolveCandidatePath(raw, ActiveTab.Path, _settings.Aliases);
+        if (string.IsNullOrEmpty(candidate)) return;
+
+        // Off-thread probe resuming on the UI thread (no ConfigureAwait(false)!)
+        (bool IsDir, bool IsFile) probe = (false, false);
+        try
         {
-            bool isFile = await Task.Run(() => File.Exists(resolution.NormalizedPath)).WaitAsync(AddressBarEngine.DiskProbeLimit).ContinueWith(t => t.IsCompletedSuccessfully && t.Result).ConfigureAwait(false);
-            if (isFile)
-            {
-                string? parent = Path.GetDirectoryName(resolution.NormalizedPath);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    if (!string.IsNullOrEmpty(parent))
-                        _ = NavigateToAsync(parent, pushHistory: true);
-                    _platform.Launcher.OpenWithDefaultApp(resolution.NormalizedPath, out string? err);
-                    StatusMessage.Text = err ?? $"Opened {Path.GetFileName(resolution.NormalizedPath)}";
-                });
-                return;
-            }
+            probe = await Task.Run(() => (Directory.Exists(candidate), File.Exists(candidate)))
+                .WaitAsync(AddressBarEngine.DiskProbeLimit);
         }
-        else if (resolution.CanProbeFileOrCommand && resolution.Kind == AddressResolutionKind.CommandOrRelative)
+        catch
+        {
+            // Timed out or inaccessible; fall through to NavigateToAsync for status error display
+        }
+
+        if (probe.IsDir)
+        {
+            await NavigateToAsync(candidate, pushHistory: true);
+            return;
+        }
+
+        if (probe.IsFile && !fromCompletion)
+        {
+            string? parent = Path.GetDirectoryName(candidate);
+            string fileName = Path.GetFileName(candidate);
+            _platform.Launcher.OpenWithDefaultApp(candidate, out string? err);
+            if (!string.IsNullOrEmpty(parent))
+                await NavigateToAsync(parent, pushHistory: true, selectFileName: fileName);
+            StatusMessage.Text = err ?? $"Opened {fileName}";
+            return;
+        }
+
+        if (resolution.CanProbeFileOrCommand && resolution.Kind == AddressResolutionKind.CommandOrRelative)
         {
             string[] parts = raw.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
             string exe = parts[0];
@@ -1766,15 +1794,12 @@ public sealed partial class MainWindow : Window
             if (allowed)
             {
                 bool launched = _platform.Launcher.RunCommand(exe, args, ActiveTab.Path, out string? err);
-                await Dispatcher.UIThread.InvokeAsync(() =>
-                {
-                    StatusMessage.Text = launched ? $"Started command: {exe}" : (err ?? $"Could not run {exe}");
-                });
+                StatusMessage.Text = launched ? $"Started command: {exe}" : (err ?? $"Could not run {exe}");
                 if (launched) return;
             }
         }
 
-        await NavigateToAsync(resolution.NormalizedPath, pushHistory: true).ConfigureAwait(false);
+        await NavigateToAsync(candidate, pushHistory: true);
     }
 
     private void ApplyFilter()

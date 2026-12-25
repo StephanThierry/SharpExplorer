@@ -98,8 +98,31 @@ public sealed class AddressBarEngineTests
     public void NormalizePath_HandlesSlashesAndPreservesVerbatimPrefix()
     {
         Assert.Equal(@"E:\a\b", AddressBarEngine.NormalizePath("e:/a//b"));
+        Assert.Equal(@"D:\", AddressBarEngine.NormalizePath("d:"));
         Assert.Equal(@"\\nas\share", AddressBarEngine.NormalizePath("//nas/share"));
         Assert.Equal(@"C:\Users\me", AddressBarEngine.NormalizePath(@"\Users\me", 'C'));
         Assert.Equal(@"\\?\C:\very\long\path", AddressBarEngine.NormalizePath(@"\\?\C:\very\long\path"));
+    }
+
+    [Fact]
+    public void ResolveCandidatePath_ExpandsQuotesUrisEnvHomeAliasesAndRelativePaths()
+    {
+        var aliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["docs"] = @"D:\Docs" };
+
+        Assert.Equal(@"C:\My Folder\file.txt", AddressBarEngine.ResolveCandidatePath("\"C:\\My Folder\\file.txt\"", @"C:\Work", aliases));
+        Assert.Equal(@"C:\Temp\a b.txt", AddressBarEngine.ResolveCandidatePath("file:///C:/Temp/a%20b.txt", @"C:\Work", aliases));
+        Assert.Equal(@"D:\Docs\spec.md", AddressBarEngine.ResolveCandidatePath(@"@docs\spec.md", @"C:\Work", aliases));
+        Assert.Equal(@"C:\Work\PLAN.md", AddressBarEngine.ResolveCandidatePath("PLAN.md", @"C:\Work", aliases));
+        Assert.Equal(@"C:\Work\src\App", AddressBarEngine.ResolveCandidatePath(@"src\App", @"C:\Work", aliases));
+        Assert.Equal(@"C:\Other", AddressBarEngine.ResolveCandidatePath(@"..\Other", @"C:\Work", aliases));
+
+        string tempExpanded = AddressBarEngine.ResolveCandidatePath("%TEMP%", @"C:\Work", aliases);
+        Assert.False(tempExpanded.Contains('%'));
+
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(home))
+        {
+            Assert.Equal(Path.Combine(home, "Downloads"), AddressBarEngine.ResolveCandidatePath(@"~\Downloads", @"C:\Work", aliases));
+        }
     }
 }
