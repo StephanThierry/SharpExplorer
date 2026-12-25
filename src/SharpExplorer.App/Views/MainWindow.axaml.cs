@@ -82,6 +82,11 @@ public sealed partial class MainWindow : Window
     private FileCanvas? _hoverCanvas;
     private TabState? _hoverTab;
     private int _hoverItemIndex = -1;
+    private FileCanvas? _inlineEditCanvas;
+    private TabState? _inlineEditTab;
+    private bool _inlineEditIsSecondary;
+    private string? _inlineEditOldName;
+    private bool _inlineEditActive;
 
     private sealed class TabState
     {
@@ -241,6 +246,12 @@ public sealed partial class MainWindow : Window
         FilterBox.TextChanged += (_, _) => ApplyFilter();
         FilterBox.AddHandler(KeyDownEvent, OnFilterKeyDown, RoutingStrategies.Tunnel);
         SearchButton.Click += (_, _) => StartRecursiveSearch();
+        InlineEditBox.AddHandler(KeyDownEvent, OnInlineEditKeyDown, RoutingStrategies.Tunnel);
+        InlineEditBox.LostFocus += (_, _) =>
+        {
+            if (_inlineEditActive)
+                _ = CommitInlineEditAsync();
+        };
 
         Canvas.ItemActivated += OnItemActivated;
         Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
@@ -2537,6 +2548,13 @@ public sealed partial class MainWindow : Window
             PerformUndo();
             e.Handled = true;
         }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.N)
+        {
+            var tgtCanvas = _secondaryActive && _dualPaneOpen ? SecondaryCanvas : Canvas;
+            var tgtTab = _secondaryActive && _dualPaneOpen ? _secondaryTab : ActiveTab;
+            _ = StartNewFolderInlineAsync(tgtTab, _secondaryActive && _dualPaneOpen, tgtCanvas);
+            e.Handled = true;
+        }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.R)
         {
             _ = OpenBulkRenameAsync();
@@ -2734,6 +2752,166 @@ public sealed partial class MainWindow : Window
         if (_platform.Launcher.ShowProperties(path, hwnd, out _))
             return;
         await AppDialogs.ShowPropertiesDialogAsync(this, path);
+    }
+
+    private void OnInlineEditKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            _ = CommitInlineEditAsync();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape)
+        {
+            CancelInlineEdit();
+            e.Handled = true;
+        }
+    }
+
+    private void CancelInlineEdit()
+    {
+        if (!_inlineEditActive) return;
+        _inlineEditActive = false;
+        InlineEditBox.IsVisible = false;
+        var focusCanvas = _inlineEditCanvas;
+        _inlineEditCanvas = null;
+        _inlineEditTab = null;
+        _inlineEditOldName = null;
+        focusCanvas?.Focus();
+    }
+
+    private async Task CommitInlineEditAsync()
+    {
+        if (!_inlineEditActive) return;
+        _inlineEditActive = false;
+
+        var targetCanvas = _inlineEditCanvas;
+        var tab = _inlineEditTab;
+        bool isSecondary = _inlineEditIsSecondary;
+        string? oldName = _inlineEditOldName;
+        string newName = (InlineEditBox.Text ?? "").Trim();
+
+        InlineEditBox.IsVisible = false;
+        _inlineEditCanvas = null;
+        _inlineEditTab = null;
+        _inlineEditOldName = null;
+
+        if (tab is null || targetCanvas is null || string.IsNullOrEmpty(oldName) || string.IsNullOrEmpty(newName)
+            || string.Equals(oldName, newName, StringComparison.Ordinal))
+        {
+            targetCanvas?.Focus();
+            return;
+        }
+
+        string? validation = BulkRenamePlanner.ValidateFileName(newName);
+        if (validation is not null)
+        {
+            StatusMessage.Text = validation;
+            targetCanvas.Focus();
+            return;
+        }
+
+        string src = Path.Combine(tab.Path, oldName);
+        string dst = Path.Combine(tab.Path, newName);
+        if (Directory.Exists(dst) || File.Exists(dst))
+        {
+            StatusMessage.Text = $"An item named '{newName}' already exists.";
+            targetCanvas.Focus();
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (Directory.Exists(src)) Directory.Move(src, dst);
+                else if (File.Exists(src)) File.Move(src, dst);
+            });
+            StatusMessage.Text = $"Created folder '{newName}'.";
+            if (isSecondary)
+                await LoadSecondaryAsync(tab.Path);
+            else
+                await NavigateToAsync(tab.Path, pushHistory: false, selectFileName: newName);
+        }
+        catch (Exception ex)
+        {
+            StatusMessage.Text = $"Could not rename folder: {ex.Message}";
+        }
+        targetCanvas.Focus();
+    }
+
+    private void BeginInlineEdit(FileCanvas targetCanvas, TabState tab, bool isSecondary, string itemName)
+    {
+        int foundIdx = -1;
+        for (int i = 0; i < tab.Catalog.VisibleCount; i++)
+        {
+            ref readonly var ve = ref tab.Catalog.GetVisibleEntry(i);
+            if (tab.Catalog.GetNameSpan(in ve).Equals(itemName.AsSpan(), StringComparison.OrdinalIgnoreCase))
+            {
+                foundIdx = i;
+                break;
+            }
+        }
+        if (foundIdx < 0) return;
+
+        targetCanvas.SelectIndex(foundIdx, ensureVisible: true);
+        var localRect = targetCanvas.GetItemNameRect(foundIdx);
+        if (localRect is not { } r) return;
+
+        var topLeft = targetCanvas.TranslatePoint(new Point(r.X, r.Y), WorkspaceGrid) ?? new Point(280, 60);
+        InlineEditBox.Margin = new Thickness(Math.Max(4, topLeft.X), Math.Max(4, topLeft.Y), 0, 0);
+        InlineEditBox.Width = Math.Max(140, r.Width);
+        InlineEditBox.Height = Math.Max(22, r.Height);
+
+        _inlineEditCanvas = targetCanvas;
+        _inlineEditTab = tab;
+        _inlineEditIsSecondary = isSecondary;
+        _inlineEditOldName = itemName;
+        _inlineEditActive = true;
+
+        InlineEditBox.Text = itemName;
+        InlineEditBox.IsVisible = true;
+        InlineEditBox.Focus();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_inlineEditActive && InlineEditBox.IsFocused)
+                InlineEditBox.SelectAll();
+        });
+    }
+
+    private async Task StartNewFolderInlineAsync(TabState tab, bool isSecondary, FileCanvas targetCanvas)
+    {
+        if (string.IsNullOrWhiteSpace(tab.Path) || !Directory.Exists(tab.Path)) return;
+
+        string baseName = "New Folder";
+        string folderName = baseName;
+        int n = 2;
+        while (Directory.Exists(Path.Combine(tab.Path, folderName)) || File.Exists(Path.Combine(tab.Path, folderName)))
+        {
+            folderName = $"{baseName} ({n})";
+            n++;
+        }
+
+        string fullPath = Path.Combine(tab.Path, folderName);
+        try
+        {
+            await Task.Run(() => Directory.CreateDirectory(fullPath));
+        }
+        catch (Exception ex)
+        {
+            StatusMessage.Text = $"Could not create folder: {ex.Message}";
+            return;
+        }
+
+        if (isSecondary)
+            await LoadSecondaryAsync(tab.Path);
+        else
+            await NavigateToAsync(tab.Path, pushHistory: false, selectFileName: folderName);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            BeginInlineEdit(targetCanvas, tab, isSecondary, folderName);
+        }, DispatcherPriority.Loaded);
     }
 
     private async Task CreateNewItemAsync(TabState tab, bool isSecondary, bool isDirectory)
@@ -4144,8 +4322,9 @@ public sealed partial class MainWindow : Window
         {
             // Empty folder background context menu
             string dirPath = tab.Path;
-            menu.Items.Add(BuildMenuItem("New Folder…", () => _ = CreateNewItemAsync(tab, isSecondary, isDirectory: true),
-                "M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z"));
+            menu.Items.Add(BuildMenuItem("New Folder", () => _ = StartNewFolderInlineAsync(tab, isSecondary, targetCanvas),
+                "M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.1-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z",
+                new KeyGesture(Key.N, KeyModifiers.Control | KeyModifiers.Shift)));
             menu.Items.Add(BuildMenuItem("New Text File…", () => _ = CreateNewItemAsync(tab, isSecondary, isDirectory: false),
                 "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z"));
 

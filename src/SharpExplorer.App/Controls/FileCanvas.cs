@@ -403,6 +403,43 @@ public sealed class FileCanvas : Control
 
     public double GetViewportHeight() => (IsGridMode || IsListMode) ? Math.Max(0, Bounds.Height) : Math.Max(0, Bounds.Height - HeaderHeight);
 
+    public Rect? GetItemNameRect(int visibleIndex)
+    {
+        if (visibleIndex < 0 || visibleIndex >= _catalog.VisibleCount)
+            return null;
+
+        double w = Math.Max(1, Bounds.Width);
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(w);
+            int row = visibleIndex / m.Cols;
+            int col = visibleIndex % m.Cols;
+            double x = m.Pad + col * (m.TileW + m.Gap);
+            double y = m.Pad + row * (m.TileH + m.Gap) - _scrollOffset;
+            bool isSmall = _gridThumbnailSize == ThumbnailSize.Small;
+            return new Rect(x + 6, y + 7 + m.ThumbAreaH + (isSmall ? 5 : 7), Math.Max(90, m.TileW - 12), 26);
+        }
+
+        if (IsListMode)
+        {
+            var lm = GetListMetrics(w);
+            int row = visibleIndex / lm.Cols;
+            int col = visibleIndex % lm.Cols;
+            double x = lm.Pad + col * (lm.ColW + lm.ColGap);
+            double y = lm.Pad + row * lm.RowH - _scrollOffset;
+            return new Rect(x + 28, y + 1, Math.Max(100, lm.ColW - 36), Math.Max(22, lm.RowH - 2));
+        }
+
+        double rowIconSize = Math.Clamp(_rowHeight * 0.60, 14, 24);
+        double nameX = 16 + rowIconSize + 10;
+        double rowY = HeaderHeight + visibleIndex * _rowHeight - _scrollOffset;
+        double boxW = Math.Clamp(GetDetailsNameColWidth(w) - nameX, 160, Math.Max(160, w - nameX - 16));
+        return new Rect(nameX - 2, rowY + 1, boxW, Math.Max(22, _rowHeight - 2));
+    }
+
+    private double GetDetailsNameColWidth(double w)
+        => w < 560 ? w * 0.56 : w * 0.42;
+
     private void EnsureVisible(int index)
     {
         if (IsGridMode)

@@ -43,16 +43,16 @@
       <Grid ColumnDefinitions="Auto,*,230,Auto,Auto">
         <StackPanel Orientation="Horizontal" Spacing="2" Margin="0,0,8,0">
           <Button x:Name="BackButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Back (Alt+Left)">
-            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M15 18L9 12L15 6" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M19 12H5M5 12L11 6M5 12L11 18" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="ForwardButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Forward (Alt+Right)">
-            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M9 18L15 12L9 6" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 12H19M19 12L13 6M19 12L13 18" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="UpButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Up (Backspace)">
-            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M18 15L12 9L6 15" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M12 19V5M12 5L6 11M12 5L18 11" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="RefreshButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Refresh (F5)">
-            <Viewbox Width="15" Height="15" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M21 12A9 9 0 1 1 18.36 5.64M21 3V9H15" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="15" Height="15" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M20 11A8 8 0 1 0 17.66 16.66M20 4V11H13" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
         </StackPanel>
 
@@ -99,7 +99,7 @@
                   HorizontalAlignment="Right"
                   VerticalAlignment="Center"
                   ToolTip.Tip="Search recursively from current folder (Enter)">
-            <Viewbox Width="14" Height="14" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M11 4A7 7 0 1 0 11 18A7 7 0 1 0 11 4ZM20 20L16.5 16.5" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="14" Height="14" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M10.5 4A6.5 6.5 0 1 0 10.5 17A6.5 6.5 0 1 0 10.5 4ZM15.5 15.5L20 20" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
         </Grid>
 
@@ -135,16 +135,16 @@
         <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
           <Border Width="1" Height="18" Background="{DynamicResource SeBorder}" Margin="0,0,6,0" />
           <Button x:Name="FolderSizeToggleButton" Classes="icon-btn" Width="32" Height="30" Padding="0" ToolTip.Tip="Toggle Integrated Folder Size Columns (Size, Allocated, % of Parent) — switches to Details view">
-            <Viewbox Width="17" Height="17" Stretch="Uniform"><Canvas Width="24" Height="24"><Path x:Name="FolderSizeBarIcon" Data="M3 7H11M3 12H8M3 17H14M19.5 6.5L16.5 12.5M16.5 5.2A1.2 1.2 0 1 0 16.5 7.6A1.2 1.2 0 1 0 16.5 5.2ZM19.5 11.4A1.2 1.2 0 1 0 19.5 13.8A1.2 1.2 0 1 0 19.5 11.4Z" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="17" Height="17" Stretch="Uniform"><Canvas Width="24" Height="24"><Path x:Name="FolderSizeBarIcon" Data="M4 4.5H12A1 1 0 0 1 13 5.5V6.7A1 1 0 0 1 12 7.7H4A1 1 0 0 1 3 6.7V5.5A1 1 0 0 1 4 4.5ZM4 10.4H8.5A1 1 0 0 1 9.5 11.4V12.6A1 1 0 0 1 8.5 13.6H4A1 1 0 0 1 3 12.6V11.4A1 1 0 0 1 4 10.4ZM4 16.3H14.5A1 1 0 0 1 15.5 17.3V18.5A1 1 0 0 1 14.5 19.5H4A1 1 0 0 1 3 18.5V17.3A1 1 0 0 1 4 16.3ZM20.5 7L16.5 17M16.5 6.6A0.9 0.9 0 1 0 16.5 8.4A0.9 0.9 0 1 0 16.5 6.6ZM20.5 15.6A0.9 0.9 0 1 0 20.5 17.4A0.9 0.9 0 1 0 20.5 15.6Z" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="DualPaneButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Dual Pane (F3)">
-            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 4H19A2 2 0 0 1 21 6V18A2 2 0 0 1 19 20H5A2 2 0 0 1 3 18V6A2 2 0 0 1 5 4ZM12 4V20M6.5 9H9.5M6.5 13H8.5M14.5 9H17.5M14.5 13H16.5" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 4H19A2 2 0 0 1 21 6V18A2 2 0 0 1 19 20H5A2 2 0 0 1 3 18V6A2 2 0 0 1 5 4ZM12 4V20M6 8H9.5M6 12H9.5M6 16H8.5M14.5 8H18M14.5 12H18M14.5 16H17" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="PreviewPaneButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Preview Pane (Alt+P)">
-            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 4H19A2 2 0 0 1 21 6V18A2 2 0 0 1 19 20H5A2 2 0 0 1 3 18V6A2 2 0 0 1 5 4ZM10 4V20M12.5 12C12.5 12 14 9.2 15.7 9.2C17.4 9.2 18.9 12 18.9 12C18.9 12 17.4 14.8 15.7 14.8C14 14.8 12.5 12 12.5 12ZM15.7 11A1 1 0 1 0 15.7 13A1 1 0 1 0 15.7 11Z" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 4H19A2 2 0 0 1 21 6V18A2 2 0 0 1 19 20H5A2 2 0 0 1 3 18V6A2 2 0 0 1 5 4ZM10.5 4V20M6 8.5H8M6 12H8M13 15.5L15.5 12.5L18 15.5" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="BulkRenameButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Bulk Rename (Ctrl+Shift+R)">
-            <Viewbox Width="15" Height="15" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M12 20H21M16.5 3.5A2.1 2.1 0 0 1 19.5 6.5L7 19L3 20L4 16L16.5 3.5Z" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
+            <Viewbox Width="15" Height="15" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M5 6H19A2 2 0 0 1 21 8V16A2 2 0 0 1 19 18H5A2 2 0 0 1 3 16V8A2 2 0 0 1 5 6ZM7 12H13M17 9V15" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="ThemeButton" Classes="icon-btn" Width="30" Height="30" ToolTip.Tip="Toggle Light / Dark theme">
             <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path x:Name="ThemeIcon" Data="M12 8A4 4 0 1 0 12 16A4 4 0 1 0 12 8ZM12 2V4M12 20V22M4.93 4.93L6.34 6.34M17.66 17.66L19.07 19.07M2 12H4M20 12H22M6.34 17.66L4.93 19.07M19.07 4.93L17.66 6.34" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
@@ -407,6 +407,22 @@
           <TextBlock x:Name="HoverPathText" FontFamily="Consolas" FontSize="10.2" Foreground="{DynamicResource SeMuted}" TextWrapping="Wrap" Margin="0,2,0,0" />
         </StackPanel>
       </Border>
+
+      <!-- Inline New Folder / Rename Editor (Windows Explorer style) -->
+      <TextBox x:Name="InlineEditBox"
+               Grid.Column="0" Grid.ColumnSpan="5"
+               IsVisible="False"
+               HorizontalAlignment="Left"
+               VerticalAlignment="Top"
+               FontSize="12.5"
+               Padding="5,1"
+               MinHeight="22"
+               VerticalContentAlignment="Center"
+               CornerRadius="4"
+               BorderBrush="{DynamicResource SeAccent}"
+               BorderThickness="1.5"
+               Background="{DynamicResource SeSurface}"
+               Foreground="{DynamicResource SeText}" />
     </Grid>
 
     <!-- Row 3: Status Bar -->
