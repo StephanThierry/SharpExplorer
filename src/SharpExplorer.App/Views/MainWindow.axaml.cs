@@ -61,6 +61,11 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _sizeScanTimer;
     private readonly Stopwatch _sizeScanSw = new();
     private string _sizeScanPath = "";
+    private DispatcherTimer? _hoverTimer;
+    private CancellationTokenSource? _hoverPeekCts;
+    private FileCanvas? _hoverCanvas;
+    private TabState? _hoverTab;
+    private int _hoverItemIndex = -1;
 
     private sealed class TabState
     {
@@ -178,12 +183,14 @@ public sealed partial class MainWindow : Window
 
         Canvas.ItemActivated += OnItemActivated;
         Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
+        Canvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(Canvas, ActiveTab, idx, pt);
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
         Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); };
         SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); };
         SecondaryCanvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(SecondaryCanvas, _secondaryTab, isSecondary: true, idx, pt);
+        SecondaryCanvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(SecondaryCanvas, _secondaryTab, idx, pt);
         SecondaryCanvas.ItemActivated += idx => ActivateItem(_secondaryTab, isSecondary: true, idx);
 
         VerticalBar.ValueChanged += (_, e) =>
@@ -197,11 +204,13 @@ public sealed partial class MainWindow : Window
         TitleBarBorder.PointerPressed += OnTitleBarPointerPressed;
         Deactivated += (_, _) =>
         {
+            HideHoverDetails();
             DismissSuggestions();
             _activeContextMenu?.Close();
         };
         Closed += (_, _) =>
         {
+            HideHoverDetails();
             StopIntegratedSizeScan();
             _watcher?.Dispose();
             _watcher = null;
@@ -243,6 +252,7 @@ public sealed partial class MainWindow : Window
 
     private void OnWindowPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
     {
+        HideHoverDetails();
         if (SuggestPanel.IsVisible && !IsInsideControl(e.Source, SuggestPanel) && !IsInsideControl(e.Source, AddressBox))
             DismissSuggestions();
 
@@ -1460,6 +1470,7 @@ public sealed partial class MainWindow : Window
 
     private async Task NavigateToAsync(string path, bool pushHistory, string? selectFileName = null)
     {
+        HideHoverDetails();
         if (string.IsNullOrWhiteSpace(path)) return;
         string normalized = AddressBarEngine.NormalizePath(path);
 
@@ -2341,6 +2352,177 @@ public sealed partial class MainWindow : Window
             : $"Analyzing folder sizes…  ·  {root.FileCount:N0} files  ·  {root.FolderCount:N0} folders";
     }
 
+    private void HideHoverDetails()
+    {
+        _hoverTimer?.Stop();
+        _hoverPeekCts?.Cancel();
+        _hoverPeekCts?.Dispose();
+        _hoverPeekCts = null;
+        _hoverItemIndex = -1;
+        HoverDetailsPopup.IsVisible = false;
+    }
+
+    private void OnCanvasHoverChanged(FileCanvas canvas, TabState tab, int index, Point pt)
+    {
+        HideHoverDetails();
+        if (index < 0 || index >= tab.Catalog.VisibleCount) return;
+        if (SuggestPanel.IsVisible || StatusCenterPanel.IsVisible || QuickPreviewPanel.IsVisible || _activeContextMenu is not null)
+            return;
+
+        _hoverCanvas = canvas;
+        _hoverTab = tab;
+        _hoverItemIndex = index;
+
+        _hoverTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(450) };
+        _hoverTimer.Tick -= OnHoverTimerTick;
+        _hoverTimer.Tick += OnHoverTimerTick;
+        _hoverTimer.Start();
+    }
+
+    private void OnHoverTimerTick(object? sender, EventArgs e)
+    {
+        _hoverTimer?.Stop();
+        ShowHoverDetailsPopup();
+    }
+
+    private void ShowHoverDetailsPopup()
+    {
+        var canvas = _hoverCanvas;
+        var tab = _hoverTab;
+        int idx = _hoverItemIndex;
+        if (canvas is null || tab is null || idx < 0 || idx >= tab.Catalog.VisibleCount) return;
+        if (SuggestPanel.IsVisible || StatusCenterPanel.IsVisible || QuickPreviewPanel.IsVisible || _activeContextMenu is not null)
+            return;
+
+        ref readonly var entry = ref tab.Catalog.GetVisibleEntry(idx);
+        string name = tab.Catalog.GetNameString(in entry);
+        string fullPath = Path.Combine(tab.Path, name);
+        string ext = entry.ExtensionId == 0 ? "" : tab.Catalog.Extensions.GetExtension(entry.ExtensionId);
+
+        HoverTitle.Text = name;
+        HoverSubtitle.Text = entry.IsDirectory
+            ? "Folder"
+            : (string.IsNullOrEmpty(ext) ? "File" : $"{ext.ToUpperInvariant()} File");
+        HoverIcon.Data = Geometry.Parse(entry.IsDirectory
+            ? "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
+            : "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
+        HoverIcon.Foreground = new SolidColorBrush(Color.Parse(entry.IsDirectory
+            ? (_isDark ? "#F5B942" : "#D98A16")
+            : (_isDark ? "#7CA5D6" : "#4A6FA5")));
+        HoverPathText.Text = fullPath;
+
+        HoverRowsHost.Children.Clear();
+        var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
+        var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
+
+        TextBlock AddDetailRow(string label, string value, bool mono = false)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("78,*") };
+            row.Children.Add(new TextBlock { Text = label, FontSize = 11, Foreground = mutedBrush, VerticalAlignment = VerticalAlignment.Center });
+            var valBlock = new TextBlock
+            {
+                Text = value,
+                FontSize = 11.2,
+                FontFamily = mono ? new FontFamily("Consolas") : FontFamily.Default,
+                Foreground = textBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            Grid.SetColumn(valBlock, 1);
+            row.Children.Add(valBlock);
+            HoverRowsHost.Children.Add(row);
+            return valBlock;
+        }
+
+        if (entry.IsDirectory)
+        {
+            if (canvas.TryGetFolderSizeOverlay(name, out var fs))
+            {
+                string sz = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
+                string al = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.AllocatedBytes));
+                AddDetailRow("Size", fs.IsScanning ? $"{sz} (scanning…)" : (fs.AccessDenied ? "Access denied" : sz), mono: true);
+                if (!fs.AccessDenied)
+                    AddDetailRow("Allocated", al, mono: true);
+            }
+            else
+            {
+                var contentsVal = AddDetailRow("Contents", "Checking…");
+                _hoverPeekCts?.Cancel();
+                _hoverPeekCts?.Dispose();
+                _hoverPeekCts = new CancellationTokenSource();
+                var ct = _hoverPeekCts.Token;
+                _ = Task.Run(() =>
+                {
+                    string summary;
+                    try
+                    {
+                        int dirs = 0, files = 0;
+                        foreach (var item in new DirectoryInfo(fullPath).EnumerateFileSystemInfos())
+                        {
+                            if (ct.IsCancellationRequested) return;
+                            if ((item.Attributes & FileAttributes.Directory) != 0) dirs++;
+                            else files++;
+                            if (dirs + files > 200) break;
+                        }
+                        int total = dirs + files;
+                        summary = total > 200
+                            ? "200+ items"
+                            : (total == 0 ? "Empty folder" : $"{total} item(s) ({dirs} folders, {files} files)");
+                    }
+                    catch (UnauthorizedAccessException)
+                    {
+                        summary = "Access denied";
+                    }
+                    catch
+                    {
+                        summary = "Unavailable";
+                    }
+
+                    if (!ct.IsCancellationRequested)
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (!ct.IsCancellationRequested && HoverDetailsPopup.IsVisible)
+                                contentsVal.Text = summary;
+                        });
+                }, ct);
+            }
+        }
+        else
+        {
+            ulong bytes = (ulong)Math.Max(0, entry.Size);
+            ulong alloc = (ulong)Math.Max(0, FolderSizeNode.ComputeAllocatedBytes(entry.Size));
+            AddDetailRow("Size", $"{DriveSpaceFormatter.FormatCompactBytes(bytes)} ({bytes:N0} B)", mono: true);
+            AddDetailRow("Allocated", DriveSpaceFormatter.FormatCompactBytes(alloc), mono: true);
+        }
+
+        if (entry.ModifiedUtcTicks > 0)
+            AddDetailRow("Modified", new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm"), mono: true);
+        if (entry.CreatedUtcTicks > 0)
+            AddDetailRow("Created", new DateTime(entry.CreatedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm"), mono: true);
+
+        var attrs = new List<string>(4);
+        if (entry.IsHidden) attrs.Add("Hidden");
+        if (entry.IsSystem) attrs.Add("System");
+        if ((entry.Flags & EntryFlags.ReadOnly) != 0) attrs.Add("Read-only");
+        if ((entry.Flags & EntryFlags.Symlink) != 0) attrs.Add("Symlink");
+        if (attrs.Count > 0)
+            AddDetailRow("Attributes", string.Join(", ", attrs));
+
+        // Position beside pointer inside WorkspaceGrid with edge clamping
+        var translated = canvas.TranslatePoint(canvas.LastHoverPoint, WorkspaceGrid) ?? new Point(280, 120);
+        double maxW = Math.Max(220, WorkspaceGrid.Bounds.Width);
+        double maxH = Math.Max(160, WorkspaceGrid.Bounds.Height);
+        double popW = 340;
+        double popH = 180;
+
+        double left = translated.X + 16;
+        double top = translated.Y + 18;
+        if (left + popW > maxW - 8) left = Math.Max(8, translated.X - popW - 12);
+        if (top + popH > maxH - 8) top = Math.Max(8, translated.Y - popH - 12);
+
+        HoverDetailsPopup.Margin = new Thickness(left, top, 0, 0);
+        HoverDetailsPopup.IsVisible = true;
+    }
+
     private void OpenFolderSizeAnalyzer(string folderPath)
     {
         if (string.IsNullOrWhiteSpace(folderPath)) return;
@@ -2392,6 +2574,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowCanvasContextMenu(FileCanvas targetCanvas, TabState tab, bool isSecondary, int index, Point pt)
     {
+        HideHoverDetails();
         _activeContextMenu?.Close();
         var menu = new ContextMenu
         {

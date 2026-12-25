@@ -76,7 +76,10 @@ public sealed class FileCanvas : Control
     public event Action<int>? SelectionChanged;
     public event Action<int>? ItemActivated;
     public event Action<int, Point>? ContextMenuRequested;
+    public event Action<int, Point>? HoverChanged;
     public event Action<SortKey, bool>? ColumnHeaderClicked;
+
+    public Point LastHoverPoint { get; private set; }
     public event Action? NavigateUpRequested;
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
@@ -295,6 +298,14 @@ public sealed class FileCanvas : Control
         _folderSizes = sizes;
         _parentTotalBytes = Math.Max(0, parentTotalBytes);
         InvalidateVisual();
+    }
+
+    public bool TryGetFolderSizeOverlay(string name, out FolderSizeOverlay overlay)
+    {
+        if (_folderSizes is not null && _folderSizes.TryGetValue(name, out overlay))
+            return true;
+        overlay = default;
+        return false;
     }
 
     public double GetExtentHeight()
@@ -1116,6 +1127,7 @@ public sealed class FileCanvas : Control
     {
         base.OnPointerMoved(e);
         var pt = e.GetPosition(this);
+        LastHoverPoint = pt;
 
         if (_resizeDivider != 0)
         {
@@ -1177,6 +1189,7 @@ public sealed class FileCanvas : Control
         if (next != _hoverIndex)
         {
             _hoverIndex = next;
+            HoverChanged?.Invoke(_hoverIndex, pt);
             InvalidateVisual();
         }
     }
@@ -1234,6 +1247,7 @@ public sealed class FileCanvas : Control
         if (_hoverIndex != -1)
         {
             _hoverIndex = -1;
+            HoverChanged?.Invoke(-1, default);
             dirty = true;
         }
         if (_resizeDivider == 0 && _hoverDivider != 0)
@@ -1249,6 +1263,7 @@ public sealed class FileCanvas : Control
     {
         base.OnPointerPressed(e);
         Focus();
+        HoverChanged?.Invoke(-1, default);
         var pt = e.GetPosition(this);
         var props = e.GetCurrentPoint(this).Properties;
 
@@ -1333,6 +1348,7 @@ public sealed class FileCanvas : Control
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
+        HoverChanged?.Invoke(-1, default);
         if (IsGridMode && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
             int cur = (int)_gridThumbnailSize + (e.Delta.Y > 0 ? 1 : -1);
@@ -1348,6 +1364,7 @@ public sealed class FileCanvas : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        HoverChanged?.Invoke(-1, default);
         int count = TotalDisplayRows;
         if (e.Key == Key.Down)
         {
