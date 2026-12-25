@@ -3,6 +3,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using Avalonia.Platform.Storage;
 using SharpExplorer.App.Services;
 using SharpExplorer.Core.Cache;
 using SharpExplorer.Core.Listing;
@@ -77,6 +78,11 @@ public sealed class FileCanvas : Control
     private double _resizeStartModW;
     private bool _pendingRightClick;
     private int _pendingRightClickIndex = -1;
+    private bool _dragCandidate;
+    private Point _dragStartPoint;
+    private int _dragCandidateIndex = -1;
+    private bool _dragInProgress;
+    private int _dropTargetIndex = -1;
     private readonly Cursor _resizeCursor = new(StandardCursorType.SizeWestEast);
 
     private readonly Typeface _typeface = new("Segoe UI");
@@ -107,11 +113,16 @@ public sealed class FileCanvas : Control
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
     public event Action<double>? LargeThumbnailScaleChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
+    public event Action<IReadOnlyList<string>, string?, bool>? FilesDropped; // sources, optional subfolder name, isCopy
 
     public FileCanvas()
     {
         Focusable = true;
         ClipToBounds = true;
+        DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragOverEvent, OnDragOver);
+        AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
+        AddHandler(DragDrop.DropEvent, OnDrop);
     }
 
     public int SelectedIndex => _selectedIndex;
@@ -906,6 +917,7 @@ public sealed class FileCanvas : Control
 
         if (totalRows == 0)
             DrawEmptyStateMessage(context, w, HeaderHeight + 48, mutedBrush);
+        DrawDropTargetHighlight(context, accentBrush);
     }
 
     private void RenderListMode(
@@ -1003,6 +1015,7 @@ public sealed class FileCanvas : Control
 
         if (total == 0)
             DrawEmptyStateMessage(context, bounds.Width, 48, mutedBrush);
+        DrawDropTargetHighlight(context, accentBrush);
     }
 
     private void RenderGridMode(
@@ -1154,6 +1167,7 @@ public sealed class FileCanvas : Control
 
         if (total == 0)
             DrawEmptyStateMessage(context, bounds.Width, 48, mutedBrush);
+        DrawDropTargetHighlight(context, accentBrush);
     }
 
     private void DrawHeaderText(DrawingContext ctx, string title, double x, SortKey key, IBrush textBrush, IBrush accentBrush, IBrush mutedBrush)
@@ -1478,6 +1492,17 @@ public sealed class FileCanvas : Control
         }
 
         int div = HitTestHeaderDivider(pt);
+        if (_dragCandidate && !_dragInProgress && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        {
+            double dx = pt.X - _dragStartPoint.X;
+            double dy = pt.Y - _dragStartPoint.Y;
+            if (dx * dx + dy * dy >= 36.0)
+            {
+                _dragCandidate = false;
+                _ = BeginDragAsync(e);
+                return;
+            }
+        }
         if (div != _hoverDivider)
         {
             _hoverDivider = div;
@@ -1519,6 +1544,16 @@ public sealed class FileCanvas : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (e.InitialPressMouseButton == MouseButton.Left && _dragCandidate)
+        {
+            int releaseIdx = _dragCandidateIndex;
+            _dragCandidate = false;
+            _dragCandidateIndex = -1;
+            bool ctrlHeld = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+            bool shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+            if (!ctrlHeld && !shiftHeld && releaseIdx >= 0 && _selectedIndices.Count > 1 && IsIndexSelected(releaseIdx))
+                SelectIndex(releaseIdx, ensureVisible: false);
+        }
         if (e.InitialPressMouseButton == MouseButton.Right && _pendingRightClick)
         {
             _pendingRightClick = false;
@@ -1610,12 +1645,32 @@ public sealed class FileCanvas : Control
             int gIdx = IsGridMode ? HitTestGridIndex(pt) : HitTestListIndex(pt);
             if (gIdx >= 0)
             {
-                SelectIndexWithModifiers(gIdx, ctrlHeld, shiftHeld, ensureVisible: false);
+                if (!ctrlHeld && !shiftHeld && e.ClickCount == 1 && IsIndexSelected(gIdx) && _selectedIndices.Count > 1)
+                {
+                    _dragCandidate = true;
+                    _dragStartPoint = pt;
+                    _dragCandidateIndex = gIdx;
+                }
+                else
+                {
+                    SelectIndexWithModifiers(gIdx, ctrlHeld, shiftHeld, ensureVisible: false);
+                    if (e.ClickCount == 1 && !ctrlHeld && !shiftHeld)
+                    {
+                        _dragCandidate = true;
+                        _dragStartPoint = pt;
+                        _dragCandidateIndex = gIdx;
+                    }
+                    else
+                    {
+                        _dragCandidate = false;
+                    }
+                }
                 if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
                     ItemActivated?.Invoke(gIdx);
             }
             else if (!ctrlHeld && !shiftHeld)
             {
+                _dragCandidate = false;
                 ClearSelection();
             }
             return;
@@ -1654,14 +1709,193 @@ public sealed class FileCanvas : Control
         int idx = (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
         if (idx >= 0 && idx < TotalDisplayRows)
         {
-            SelectIndexWithModifiers(idx, ctrlHeld, shiftHeld, ensureVisible: false);
+            if (!ctrlHeld && !shiftHeld && e.ClickCount == 1 && IsIndexSelected(idx) && _selectedIndices.Count > 1)
+            {
+                _dragCandidate = true;
+                _dragStartPoint = pt;
+                _dragCandidateIndex = idx;
+            }
+            else
+            {
+                SelectIndexWithModifiers(idx, ctrlHeld, shiftHeld, ensureVisible: false);
+                if (e.ClickCount == 1 && !ctrlHeld && !shiftHeld)
+                {
+                    _dragCandidate = true;
+                    _dragStartPoint = pt;
+                    _dragCandidateIndex = idx;
+                }
+                else
+                {
+                    _dragCandidate = false;
+                }
+            }
             if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
                 ItemActivated?.Invoke(idx);
         }
         else if (!ctrlHeld && !shiftHeld)
         {
+            _dragCandidate = false;
             ClearSelection();
         }
+    }
+
+    private Rect? GetItemBounds(int visibleIndex)
+    {
+        if (visibleIndex < 0 || visibleIndex >= _catalog.VisibleCount)
+            return null;
+
+        double w = Math.Max(1, Bounds.Width);
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(w);
+            int row = visibleIndex / m.Cols;
+            int col = visibleIndex % m.Cols;
+            double x = m.Pad + col * (m.TileW + m.Gap);
+            double y = m.Pad + row * (m.TileH + m.Gap) - _scrollOffset;
+            return new Rect(x, y, m.TileW, m.TileH);
+        }
+
+        if (IsListMode)
+        {
+            var lm = GetListMetrics(w);
+            int row = visibleIndex / lm.Cols;
+            int col = visibleIndex % lm.Cols;
+            double x = lm.Pad + col * (lm.ColW + lm.ColGap);
+            double y = lm.Pad + row * lm.RowH - _scrollOffset;
+            return new Rect(x, y, lm.ColW, lm.RowH);
+        }
+
+        double rowY = HeaderHeight + visibleIndex * _rowHeight - _scrollOffset;
+        return new Rect(2, rowY, Math.Max(20, w - 4), _rowHeight);
+    }
+
+    private void DrawDropTargetHighlight(DrawingContext context, IBrush accentBrush)
+    {
+        if (_dropTargetIndex < 0 || _dropTargetIndex >= _catalog.VisibleCount)
+            return;
+
+        if (GetItemBounds(_dropTargetIndex) is not { } r)
+            return;
+
+        var accentColor = accentBrush is ISolidColorBrush sb ? sb.Color : Color.Parse("#3B82F6");
+        var fill = new SolidColorBrush(Color.FromArgb(34, accentColor.R, accentColor.G, accentColor.B));
+        var pen = new Pen(new SolidColorBrush(accentColor), 2);
+        double rad = IsGridMode ? 8 : 4;
+        context.DrawRectangle(fill, pen, r, rad, rad);
+    }
+
+    private async Task BeginDragAsync(PointerEventArgs triggerEvent)
+    {
+        if (_dragInProgress || string.IsNullOrWhiteSpace(CurrentDirectory))
+            return;
+
+        var names = GetSelectedNames();
+        if (names.Count == 0) return;
+
+        var topLevel = TopLevel.GetTopLevel(this);
+        if (topLevel?.StorageProvider is not { } provider)
+            return;
+
+        _dragInProgress = true;
+        try
+        {
+            var storageItems = new List<IStorageItem>(names.Count);
+            foreach (var name in names)
+            {
+                string full = Path.Combine(CurrentDirectory, name);
+                IStorageItem? item = Directory.Exists(full)
+                    ? await provider.TryGetFolderFromPathAsync(full)
+                    : await provider.TryGetFileFromPathAsync(full);
+                if (item is not null)
+                    storageItems.Add(item);
+            }
+
+            if (storageItems.Count == 0)
+                return;
+
+            var data = new DataObject();
+            data.Set(DataFormats.Files, storageItems);
+            await DragDrop.DoDragDrop(triggerEvent, data, DragDropEffects.Copy | DragDropEffects.Move);
+        }
+        catch
+        {
+            // Ignore cancelled or rejected drags
+        }
+        finally
+        {
+            _dragInProgress = false;
+            _dragCandidate = false;
+            _dragCandidateIndex = -1;
+        }
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (!e.Data.Contains(DataFormats.Files) || string.IsNullOrWhiteSpace(CurrentDirectory))
+        {
+            e.DragEffects = DragDropEffects.None;
+            if (_dropTargetIndex != -1) { _dropTargetIndex = -1; InvalidateVisual(); }
+            return;
+        }
+
+        var pt = e.GetPosition(this);
+        int hit = HitTestItemIndex(pt);
+        int nextTarget = -1;
+        if (hit >= 0 && hit < _catalog.VisibleCount && _catalog.GetVisibleEntry(hit).IsDirectory)
+            nextTarget = hit;
+
+        if (nextTarget != _dropTargetIndex)
+        {
+            _dropTargetIndex = nextTarget;
+            InvalidateVisual();
+        }
+
+        e.DragEffects = e.KeyModifiers.HasFlag(KeyModifiers.Control) ? DragDropEffects.Copy : DragDropEffects.Move;
+        e.Handled = true;
+    }
+
+    private void OnDragLeave(object? sender, DragEventArgs e)
+    {
+        if (_dropTargetIndex != -1)
+        {
+            _dropTargetIndex = -1;
+            InvalidateVisual();
+        }
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        int targetIdx = _dropTargetIndex;
+        _dropTargetIndex = -1;
+        InvalidateVisual();
+
+        if (!e.Data.Contains(DataFormats.Files) || string.IsNullOrWhiteSpace(CurrentDirectory))
+            return;
+
+        var files = e.Data.GetFiles();
+        if (files is null) return;
+
+        var paths = new List<string>();
+        foreach (var item in files)
+        {
+            string? local = item.TryGetLocalPath();
+            if (!string.IsNullOrWhiteSpace(local))
+                paths.Add(local);
+        }
+
+        if (paths.Count == 0) return;
+
+        string? subfolderName = null;
+        if (targetIdx >= 0 && targetIdx < _catalog.VisibleCount)
+        {
+            ref readonly var ve = ref _catalog.GetVisibleEntry(targetIdx);
+            if (ve.IsDirectory)
+                subfolderName = _catalog.GetNameString(in ve);
+        }
+
+        bool isCopy = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        FilesDropped?.Invoke(paths, subfolderName, isCopy);
+        e.Handled = true;
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)

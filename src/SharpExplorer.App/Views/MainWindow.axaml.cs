@@ -6,6 +6,7 @@ using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform.Storage;
 using Avalonia.Styling;
 using Avalonia.Threading;
 using Avalonia.VisualTree;
@@ -256,6 +257,7 @@ public sealed partial class MainWindow : Window
         };
 
         Canvas.ItemActivated += OnItemActivated;
+        Canvas.FilesDropped += (paths, subfolder, isCopy) => HandleFilesDropped(ActiveTab, paths, subfolder, isCopy);
         Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
         Canvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(Canvas, ActiveTab, idx, pt);
         Canvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
@@ -270,6 +272,7 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(SecondaryCanvas, _secondaryTab, idx, pt);
         SecondaryCanvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
         SecondaryCanvas.ItemActivated += idx => ActivateItem(_secondaryTab, isSecondary: true, idx);
+        SecondaryCanvas.FilesDropped += (paths, subfolder, isCopy) => HandleFilesDropped(_secondaryTab, paths, subfolder, isCopy);
 
         VerticalBar.ValueChanged += (_, e) =>
         {
@@ -3096,8 +3099,66 @@ public sealed partial class MainWindow : Window
         return item;
     }
 
+    private void HandleFilesDropped(TabState targetTab, IReadOnlyList<string> sourcePaths, string? subfolderName, bool isCopy)
+    {
+        if (sourcePaths.Count == 0 || string.IsNullOrWhiteSpace(targetTab.Path))
+            return;
+
+        string destDir = string.IsNullOrEmpty(subfolderName)
+            ? targetTab.Path
+            : Path.Combine(targetTab.Path, subfolderName);
+
+        var filtered = new List<string>(sourcePaths.Count);
+        string normDest = destDir.TrimEnd('\\', '/');
+        foreach (var src in sourcePaths)
+        {
+            string normSrc = src.TrimEnd('\\', '/');
+            if (string.Equals(normSrc, normDest, StringComparison.OrdinalIgnoreCase))
+                continue;
+            string? srcParent = Path.GetDirectoryName(normSrc)?.TrimEnd('\\', '/');
+            if (string.Equals(srcParent, normDest, StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (normDest.StartsWith(normSrc + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+                continue;
+            filtered.Add(src);
+        }
+
+        if (filtered.Count == 0) return;
+
+        var kind = isCopy ? TransferKind.Copy : TransferKind.Move;
+        _ = StartTransferAsync(kind, filtered, destDir);
+    }
+
     private void AttachSidebarContextMenu(Control anchor, string fullPath)
     {
+        DragDrop.SetAllowDrop(anchor, true);
+        anchor.AddHandler(DragDrop.DragOverEvent, (_, e) =>
+        {
+            if (!e.Data.Contains(DataFormats.Files))
+            {
+                e.DragEffects = DragDropEffects.None;
+                return;
+            }
+            e.DragEffects = e.KeyModifiers.HasFlag(KeyModifiers.Control) ? DragDropEffects.Copy : DragDropEffects.Move;
+            e.Handled = true;
+        });
+        anchor.AddHandler(DragDrop.DropEvent, (_, e) =>
+        {
+            if (!e.Data.Contains(DataFormats.Files)) return;
+            var files = e.Data.GetFiles();
+            if (files is null) return;
+            var paths = new List<string>();
+            foreach (var item in files)
+            {
+                string? local = item.TryGetLocalPath();
+                if (!string.IsNullOrWhiteSpace(local))
+                    paths.Add(local);
+            }
+            if (paths.Count == 0) return;
+            var dummy = new TabState { Path = fullPath };
+            HandleFilesDropped(dummy, paths, null, e.KeyModifiers.HasFlag(KeyModifiers.Control));
+            e.Handled = true;
+        });
         anchor.PointerReleased += (_, e) =>
         {
             if (e.InitialPressMouseButton == MouseButton.Right)
@@ -3436,7 +3497,13 @@ public sealed partial class MainWindow : Window
                     if (!File.Exists(fullPath))
                         err = "File not available on disk.";
                     else
-                        bmp = await Dispatcher.UIThread.InvokeAsync(() => SvgRasterizer.RenderFileToBitmap(fullPath, 960, currentColor));
+                        bmp = await Dispatcher.UIThread.InvokeAsync(() =>
+                        {
+                            var b = SvgRasterizer.RenderFileToBitmap(fullPath, 960, currentColor, out string? parseErr);
+                            if (b is null && !string.IsNullOrWhiteSpace(parseErr))
+                                err = $"SVG preview unavailable: {parseErr}";
+                            return b;
+                        });
                 }
                 catch (Exception ex)
                 {

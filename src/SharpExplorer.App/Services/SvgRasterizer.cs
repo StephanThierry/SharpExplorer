@@ -27,7 +27,11 @@ public static class SvgRasterizer
         PenLineJoin LineJoin);
 
     public static Bitmap? RenderFileToBitmap(string fullPath, int maxDimensionPx, Color defaultCurrentColor)
+        => RenderFileToBitmap(fullPath, maxDimensionPx, defaultCurrentColor, out _);
+
+    public static Bitmap? RenderFileToBitmap(string fullPath, int maxDimensionPx, Color defaultCurrentColor, out string? error)
     {
+        error = null;
         try
         {
             string xml;
@@ -44,24 +48,33 @@ public static class SvgRasterizer
                 using var sr = new StreamReader(fs, Encoding.UTF8);
                 xml = sr.ReadToEnd();
             }
-            return RenderXmlToBitmap(xml, maxDimensionPx, defaultCurrentColor);
+            return RenderXmlToBitmap(xml, maxDimensionPx, defaultCurrentColor, out error);
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex.Message;
             return null;
         }
     }
 
     public static Bitmap? RenderXmlToBitmap(string xml, int maxDimensionPx, Color defaultCurrentColor)
+        => RenderXmlToBitmap(xml, maxDimensionPx, defaultCurrentColor, out _);
+
+    public static Bitmap? RenderXmlToBitmap(string xml, int maxDimensionPx, Color defaultCurrentColor, out string? error)
     {
-        if (string.IsNullOrWhiteSpace(xml)) return null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(xml))
+        {
+            error = "SVG file is empty.";
+            return null;
+        }
         try
         {
             var doc = new XmlDocument { XmlResolver = null };
-            using var sr = new StringReader(xml);
+            using var sr = new StringReader(xml.TrimStart());
             using var xr = XmlReader.Create(sr, new XmlReaderSettings
             {
-                DtdProcessing = DtdProcessing.Prohibit,
+                DtdProcessing = DtdProcessing.Ignore,
                 XmlResolver = null,
                 IgnoreComments = true,
             });
@@ -69,7 +82,10 @@ public static class SvgRasterizer
 
             var root = doc.DocumentElement;
             if (root is null || !string.Equals(root.LocalName, "svg", StringComparison.OrdinalIgnoreCase))
+            {
+                error = "Not a valid SVG document.";
                 return null;
+            }
 
             double vbX = 0, vbY = 0, vbW = 0, vbH = 0;
             string? vbAttr = root.GetAttribute("viewBox");
@@ -106,7 +122,7 @@ public static class SvgRasterizer
                 var baseStyle = new SvgStyle(
                     Fill: GetNullIfEmpty(root.GetAttribute("fill")) ?? "#000000",
                     Stroke: GetNullIfEmpty(root.GetAttribute("stroke")),
-                    StrokeWidth: ParseDouble(root.GetAttribute("stroke-width"), 1.0),
+                    StrokeWidth: ParseLength(root.GetAttribute("stroke-width"), 1.0),
                     Opacity: ParseDouble(root.GetAttribute("opacity"), 1.0),
                     FillOpacity: ParseDouble(root.GetAttribute("fill-opacity"), 1.0),
                     StrokeOpacity: ParseDouble(root.GetAttribute("stroke-opacity"), 1.0),
@@ -121,8 +137,9 @@ public static class SvgRasterizer
             }
             return rtb;
         }
-        catch
+        catch (Exception ex)
         {
+            error = ex.Message;
             return null;
         }
     }
