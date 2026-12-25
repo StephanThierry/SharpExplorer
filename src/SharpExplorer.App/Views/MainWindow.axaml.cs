@@ -2,11 +2,13 @@ using System.Diagnostics;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
+using Avalonia.Interactivity;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using Avalonia.VisualTree;
 using SharpExplorer.App.Controls;
 using SharpExplorer.App.Dialogs;
 using SharpExplorer.Archives;
@@ -165,11 +167,38 @@ public sealed partial class MainWindow : Window
         };
 
         KeyDown += OnWindowKeyDown;
+        AddHandler(PointerPressedEvent, OnWindowPointerPressedTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
+        Deactivated += (_, _) => DismissSuggestions();
         Closed += (_, _) =>
         {
             _watcher?.Dispose();
             _watcher = null;
         };
+    }
+
+    private static bool IsInsideControl(object? source, Visual container)
+    {
+        for (var cur = source as Visual; cur is not null; cur = cur.GetVisualParent())
+        {
+            if (ReferenceEquals(cur, container))
+                return true;
+        }
+        return false;
+    }
+
+    private void DismissSuggestions()
+    {
+        _suggestCts?.Cancel();
+        SuggestPanel.IsVisible = false;
+    }
+
+    private void OnWindowPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
+    {
+        if (SuggestPanel.IsVisible && !IsInsideControl(e.Source, SuggestPanel) && !IsInsideControl(e.Source, AddressBox))
+            DismissSuggestions();
+
+        if (StatusCenterPanel.IsVisible && !IsInsideControl(e.Source, StatusCenterPanel) && !IsInsideControl(e.Source, StatusCenterButton))
+            StatusCenterPanel.IsVisible = false;
     }
 
     private async Task OpenBulkRenameAsync()
@@ -1141,7 +1170,7 @@ public sealed partial class MainWindow : Window
                 var merged = AddressBarEngine.MergeSuggestions(instant, live, AddressBarEngine.MaxSuggestions);
                 await Dispatcher.UIThread.InvokeAsync(() =>
                 {
-                    if (!ct.IsCancellationRequested)
+                    if (!ct.IsCancellationRequested && AddressBox.IsFocused)
                         ShowSuggestions(merged);
                 });
             }
@@ -1434,6 +1463,16 @@ public sealed partial class MainWindow : Window
         else if (e.Key == Key.F3)
         {
             ToggleDualPane();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && SuggestPanel.IsVisible)
+        {
+            DismissSuggestions();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && StatusCenterPanel.IsVisible)
+        {
+            StatusCenterPanel.IsVisible = false;
             e.Handled = true;
         }
         else if (e.Key == Key.Escape && QuickPreviewPanel.IsVisible)
