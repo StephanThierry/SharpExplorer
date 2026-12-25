@@ -1,0 +1,440 @@
+using System.Buffers;
+using System.Collections.Concurrent;
+using SharpExplorer.Core.Operations;
+using SharpExplorer.Core.Settings;
+
+namespace SharpExplorer.Platform.Windows;
+
+public sealed record CopyExecutionOptions(
+    TransferKind Kind,
+    CopyVerifyMode RequestedVerify,
+    DiskKind TargetDisk,
+    long SpeedLimitBytesPerSec = 0,
+    bool StripWslZoneIdentifier = true,
+    string? JournalDirectory = null,
+    int MaxThreadsOverride = 0);
+
+public sealed record CopyExecutionProgress(
+    long BytesDone,
+    long BytesTotal,
+    int FilesDone,
+    int FilesTotal,
+    string CurrentItem);
+
+public sealed record CopyExecutionResult(
+    bool Succeeded,
+    bool Cancelled,
+    int FilesCompleted,
+    IReadOnlyList<string> FailedItems,
+    IReadOnlyList<string> BlockedWholeSourcesForShell,
+    IReadOnlyList<(string From, string To)> CompletedPairs,
+    string? ErrorMessage = null);
+
+/// <summary>
+/// Adaptive Windows copy/move engine implementing PLAN.md:
+/// - Storage-aware thread scaling (1 for same-volume rename / HDD / USB; 2 network; 4..8 SATA SSD; 4..16 NVMe).
+/// - Big-first (>= 8 MiB) + small-file round-robin ordering.
+/// - Atomic `.rfpart` temp replacement on copy/cross-volume move.
+/// - Mandatory Quick verification on moves (`Quick`/`Full` on copies).
+/// - Optional speed limiting and WSL `:Zone.Identifier` cleanup.
+/// - Blocked-`mkdir` whole-folder shell fallback (hands top-level sources whole to `IFileOperation` instead
+///   of failing per-file with `0x80070002` when destination mkdir fails with `AccessDenied`).
+/// - Crash-safe `.jrn` journal recording.
+/// </summary>
+public sealed class FastCopyEngine
+{
+    private const int CopyBufferSize = 1024 * 1024; // 1 MiB pooled buffer (zero LOH churn)
+
+    public TransferPlan BuildPlan(
+        TransferKind kind,
+        IReadOnlyList<string> sources,
+        string destinationDirectory,
+        out string? fatalError)
+    {
+        fatalError = null;
+        var dirs = new List<string>();
+        var jobs = new List<TransferJob>();
+        var conflicts = new List<ConflictItem>();
+        long totalBytes = 0;
+        long replacedBytes = 0;
+
+        string dstRoot = Path.GetFullPath(destinationDirectory);
+        string? dstVol = Path.GetPathRoot(dstRoot);
+
+        foreach (var rawSrc in sources)
+        {
+            string src = Path.GetFullPath(rawSrc);
+            string name = Path.GetFileName(src.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(name)) continue;
+
+            if (Directory.Exists(src))
+            {
+                if (TransferPlanner.IsSelfIntoSelf(src, dstRoot))
+                {
+                    fatalError = $"Cannot {kind.ToString().ToLowerInvariant()} folder '{name}' into itself or one of its subfolders.";
+                    return new TransferPlan(kind, sources, dstRoot, dirs, jobs, conflicts, 0, 0);
+                }
+
+                string targetDir = Path.Combine(dstRoot, name);
+                dirs.Add(targetDir);
+                ScanFolder(src, targetDir, kind, dstVol, dirs, jobs, conflicts, ref totalBytes, ref replacedBytes);
+            }
+            else if (File.Exists(src))
+            {
+                var fi = new FileInfo(src);
+                string dstFile = Path.Combine(dstRoot, name);
+                bool sameVol = string.Equals(Path.GetPathRoot(src), dstVol, StringComparison.OrdinalIgnoreCase);
+
+                if (File.Exists(dstFile))
+                {
+                    var dfi = new FileInfo(dstFile);
+                    conflicts.Add(new ConflictItem(src, dstFile, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
+                    replacedBytes += dfi.Length;
+                }
+
+                jobs.Add(new TransferJob(src, dstFile, fi.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
+                totalBytes += fi.Length;
+            }
+        }
+
+        var ordered = TransferPlanner.OrderJobs(jobs);
+        return new TransferPlan(kind, sources, dstRoot, dirs, ordered, conflicts, totalBytes, replacedBytes);
+    }
+
+    public CopyExecutionResult Execute(
+        TransferPlan plan,
+        CopyExecutionOptions options,
+        IReadOnlyDictionary<string, ConflictChoice>? conflictChoices,
+        IReadOnlyDictionary<string, string>? conflictCustomNames,
+        Func<bool> isPaused,
+        Action<CopyExecutionProgress>? onProgress,
+        CancellationToken cancellationToken)
+    {
+        var effectiveVerify = TransferPlanner.EffectiveVerifyMode(options.Kind, options.RequestedVerify);
+        bool allSameVolMove = plan.Jobs.Count > 0 && plan.Jobs.All(j => j.SameVolumeMove);
+        int threads = options.MaxThreadsOverride > 0
+            ? options.MaxThreadsOverride
+            : TransferPlanner.RecommendedThreads(options.Kind, allSameVolMove, options.TargetDisk);
+
+        // Phase 1: Create planned directories, tracking blocked roots for whole-folder shell elevation fallback
+        var blockedDirs = new List<string>();
+        foreach (var dir in plan.DirectoriesToCreate)
+        {
+            if (BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(dir, blockedDirs))
+                continue;
+            try
+            {
+                Directory.CreateDirectory(dir);
+            }
+            catch (Exception) when (!Directory.Exists(dir))
+            {
+                blockedDirs.Add(dir);
+            }
+        }
+
+        var blockedWhole = BlockedDirectoryFallbackPlanner.WholeSourcesForBlockedDirs(
+            plan.Sources, plan.DestinationDirectory, [], blockedDirs);
+        var blockedRoots = blockedWhole
+            .Select(s => Path.GetFileName(s.TrimEnd('\\', '/')))
+            .Where(n => !string.IsNullOrEmpty(n))
+            .Select(n => Path.Combine(plan.DestinationDirectory, n))
+            .ToList();
+
+        if (blockedRoots.Count > 0 && plan.Jobs.All(j => BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(j.DestinationPath, blockedRoots)))
+        {
+            return new CopyExecutionResult(true, false, 0, [], blockedWhole, []);
+        }
+
+        // Phase 2: Optional crash-safe journal
+        TransferJournal? journal = null;
+        if (!string.IsNullOrEmpty(options.JournalDirectory))
+        {
+            var rec = new TransferJournalRecord
+            {
+                Kind = options.Kind,
+                Verify = effectiveVerify,
+                Sources = [.. plan.Sources],
+                DestinationDirectory = plan.DestinationDirectory,
+                PlannedJobs = plan.Jobs.Select(j => new JournalEntry(j.SourcePath, j.DestinationPath, j.SizeBytes)).ToList()
+            };
+            journal = new TransferJournal(options.JournalDirectory, rec);
+        }
+
+        var failed = new ConcurrentBag<string>();
+        var completed = new ConcurrentBag<(string From, string To)>();
+        long bytesDone = 0;
+        int filesDone = 0;
+        int totalFiles = plan.Jobs.Count;
+        long lastProgressTick = 0;
+
+        try
+        {
+            var po = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken };
+            Parallel.ForEach(plan.Jobs, po, job =>
+            {
+                while (isPaused() && !cancellationToken.IsCancellationRequested)
+                    Thread.Sleep(50);
+
+                if (cancellationToken.IsCancellationRequested)
+                    return;
+
+                if (blockedRoots.Count > 0 && BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(job.DestinationPath, blockedRoots))
+                    return;
+
+                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip);
+                if (skip)
+                {
+                    Interlocked.Increment(ref filesDone);
+                    journal?.MarkCompleted(job.SourcePath);
+                    return;
+                }
+
+                try
+                {
+                    if (job.SameVolumeMove && string.Equals(Path.GetPathRoot(job.SourcePath), Path.GetPathRoot(finalDst), StringComparison.OrdinalIgnoreCase))
+                    {
+                        string? parent = Path.GetDirectoryName(finalDst);
+                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        File.Move(job.SourcePath, finalDst, overwrite: true);
+                        Interlocked.Add(ref bytesDone, job.SizeBytes);
+                    }
+                    else
+                    {
+                        CopyAtomicWithVerify(
+                            job.SourcePath,
+                            finalDst,
+                            effectiveVerify,
+                            options.SpeedLimitBytesPerSec,
+                            options.StripWslZoneIdentifier,
+                            isPaused,
+                            b =>
+                            {
+                                long total = Interlocked.Add(ref bytesDone, b);
+                                long now = Environment.TickCount64;
+                                long prev = Interlocked.Read(ref lastProgressTick);
+                                if (onProgress is not null && now - prev >= 50 && Interlocked.CompareExchange(ref lastProgressTick, now, prev) == prev)
+                                {
+                                    onProgress(new CopyExecutionProgress(total, plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath)));
+                                }
+                            },
+                            cancellationToken);
+
+                        if (options.Kind == TransferKind.Move)
+                            File.Delete(job.SourcePath);
+                    }
+
+                    completed.Add((job.SourcePath, finalDst));
+                    journal?.MarkCompleted(job.SourcePath);
+                    int fd = Interlocked.Increment(ref filesDone);
+                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath)));
+                }
+                catch (OperationCanceledException)
+                {
+                    // Handled below
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{job.SourcePath}: {ex.Message}");
+                }
+            });
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                journal?.FlushNow();
+                return new CopyExecutionResult(false, true, filesDone, [.. failed], blockedWhole, [.. completed]);
+            }
+
+            // Clean up empty source folders after a Move
+            if (options.Kind == TransferKind.Move && failed.IsEmpty)
+            {
+                foreach (var src in plan.Sources)
+                {
+                    if (Directory.Exists(src) && !blockedWhole.Contains(src, StringComparer.OrdinalIgnoreCase))
+                        TryRemoveEmptyTree(src);
+                }
+            }
+
+            journal?.DeleteOnFinish();
+            return new CopyExecutionResult(failed.IsEmpty, false, filesDone, [.. failed], blockedWhole, [.. completed],
+                failed.IsEmpty ? null : $"{failed.Count} item(s) failed.");
+        }
+        catch (OperationCanceledException)
+        {
+            journal?.FlushNow();
+            return new CopyExecutionResult(false, true, filesDone, [.. failed], blockedWhole, [.. completed]);
+        }
+        finally
+        {
+            journal?.Dispose();
+        }
+    }
+
+    private static string ResolveConflictDestination(
+        TransferJob job,
+        IReadOnlyDictionary<string, ConflictChoice>? choices,
+        IReadOnlyDictionary<string, string>? customNames,
+        out bool skip)
+    {
+        skip = false;
+        if (!File.Exists(job.DestinationPath))
+            return job.DestinationPath;
+
+        var choice = ConflictChoice.Replace;
+        if (choices is not null && choices.TryGetValue(job.DestinationPath, out var c))
+            choice = c;
+
+        switch (choice)
+        {
+            case ConflictChoice.Skip:
+                skip = true;
+                return job.DestinationPath;
+            case ConflictChoice.KeepBoth:
+                return TransferPlanner.MakeKeepBothPath(job.DestinationPath);
+            case ConflictChoice.Rename when customNames is not null && customNames.TryGetValue(job.DestinationPath, out var custom) && !string.IsNullOrWhiteSpace(custom):
+                return Path.Combine(Path.GetDirectoryName(job.DestinationPath) ?? "", custom);
+            default:
+                return job.DestinationPath;
+        }
+    }
+
+    private static void CopyAtomicWithVerify(
+        string srcPath,
+        string dstPath,
+        CopyVerifyMode verify,
+        long speedLimitBytesPerSec,
+        bool stripWslZone,
+        Func<bool> isPaused,
+        Action<long> onBytes,
+        CancellationToken ct)
+    {
+        string? parent = Path.GetDirectoryName(dstPath);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+        string tempPath = $"{dstPath}.rfpart";
+        var srcInfo = new FileInfo(srcPath);
+        var srcShare = srcInfo.Length >= TransferPlanner.SourceLockThresholdBytes ? FileShare.Read : FileShare.ReadWrite;
+
+        byte[] buffer = ArrayPool<byte>.Shared.Rent(CopyBufferSize);
+        try
+        {
+            using (var src = new FileStream(srcPath, FileMode.Open, FileAccess.Read, srcShare, CopyBufferSize, FileOptions.SequentialScan))
+            using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize))
+            {
+                long windowBytes = 0;
+                long windowStart = Environment.TickCount64;
+                int read;
+                while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    while (isPaused())
+                    {
+                        ct.ThrowIfCancellationRequested();
+                        Thread.Sleep(50);
+                    }
+
+                    dst.Write(buffer, 0, read);
+                    onBytes(read);
+
+                    if (speedLimitBytesPerSec > 0)
+                    {
+                        windowBytes += read;
+                        long elapsedMs = Math.Max(1, Environment.TickCount64 - windowStart);
+                        long expectedMs = windowBytes * 1000L / speedLimitBytesPerSec;
+                        if (expectedMs > elapsedMs)
+                            Thread.Sleep((int)Math.Min(250, expectedMs - elapsedMs));
+                        if (elapsedMs >= 1000)
+                        {
+                            windowBytes = 0;
+                            windowStart = Environment.TickCount64;
+                        }
+                    }
+                }
+                dst.Flush(flushToDisk: false);
+            }
+
+            if (verify == CopyVerifyMode.Quick && !TransferPlanner.VerifyFilesQuick(srcPath, tempPath))
+                throw new IOException("Quick verification failed (copied data did not match source).");
+            if (verify == CopyVerifyMode.Full && !TransferPlanner.VerifyFilesFull(srcPath, tempPath))
+                throw new IOException("Full SHA-256 verification failed (copied data did not match source).");
+
+            File.Move(tempPath, dstPath, overwrite: true);
+            File.SetLastWriteTimeUtc(dstPath, srcInfo.LastWriteTimeUtc);
+
+            if (stripWslZone && TransferPlanner.IsWslDestination(dstPath))
+                TryRemoveZoneIdentifier(dstPath);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
+        }
+    }
+
+    private static void ScanFolder(
+        string srcDir,
+        string dstDir,
+        TransferKind kind,
+        string? dstVol,
+        List<string> dirs,
+        List<TransferJob> jobs,
+        List<ConflictItem> conflicts,
+        ref long totalBytes,
+        ref long replacedBytes)
+    {
+        foreach (var entry in Directory.EnumerateFileSystemEntries(srcDir))
+        {
+            string name = Path.GetFileName(entry);
+            string target = Path.Combine(dstDir, name);
+            if (Directory.Exists(entry))
+            {
+                dirs.Add(target);
+                ScanFolder(entry, target, kind, dstVol, dirs, jobs, conflicts, ref totalBytes, ref replacedBytes);
+            }
+            else if (File.Exists(entry))
+            {
+                var fi = new FileInfo(entry);
+                bool sameVol = string.Equals(Path.GetPathRoot(entry), dstVol, StringComparison.OrdinalIgnoreCase);
+                if (File.Exists(target))
+                {
+                    var dfi = new FileInfo(target);
+                    conflicts.Add(new ConflictItem(entry, target, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
+                    replacedBytes += dfi.Length;
+                }
+                jobs.Add(new TransferJob(entry, target, fi.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
+                totalBytes += fi.Length;
+            }
+        }
+    }
+
+    private static void TryRemoveZoneIdentifier(string dstPath)
+    {
+        try
+        {
+            string ads = dstPath + ":Zone.Identifier";
+            if (File.Exists(ads)) File.Delete(ads);
+        }
+        catch
+        {
+            // Optional best-effort cleanup
+        }
+    }
+
+    private static void TryRemoveEmptyTree(string dir)
+    {
+        try
+        {
+            foreach (var sub in Directory.GetDirectories(dir))
+                TryRemoveEmptyTree(sub);
+            if (!Directory.EnumerateFileSystemEntries(dir).Any())
+                Directory.Delete(dir);
+        }
+        catch
+        {
+            // Keep folder if non-empty or locked
+        }
+    }
+}

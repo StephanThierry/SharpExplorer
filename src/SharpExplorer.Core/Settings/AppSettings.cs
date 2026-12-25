@@ -1,0 +1,157 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace SharpExplorer.Core.Settings;
+
+public enum CopyVerifyMode : byte
+{
+    Off = 0,
+    Quick = 1,
+    Full = 2,
+}
+
+public enum PlainDragMode : byte
+{
+    OsDefault = 0,
+    AlwaysMove = 1,
+    AlwaysCopy = 2,
+}
+
+public enum ThemePreference : byte
+{
+    System = 0,
+    Light = 1,
+    Dark = 2,
+}
+
+public enum ViewMode : byte
+{
+    Details = 0,
+    Columns = 1,
+    GridTiles = 2,
+    GridCards = 3,
+    GridList = 4,
+    GridPhotos = 5,
+}
+
+public sealed class AppSettings
+{
+    public bool QueueFileOps { get; set; } = true;
+    public bool RunInBackground { get; set; } = false;
+    public bool FastFileOps { get; set; } = true;
+    public bool FastRecycle { get; set; } = true;
+    public CopyVerifyMode CopyVerify { get; set; } = CopyVerifyMode.Off;
+    public PlainDragMode PlainDrag { get; set; } = PlainDragMode.OsDefault;
+    public bool ShowHidden { get; set; } = false;
+    public bool ShowSystemFiles { get; set; } = false;
+    public bool ShowDotFiles { get; set; } = true;
+    public bool ShowExtensions { get; set; } = true;
+    public bool SidebarDriveSpace { get; set; } = true;
+    public bool SidebarDriveFree { get; set; } = false;
+    public bool AddressCommands { get; set; } = true;
+    public bool OpenFoldersInNewTab { get; set; } = false;
+    public bool TcKeys { get; set; } = false;
+    public bool TcConfirmOps { get; set; } = true;
+    public bool FixNameCharacters { get; set; } = false;
+    public bool WarnExtensionChange { get; set; } = true;
+    public bool WslStripZoneIdentifier { get; set; } = true;
+    public int DetailsRowHeight { get; set; } = 28;
+    public ThemePreference Theme { get; set; } = ThemePreference.System;
+    public ViewMode DefaultView { get; set; } = ViewMode.Details;
+    public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, string> CopyDiskKinds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public AppSettings Clone() => new()
+    {
+        QueueFileOps = QueueFileOps,
+        RunInBackground = RunInBackground,
+        FastFileOps = FastFileOps,
+        FastRecycle = FastRecycle,
+        CopyVerify = CopyVerify,
+        PlainDrag = PlainDrag,
+        ShowHidden = ShowHidden,
+        ShowSystemFiles = ShowSystemFiles,
+        ShowDotFiles = ShowDotFiles,
+        ShowExtensions = ShowExtensions,
+        SidebarDriveSpace = SidebarDriveSpace,
+        SidebarDriveFree = SidebarDriveFree,
+        AddressCommands = AddressCommands,
+        OpenFoldersInNewTab = OpenFoldersInNewTab,
+        TcKeys = TcKeys,
+        TcConfirmOps = TcConfirmOps,
+        FixNameCharacters = FixNameCharacters,
+        WarnExtensionChange = WarnExtensionChange,
+        WslStripZoneIdentifier = WslStripZoneIdentifier,
+        DetailsRowHeight = DetailsRowHeight,
+        Theme = Theme,
+        DefaultView = DefaultView,
+        Aliases = new Dictionary<string, string>(Aliases, StringComparer.OrdinalIgnoreCase),
+        CopyDiskKinds = new Dictionary<string, string>(CopyDiskKinds, StringComparer.OrdinalIgnoreCase),
+    };
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(AppSettings))]
+public sealed partial class AppSettingsJsonContext : JsonSerializerContext;
+
+/// <summary>
+/// Atomic settings persistence with English-only `.corrupt-<ms>` backup on malformed files
+/// and transient-lock retry.
+/// </summary>
+public static class SettingsStore
+{
+    public static AppSettings Load(string path)
+    {
+        if (!File.Exists(path))
+            return new AppSettings();
+
+        try
+        {
+            string json = File.ReadAllText(path);
+            return JsonSerializer.Deserialize(json, AppSettingsJsonContext.Default.AppSettings) ?? new AppSettings();
+        }
+        catch (JsonException)
+        {
+            TryBackupCorrupt(path);
+            return new AppSettings();
+        }
+    }
+
+    public static void Save(string path, AppSettings settings)
+    {
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir))
+            Directory.CreateDirectory(dir);
+
+        string json = JsonSerializer.Serialize(settings, AppSettingsJsonContext.Default.AppSettings);
+        string tmp = $"{path}.{Environment.ProcessId}.tmp";
+
+        for (int attempt = 0; attempt < 4; attempt++)
+        {
+            try
+            {
+                File.WriteAllText(tmp, json);
+                File.Move(tmp, path, overwrite: true);
+                return;
+            }
+            catch (IOException) when (attempt < 3)
+            {
+                Thread.Sleep(25 * (attempt + 1));
+            }
+        }
+    }
+
+    private static void TryBackupCorrupt(string path)
+    {
+        try
+        {
+            long ms = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string backup = $"{path}.corrupt-{ms}";
+            File.Copy(path, backup, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort backup; never crash startup
+        }
+    }
+}

@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <PublishAot>true</PublishAot>
+    <InvariantGlobalization>false</InvariantGlobalization>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" />
+    <PackageReference Include="Avalonia.Desktop" />
+    <PackageReference Include="Avalonia.Themes.Fluent" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\SharpExplorer.Core\SharpExplorer.Core.csproj" />
+    <ProjectReference Include="..\SharpExplorer.Platform.Abstractions\SharpExplorer.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\SharpExplorer.Platform.Windows\SharpExplorer.Platform.Windows.csproj" />
+    <ProjectReference Include="..\SharpExplorer.Platform.Posix\SharpExplorer.Platform.Posix.csproj" />
+    <ProjectReference Include="..\SharpExplorer.Archives\SharpExplorer.Archives.csproj" />
+  </ItemGroup>
+</Project>

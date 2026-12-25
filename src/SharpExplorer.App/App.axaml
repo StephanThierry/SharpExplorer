@@ -1,0 +1,38 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="SharpExplorer.App.App"
+             RequestedThemeVariant="Dark">
+  <Application.Styles>
+    <FluentTheme />
+  </Application.Styles>
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.ThemeDictionaries>
+        <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="SeBg" Color="#0E1116" />
+          <SolidColorBrush x:Key="SeSurface" Color="#161B22" />
+          <SolidColorBrush x:Key="SeSurface2" Color="#1E2530" />
+          <SolidColorBrush x:Key="SeBorder" Color="#2C3542" />
+          <SolidColorBrush x:Key="SeText" Color="#E6EDF3" />
+          <SolidColorBrush x:Key="SeMuted" Color="#8B96A5" />
+          <SolidColorBrush x:Key="SeAccent" Color="#60A5FA" />
+          <SolidColorBrush x:Key="SeAccentBg" Color="#1D3557" />
+          <SolidColorBrush x:Key="SeHover" Color="#202938" />
+          <SolidColorBrush x:Key="SeDangerTint" Color="#332024" />
+        </ResourceDictionary>
+        <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="SeBg" Color="#F4F6F9" />
+          <SolidColorBrush x:Key="SeSurface" Color="#FFFFFF" />
+          <SolidColorBrush x:Key="SeSurface2" Color="#ECEFF4" />
+          <SolidColorBrush x:Key="SeBorder" Color="#D2D9E2" />
+          <SolidColorBrush x:Key="SeText" Color="#18202B" />
+          <SolidColorBrush x:Key="SeMuted" Color="#5B6675" />
+          <SolidColorBrush x:Key="SeAccent" Color="#2563EB" />
+          <SolidColorBrush x:Key="SeAccentBg" Color="#DBEAFE" />
+          <SolidColorBrush x:Key="SeHover" Color="#E8EDF5" />
+          <SolidColorBrush x:Key="SeDangerTint" Color="#FDE8E8" />
+        </ResourceDictionary>
+      </ResourceDictionary.ThemeDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+</Application>

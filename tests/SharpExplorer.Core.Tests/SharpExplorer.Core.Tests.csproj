@@ -1,0 +1,20 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <EnableAotAnalyzer>false</EnableAotAnalyzer>
+    <EnableTrimAnalyzer>false</EnableTrimAnalyzer>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\SharpExplorer.Core\SharpExplorer.Core.csproj" />
+    <ProjectReference Include="..\..\src\SharpExplorer.Platform.Abstractions\SharpExplorer.Platform.Abstractions.csproj" />
+    <ProjectReference Include="..\..\src\SharpExplorer.Platform.Windows\SharpExplorer.Platform.Windows.csproj" />
+    <ProjectReference Include="..\..\src\SharpExplorer.Platform.Posix\SharpExplorer.Platform.Posix.csproj" />
+    <ProjectReference Include="..\..\src\SharpExplorer.Archives\SharpExplorer.Archives.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,14 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/SharpExplorer.Core/SharpExplorer.Core.csproj" />
+    <Project Path="src/SharpExplorer.Platform.Abstractions/SharpExplorer.Platform.Abstractions.csproj" />
+    <Project Path="src/SharpExplorer.Platform.Windows/SharpExplorer.Platform.Windows.csproj" />
+    <Project Path="src/SharpExplorer.Platform.Posix/SharpExplorer.Platform.Posix.csproj" />
+    <Project Path="src/SharpExplorer.Archives/SharpExplorer.Archives.csproj" />
+    <Project Path="src/SharpExplorer.App/SharpExplorer.App.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/SharpExplorer.Core.Tests/SharpExplorer.Core.Tests.csproj" />
+    <Project Path="tests/SharpExplorer.Benchmarks/SharpExplorer.Benchmarks.csproj" />
+  </Folder>
+</Solution>

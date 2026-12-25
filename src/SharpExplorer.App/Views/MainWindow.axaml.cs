@@ -1,0 +1,1461 @@
+using System.Diagnostics;
+using Avalonia;
+using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
+using Avalonia.Media;
+using Avalonia.Media.Imaging;
+using Avalonia.Threading;
+using SharpExplorer.App.Controls;
+using SharpExplorer.App.Dialogs;
+using SharpExplorer.Archives;
+using SharpExplorer.Core.Listing;
+using SharpExplorer.Core.Model;
+using SharpExplorer.Core.Navigation;
+using SharpExplorer.Core.Operations;
+using SharpExplorer.Core.Rename;
+using SharpExplorer.Core.Settings;
+using SharpExplorer.Core.Utilities;
+using SharpExplorer.Platform.Abstractions;
+using SharpExplorer.Platform.Windows;
+using SortKey = SharpExplorer.Core.Listing.SortKey;
+
+namespace SharpExplorer.App.Views;
+
+public sealed partial class MainWindow : Window
+{
+    private readonly IPlatformServices _platform;
+    private readonly AppSettings _settings;
+    private readonly bool _demoMode;
+
+    private readonly List<TabState> _tabs = [];
+    private int _activeTabIndex;
+    private readonly List<FolderVisit> _history = [];
+    private IReadOnlyList<DriveModel> _drives = [];
+    private readonly OperationQueue _queue = new();
+    private readonly UndoStack _undo = new();
+    private readonly FastCopyEngine _copyEngine = new();
+    private readonly TabState _secondaryTab = new() { Title = "Secondary" };
+    private bool _dualPaneOpen;
+    private bool _secondaryActive;
+    private (List<string> Paths, bool IsCut)? _clipboard;
+
+    private CancellationTokenSource? _listCts;
+    private CancellationTokenSource? _suggestCts;
+    private IncrementalWatcher? _watcher;
+    private bool _suppressAddressChanged;
+    private bool _isDark = true;
+    private bool _updatingScrollBar;
+    private int _suggestSelIndex = -1;
+    private List<string> _currentSuggestions = [];
+
+    private sealed class TabState
+    {
+        public string Title { get; set; } = "New Tab";
+        public string Path { get; set; } = "";
+        public List<string> BackStack { get; } = [];
+        public List<string> ForwardStack { get; } = [];
+        public FolderCatalog Catalog { get; } = new(512);
+        public SortSpec SortSpec { get; } = new();
+        public FilterOptions Filter { get; } = new();
+    }
+
+    public MainWindow() : this(App.Platform, App.Settings, demoMode: false) { }
+
+    public MainWindow(IPlatformServices platform, AppSettings settings, bool demoMode = false)
+    {
+        InitializeComponent();
+        _platform = platform;
+        _settings = settings;
+        _demoMode = demoMode;
+        _queue.QueueFileOps = settings.QueueFileOps;
+        _isDark = settings.Theme != ThemePreference.Light;
+        Canvas.IsDarkTheme = _isDark;
+        Canvas.RowHeight = settings.DetailsRowHeight;
+
+        WireEvents();
+        SeedHistory();
+        BuildQuickAccess();
+
+        string startDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(startDir) || !Directory.Exists(startDir))
+            startDir = Environment.CurrentDirectory;
+
+        AddTab(startDir, navigate: !demoMode);
+        if (!demoMode)
+            _ = RefreshDrivesAsync();
+    }
+
+    private TabState ActiveTab => _tabs[_activeTabIndex];
+
+    private void WireEvents()
+    {
+        NewTabButton.Click += (_, _) => AddTab(ActiveTab.Path, navigate: true);
+        ViewModeButton.Click += (_, _) =>
+        {
+            var next = Canvas.ViewMode == ViewMode.Details ? ViewMode.GridTiles : ViewMode.Details;
+            Canvas.ViewMode = next;
+            SecondaryCanvas.ViewMode = next;
+            _settings.DefaultView = next;
+        };
+        DualPaneButton.Click += (_, _) => ToggleDualPane();
+        BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
+        SettingsButton.Click += async (_, _) => await OpenSettingsAsync();
+        ThemeButton.Click += (_, _) => ToggleTheme();
+        StatusCenterButton.Click += (_, _) =>
+        {
+            StatusCenterPanel.IsVisible = !StatusCenterPanel.IsVisible;
+            if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+        };
+        ClearFinishedButton.Click += (_, _) =>
+        {
+            _queue.ClearFinished();
+            RenderStatusCenter();
+            UpdateStatusBar();
+            Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        };
+        ClosePreviewButton.Click += (_, _) => QuickPreviewPanel.IsVisible = false;
+        BackButton.Click += (_, _) => GoBack();
+        ForwardButton.Click += (_, _) => GoForward();
+        UpButton.Click += (_, _) => GoUp();
+        RefreshButton.Click += (_, _) =>
+        {
+            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+            _ = RefreshDrivesAsync();
+        };
+
+        AddressBox.TextChanged += (_, _) => OnAddressTextChanged();
+        AddressBox.KeyDown += OnAddressKeyDown;
+        FilterBox.TextChanged += (_, _) => ApplyFilter();
+
+        Canvas.ItemActivated += OnItemActivated;
+        Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
+        Canvas.NavigateUpRequested += GoUp;
+        Canvas.ScrollStateChanged += OnCanvasScrollChanged;
+        Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); };
+        SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); };
+        SecondaryCanvas.ItemActivated += idx =>
+        {
+            if (idx < 0 || idx >= _secondaryTab.Catalog.VisibleCount) return;
+            ref readonly var e = ref _secondaryTab.Catalog.GetVisibleEntry(idx);
+            string full = Path.Combine(_secondaryTab.Path, _secondaryTab.Catalog.GetNameString(in e));
+            if (e.IsDirectory) _ = LoadSecondaryAsync(full);
+            else _platform.Launcher.OpenWithDefaultApp(full, out _);
+        };
+
+        VerticalBar.ValueChanged += (_, e) =>
+        {
+            if (_updatingScrollBar) return;
+            Canvas.ScrollOffset = e.NewValue;
+        };
+
+        KeyDown += OnWindowKeyDown;
+        Closed += (_, _) =>
+        {
+            _watcher?.Dispose();
+            _watcher = null;
+        };
+    }
+
+    private async Task OpenBulkRenameAsync()
+    {
+        var inputs = new List<BulkRenameInput>();
+        for (int i = 0; i < ActiveTab.Catalog.VisibleCount; i++)
+        {
+            ref readonly var e = ref ActiveTab.Catalog.GetVisibleEntry(i);
+            string full = Path.Combine(ActiveTab.Path, ActiveTab.Catalog.GetNameString(in e));
+            var mod = e.ModifiedUtcTicks > 0 ? new DateTimeOffset(e.ModifiedUtcTicks, TimeSpan.Zero) : DateTimeOffset.UtcNow;
+            var cre = e.CreatedUtcTicks > 0 ? new DateTimeOffset(e.CreatedUtcTicks, TimeSpan.Zero) : mod;
+            inputs.Add(new BulkRenameInput(full, mod, cre, e.IsDirectory));
+        }
+        if (inputs.Count == 0)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Bulk Rename", "No items in the current folder to rename.");
+            return;
+        }
+        if (await AppDialogs.ShowBulkRenameDialogAsync(this, inputs))
+            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+    }
+
+    private void QueueDeleteSelected()
+    {
+        if (!Canvas.TryGetSelectedEntry(out _, out string name)) return;
+        string full = Path.Combine(ActiveTab.Path, name);
+        TrackedOperation? tracked = null;
+        tracked = _queue.Enqueue(OpKind.Delete, name, [full], onStart: () =>
+        {
+            _ = Task.Run(() =>
+            {
+                var res = FastDeleteEngine.DeletePermanentlyParallel([full]);
+                if (tracked is not null)
+                    _queue.Complete(tracked.Id, res.Succeeded, res.FailedItems.FirstOrDefault());
+                Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateStatusBar();
+                    if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+                    _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                });
+            });
+        });
+        UpdateStatusBar();
+        if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+    }
+
+    private void AttachWatcher(string directoryPath)
+    {
+        _watcher?.Dispose();
+        _watcher = null;
+        if (_demoMode || !OperatingSystem.IsWindows() || !Directory.Exists(directoryPath)) return;
+        try
+        {
+            _watcher = new IncrementalWatcher(directoryPath, (_, _) =>
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (string.Equals(ActiveTab.Path, directoryPath, StringComparison.OrdinalIgnoreCase))
+                        _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                });
+            });
+        }
+        catch
+        {
+            // Ignore folders that reject watcher handles
+        }
+    }
+
+    private void ToggleDualPane()
+    {
+        _dualPaneOpen = !_dualPaneOpen;
+        SecondaryPaneBorder.IsVisible = _dualPaneOpen;
+        PanesHost.ColumnDefinitions = _dualPaneOpen
+            ? new ColumnDefinitions("*,1,*")
+            : new ColumnDefinitions("*,0,0");
+        SecondaryCanvas.IsDarkTheme = _isDark;
+        if (_dualPaneOpen && string.IsNullOrEmpty(_secondaryTab.Path))
+            _ = LoadSecondaryAsync(ActiveTab.Path);
+    }
+
+    private async Task LoadSecondaryAsync(string path)
+    {
+        string norm = AddressBarEngine.NormalizePath(path);
+        _secondaryTab.Path = norm;
+        _secondaryTab.Catalog.Clear();
+        var batches = new List<DirectoryEntryData>();
+        var res = await _platform.FileEnumerator.EnumerateDirectoryAsync(norm, b => { lock (batches) batches.AddRange(b); }, CancellationToken.None).ConfigureAwait(false);
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (!res.Succeeded) return;
+            foreach (var e in batches)
+                _secondaryTab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
+            _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);
+            _secondaryTab.Catalog.ApplyFilter(_secondaryTab.Filter, recompile: true);
+            SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec, _queue.GetPendingMarkersForFolder(norm));
+        });
+    }
+
+    private async Task OpenSettingsAsync()
+    {
+        if (await AppDialogs.ShowSettingsDialogAsync(this, _settings))
+        {
+            _queue.QueueFileOps = _settings.QueueFileOps;
+            ActiveTab.Filter.ShowHidden = _settings.ShowHidden;
+            ApplyFilter();
+            RenderDrives();
+            if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+            StatusMessage.Text = "Settings saved.";
+        }
+    }
+
+    private void RenderStatusCenter()
+    {
+        StatusCenterList.Children.Clear();
+        if (_queue.Operations.Count == 0)
+        {
+            StatusCenterList.Children.Add(new TextBlock { Text = "No operations yet.", Opacity = 0.65, FontSize = 12.5 });
+            return;
+        }
+
+        for (int i = _queue.Operations.Count - 1; i >= 0; i--)
+        {
+            var op = _queue.Operations[i];
+            ulong opId = op.Id;
+            string phaseText = op.Phase switch
+            {
+                OpPhase.Queued => "Waiting in queue",
+                OpPhase.Running => op.Paused ? "Paused" : (op.BytesTotal > 0 ? $"{op.BytesDone * 100 / Math.Max(1, op.BytesTotal)}%" : "Running..."),
+                OpPhase.Done => "Completed",
+                OpPhase.Cancelled => "Cancelled",
+                OpPhase.Failed => op.ErrorMessage ?? "Failed",
+                _ => op.Phase.ToString()
+            };
+
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            if (op.Phase == OpPhase.Queued)
+            {
+                var runNow = new Button { Content = "▶ Run now", FontSize = 11, Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(5) };
+                runNow.Click += (_, _) =>
+                {
+                    _queue.RunNow(opId);
+                    RenderStatusCenter();
+                    UpdateStatusBar();
+                    Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+                };
+                actions.Children.Add(runNow);
+            }
+            if (op.Phase is OpPhase.Running or OpPhase.Queued)
+            {
+                var cancel = new Button { Content = "✕", FontSize = 11, Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(5) };
+                cancel.Click += (_, _) =>
+                {
+                    _queue.Cancel(opId);
+                    RenderStatusCenter();
+                    UpdateStatusBar();
+                    Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+                };
+                actions.Children.Add(cancel);
+            }
+            if (op.Phase == OpPhase.Done && _undo.CanUndoOperation(opId))
+            {
+                var undoBtn = new Button { Content = "Undo", FontSize = 11, Padding = new Thickness(7, 2), CornerRadius = new CornerRadius(5) };
+                undoBtn.Click += (_, _) => PerformUndo();
+                actions.Children.Add(undoBtn);
+            }
+
+            var top = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            top.Children.Add(new TextBlock { Text = $"{op.Kind}: {op.Title}", FontWeight = FontWeight.SemiBold, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis });
+            Grid.SetColumn(actions, 1);
+            top.Children.Add(actions);
+
+            var cardBody = new StackPanel
+            {
+                Spacing = 4,
+                Children =
+                {
+                    top,
+                    new TextBlock { Text = phaseText, FontSize = 11.5, Opacity = 0.72 }
+                }
+            };
+            if (op.Phase == OpPhase.Running && op.BytesTotal > 0)
+            {
+                cardBody.Children.Add(new ProgressBar
+                {
+                    Minimum = 0,
+                    Maximum = Math.Max(1, op.BytesTotal),
+                    Value = op.BytesDone,
+                    Height = 4
+                });
+            }
+
+            StatusCenterList.Children.Add(new Border
+            {
+                Padding = new Thickness(10, 8),
+                CornerRadius = new CornerRadius(7),
+                Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+                BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+                BorderThickness = new Thickness(1),
+                Child = cardBody
+            });
+        }
+    }
+
+    private void PerformUndo()
+    {
+        var rec = _undo.PopUndo();
+        if (rec is null) return;
+        foreach (var dir in rec.RecreateDirsOnUndo)
+            try { Directory.CreateDirectory(dir); } catch { }
+        foreach (var (from, to) in rec.Pairs)
+        {
+            try
+            {
+                if (File.Exists(to)) File.Move(to, from, overwrite: false);
+                else if (Directory.Exists(to)) Directory.Move(to, from);
+            }
+            catch { }
+        }
+        StatusMessage.Text = $"Undid: {rec.Description}";
+        _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+        RenderStatusCenter();
+    }
+
+    private async Task RenameSelectedAsync()
+    {
+        if (!Canvas.TryGetSelectedEntry(out var entry, out string currentName)) return;
+        string srcPath = Path.Combine(ActiveTab.Path, currentName);
+        string? newName = await AppDialogs.PromptRenameAsync(this, currentName);
+        if (string.IsNullOrWhiteSpace(newName) || newName == currentName) return;
+
+        string? validation = BulkRenamePlanner.ValidateFileName(newName);
+        if (validation is not null)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Invalid Name", validation);
+            return;
+        }
+
+        string dstPath = Path.Combine(ActiveTab.Path, newName);
+        var clash = RenameMergeClassifier.Classify(srcPath, dstPath, isRemote: false);
+        if (clash == RenameClash.Blocked)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Rename", $"An item named '{newName}' already exists and cannot be merged.");
+            return;
+        }
+
+        if (clash == RenameClash.MergeFolders)
+        {
+            bool merge = await AppDialogs.ConfirmRenameMergeAsync(this, currentName, newName);
+            if (!merge) return;
+
+            string[] children = Directory.GetFileSystemEntries(srcPath);
+            if (children.Length == 0)
+            {
+                Directory.Delete(srcPath);
+                StatusMessage.Text = $"Merged empty folder '{currentName}' into '{newName}'.";
+                _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                return;
+            }
+            await StartTransferAsync(TransferKind.Move, children, dstPath, removeEmptySourceAfter: srcPath);
+            return;
+        }
+
+        try
+        {
+            if (entry.IsDirectory) Directory.Move(srcPath, dstPath);
+            else File.Move(srcPath, dstPath);
+            _undo.Push(new UndoRecord(0, UndoActionKind.Renamed, $"Rename {currentName} -> {newName}", [(srcPath, dstPath)], []));
+            StatusMessage.Text = $"Renamed to '{newName}'.";
+            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+        }
+        catch (Exception ex)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Rename Failed", ex.Message);
+        }
+    }
+
+    private async Task StartTransferAsync(TransferKind kind, IReadOnlyList<string> sources, string destDir, string? removeEmptySourceAfter = null)
+    {
+        var plan = _copyEngine.BuildPlan(kind, sources, destDir, out string? fatal);
+        if (fatal is not null)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Transfer Blocked", fatal);
+            return;
+        }
+
+        Dictionary<string, ConflictChoice>? choices = null;
+        if (plan.Conflicts.Count > 0)
+        {
+            var (proceed, selected) = await AppDialogs.ShowConflictDialogAsync(this, plan.Conflicts);
+            if (!proceed) return;
+            choices = selected;
+        }
+
+        var opKind = kind == TransferKind.Copy ? OpKind.Copy : OpKind.Move;
+        string title = sources.Count == 1 ? Path.GetFileName(sources[0]) : $"{sources.Count} items";
+        var cts = new CancellationTokenSource();
+        TrackedOperation? tracked = null;
+
+        tracked = _queue.Enqueue(opKind, title, sources, destDir, onStart: () =>
+        {
+            _ = Task.Run(() =>
+            {
+                var res = _copyEngine.Execute(
+                    plan,
+                    new CopyExecutionOptions(kind, _settings.CopyVerify, DiskKind.NvmeSsd, StripWslZoneIdentifier: _settings.WslStripZoneIdentifier),
+                    choices,
+                    null,
+                    () => tracked?.Paused == true,
+                    prog =>
+                    {
+                        if (tracked is not null)
+                        {
+                            tracked.BytesDone = prog.BytesDone;
+                            tracked.BytesTotal = prog.BytesTotal;
+                            tracked.CurrentItem = prog.CurrentItem;
+                        }
+                    },
+                    cts.Token);
+
+                if (res.Succeeded && removeEmptySourceAfter is not null && Directory.Exists(removeEmptySourceAfter) && !Directory.EnumerateFileSystemEntries(removeEmptySourceAfter).Any())
+                    try { Directory.Delete(removeEmptySourceAfter); } catch { }
+
+                if (tracked is not null)
+                {
+                    if (res.Succeeded)
+                        _undo.Push(new UndoRecord(tracked.Id, UndoActionKind.Transferred, $"{kind} {title}", res.CompletedPairs, removeEmptySourceAfter is null ? [] : [removeEmptySourceAfter]));
+                    _queue.Complete(tracked.Id, res.Succeeded, res.ErrorMessage);
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    UpdateStatusBar();
+                    if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+                    _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                    if (_dualPaneOpen) _ = LoadSecondaryAsync(_secondaryTab.Path);
+                });
+            }, cts.Token);
+        });
+
+        UpdateStatusBar();
+        if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+    }
+
+    private void SeedHistory()
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrEmpty(userProfile))
+            _history.Add(new FolderVisit(userProfile, now - 5000, 10));
+        string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (!string.IsNullOrEmpty(docs))
+            _history.Add(new FolderVisit(docs, now - 4000, 7));
+        _history.Add(new FolderVisit(@"\\nas.protek.dk\software\Install", now - 2000, 6));
+        _history.Add(new FolderVisit(@"\\nas.protek.dk\software\Tools", now - 3000, 3));
+        _history.Add(new FolderVisit(@"\\nas.protek.dk\media\Photos\2026", now - 6000, 4));
+    }
+
+    private void ToggleTheme()
+    {
+        _isDark = !_isDark;
+        _settings.Theme = _isDark ? ThemePreference.Dark : ThemePreference.Light;
+        App.ApplyTheme(_settings.Theme);
+        Canvas.IsDarkTheme = _isDark;
+        RenderTabs();
+        RenderDrives();
+    }
+
+    private void AddTab(string initialPath, bool navigate)
+    {
+        var tab = new TabState
+        {
+            Path = initialPath,
+            Title = GetTabTitle(initialPath),
+            Filter =
+            {
+                ShowHidden = _settings.ShowHidden,
+                ShowSystem = _settings.ShowSystemFiles,
+                ShowDotFiles = _settings.ShowDotFiles
+            }
+        };
+        _tabs.Add(tab);
+        _activeTabIndex = _tabs.Count - 1;
+        RenderTabs();
+        if (navigate)
+            _ = NavigateToAsync(initialPath, pushHistory: false);
+    }
+
+    private void CloseTab(int index)
+    {
+        if (_tabs.Count <= 1) return;
+        _tabs.RemoveAt(index);
+        if (_activeTabIndex >= _tabs.Count) _activeTabIndex = _tabs.Count - 1;
+        RenderTabs();
+        BindActiveTab();
+    }
+
+    private void RenderTabs()
+    {
+        TabsHost.Children.Clear();
+        for (int i = 0; i < _tabs.Count; i++)
+        {
+            int idx = i;
+            bool active = i == _activeTabIndex;
+            var btn = new Button
+            {
+                Padding = new Thickness(12, 4, 10, 4),
+                CornerRadius = new CornerRadius(7, 7, 0, 0),
+                FontSize = 12,
+                FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+                BorderThickness = active ? new Thickness(1, 2, 1, 0) : new Thickness(0),
+                BorderBrush = active
+                    ? (IBrush?)Application.Current?.Resources["SeAccent"]
+                    : Brushes.Transparent,
+                Background = active
+                    ? (IBrush?)Application.Current?.Resources["SeBg"]
+                    : Brushes.Transparent,
+                Content = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 8,
+                    Children =
+                    {
+                        new TextBlock
+                        {
+                            Text = _tabs[i].Title,
+                            MaxWidth = 150,
+                            TextTrimming = TextTrimming.CharacterEllipsis,
+                            VerticalAlignment = VerticalAlignment.Center
+                        }
+                    }
+                }
+            };
+            if (_tabs.Count > 1)
+            {
+                var closeBtn = new TextBlock
+                {
+                    Text = "×",
+                    FontSize = 12,
+                    Opacity = 0.7,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                closeBtn.PointerPressed += (_, e) =>
+                {
+                    e.Handled = true;
+                    CloseTab(idx);
+                };
+                ((StackPanel)btn.Content).Children.Add(closeBtn);
+            }
+            btn.Click += (_, _) =>
+            {
+                _activeTabIndex = idx;
+                RenderTabs();
+                BindActiveTab();
+            };
+            TabsHost.Children.Add(btn);
+        }
+    }
+
+    private void BuildQuickAccess()
+    {
+        QuickAccessHost.Children.Clear();
+        string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (string.IsNullOrEmpty(home)) home = @"C:\Users";
+        string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+        if (string.IsNullOrEmpty(desktop)) desktop = Path.Combine(home, "Desktop");
+        string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        if (string.IsNullOrEmpty(docs)) docs = Path.Combine(home, "Documents");
+        string downloads = Path.Combine(home, "Downloads");
+
+        AddSidebarItem(QuickAccessHost, "Home", home, null);
+        AddSidebarItem(QuickAccessHost, "Desktop", desktop, null);
+        AddSidebarItem(QuickAccessHost, "Documents", docs, null);
+        AddSidebarItem(QuickAccessHost, "Downloads", downloads, null);
+    }
+
+    private void AddSidebarItem(StackPanel host, string label, string path, string? subText)
+    {
+        if (string.IsNullOrEmpty(path)) return;
+        var panel = new StackPanel { Spacing = 1 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = label,
+            FontSize = 12.5,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        if (!string.IsNullOrEmpty(subText))
+        {
+            panel.Children.Add(new TextBlock
+            {
+                Text = subText,
+                FontSize = 10.5,
+                Opacity = 0.65,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            });
+        }
+
+        var btn = new Button
+        {
+            Content = panel,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Padding = new Thickness(8, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = Brushes.Transparent,
+        };
+        btn.Click += (_, _) => _ = NavigateToAsync(path, pushHistory: true);
+        host.Children.Add(btn);
+    }
+
+    private async Task RefreshDrivesAsync()
+    {
+        try
+        {
+            var drives = await _platform.Drives.GetDrivesAsync(CancellationToken.None).ConfigureAwait(false);
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                _drives = drives;
+                RenderDrives();
+            });
+        }
+        catch
+        {
+            // Keep previous drives list on transient probe error
+        }
+    }
+
+    private void RenderDrives()
+    {
+        DrivesHost.Children.Clear();
+        foreach (var d in _drives)
+        {
+            if (d.Kind is not (DriveKind.Fixed or DriveKind.Removable or DriveKind.External or DriveKind.Network or DriveKind.Optical))
+                continue;
+
+            string title = string.IsNullOrWhiteSpace(d.Label)
+                ? $"Drive ({d.Letter}:)"
+                : $"{d.Label} ({d.Letter}:)";
+
+            string? space = DriveSpaceFormatter.FormatTreeDriveSpace(
+                _drives, d.RootPath, _settings.SidebarDriveSpace, _settings.SidebarDriveFree);
+            AddSidebarItem(DrivesHost, title, d.RootPath, space);
+        }
+    }
+
+    private void BindActiveTab()
+    {
+        var tab = ActiveTab;
+        _suppressAddressChanged = true;
+        AddressBox.Text = tab.Path;
+        _suppressAddressChanged = false;
+        FilterBox.Text = tab.Filter.Query;
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        UpdateStatusBar();
+    }
+
+    private async Task NavigateToAsync(string path, bool pushHistory)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        string normalized = AddressBarEngine.NormalizePath(path);
+
+        var tab = ActiveTab;
+        if (pushHistory && !string.IsNullOrEmpty(tab.Path) && !string.Equals(tab.Path, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            tab.BackStack.Add(tab.Path);
+            tab.ForwardStack.Clear();
+        }
+
+        _listCts?.Cancel();
+        _listCts = new CancellationTokenSource();
+        var ct = _listCts.Token;
+
+        tab.Path = normalized;
+        tab.Title = GetTabTitle(normalized);
+        _suppressAddressChanged = true;
+        AddressBox.Text = normalized;
+        _suppressAddressChanged = false;
+        SuggestPanel.IsVisible = false;
+        RenderTabs();
+        RecordHistory(normalized);
+
+        tab.Catalog.Clear();
+        StatusMessage.Text = "Loading…";
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
+
+        var batches = new List<DirectoryEntryData>();
+        var res = await _platform.FileEnumerator.EnumerateDirectoryAsync(normalized, batch =>
+        {
+            lock (batches) batches.AddRange(batch);
+        }, ct).ConfigureAwait(false);
+
+        if (ct.IsCancellationRequested) return;
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            if (ct.IsCancellationRequested) return;
+
+            if (!res.Succeeded)
+            {
+                StatusMessage.Text = res.ErrorMessage ?? "Failed to open folder.";
+                return;
+            }
+
+            foreach (var e in batches)
+                tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
+
+            tab.Catalog.Sort(tab.SortSpec);
+            tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
+            Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
+            StatusMessage.Text = "";
+            AttachWatcher(normalized);
+            UpdateStatusBar();
+            if (!_demoMode)
+                _ = RefreshGitBadgesAsync(normalized);
+        });
+    }
+
+    private async Task RefreshGitBadgesAsync(string directoryPath)
+    {
+        try
+        {
+            var map = await Task.Run(() =>
+            {
+                string? RunGit(string args)
+                {
+                    using var p = new Process
+                    {
+                        StartInfo = new ProcessStartInfo
+                        {
+                            FileName = "git",
+                            Arguments = args,
+                            RedirectStandardOutput = true,
+                            RedirectStandardError = true,
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                        }
+                    };
+                    if (!p.Start()) return null;
+                    var stdout = p.StandardOutput.ReadToEndAsync();
+                    if (!p.WaitForExit(1500))
+                    {
+                        try { p.Kill(); } catch { }
+                        return null;
+                    }
+                    return p.ExitCode == 0 ? stdout.GetAwaiter().GetResult() : null;
+                }
+
+                string? rootRaw = RunGit($"-C \"{directoryPath}\" rev-parse --show-toplevel");
+                if (string.IsNullOrWhiteSpace(rootRaw)) return null;
+                string repoRoot = Path.GetFullPath(rootRaw.Trim());
+
+                string? porcelain = RunGit($"-C \"{directoryPath}\" status --porcelain --untracked-files=normal");
+                if (porcelain is null) return null;
+
+                var parsed = ExplorerUtilities.ParseGitPorcelainStatus(porcelain);
+                var result = new Dictionary<string, GitFileStatus>(StringComparer.OrdinalIgnoreCase);
+                string dirFull = Path.GetFullPath(directoryPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                foreach (var (rel, status) in parsed)
+                {
+                    string abs = Path.GetFullPath(Path.Combine(repoRoot, rel.Trim('"')));
+                    if (!abs.StartsWith(dirFull, StringComparison.OrdinalIgnoreCase)) continue;
+                    string sub = Path.GetRelativePath(dirFull, abs);
+                    if (sub == "." || sub.StartsWith("..", StringComparison.Ordinal)) continue;
+
+                    int sep = sub.IndexOfAny([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar]);
+                    string name = sep >= 0 ? sub[..sep] : sub;
+                    var effective = sep >= 0 ? GitFileStatus.Modified : status;
+                    if (!result.TryGetValue(name, out var existing) || (int)effective < (int)existing)
+                        result[name] = effective;
+                }
+                return result;
+            }).ConfigureAwait(false);
+
+            await Dispatcher.UIThread.InvokeAsync(() =>
+            {
+                if (string.Equals(ActiveTab.Path, directoryPath, StringComparison.OrdinalIgnoreCase))
+                    Canvas.SetGitStatuses(map);
+            });
+        }
+        catch
+        {
+            // Ignore when git is unavailable or directory is not a repository
+        }
+    }
+
+    private void RecordHistory(string path)
+    {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        for (int i = 0; i < _history.Count; i++)
+        {
+            if (string.Equals(_history[i].Path.TrimEnd('\\'), path.TrimEnd('\\'), StringComparison.OrdinalIgnoreCase))
+            {
+                _history[i] = new FolderVisit(path, now, _history[i].VisitCount + 1);
+                return;
+            }
+        }
+        _history.Add(new FolderVisit(path, now, 1));
+    }
+
+    private void OnAddressTextChanged()
+    {
+        if (_suppressAddressChanged) return;
+        string text = AddressBox.Text ?? "";
+
+        if (!AddressBarEngine.IsCompletable(text))
+        {
+            SuggestPanel.IsVisible = false;
+            return;
+        }
+
+        // 1. Instant in-memory history prefix suggestions (zero disk I/O on UI thread)
+        var instant = AddressBarEngine.SuggestPrefixes(_history, text, AddressBarEngine.MaxSuggestions);
+        ShowSuggestions(instant);
+
+        // 2. Background merge with live filesystem & non-prompting UNC share listings
+        _suggestCts?.Cancel();
+        _suggestCts = new CancellationTokenSource();
+        var ct = _suggestCts.Token;
+        bool hidden = _settings.ShowHidden;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                var live = await _platform.FileEnumerator.CompleteDirectoriesAsync(text, AddressBarEngine.MaxSuggestions, hidden, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
+                var merged = AddressBarEngine.MergeSuggestions(instant, live, AddressBarEngine.MaxSuggestions);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!ct.IsCancellationRequested)
+                        ShowSuggestions(merged);
+                });
+            }
+            catch
+            {
+                // Ignore stale/cancelled completion errors
+            }
+        }, ct);
+    }
+
+    private void ShowSuggestions(List<string> items)
+    {
+        _currentSuggestions = items;
+        _suggestSelIndex = -1;
+        SuggestList.Children.Clear();
+
+        if (items.Count == 0)
+        {
+            SuggestPanel.IsVisible = false;
+            return;
+        }
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            string val = items[i];
+            var btn = new Button
+            {
+                Content = new TextBlock { Text = val, FontFamily = new FontFamily("Consolas"), FontSize = 12 },
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Left,
+                Padding = new Thickness(10, 5),
+                CornerRadius = new CornerRadius(5),
+                Background = Brushes.Transparent,
+            };
+            btn.Click += (_, _) =>
+            {
+                SuggestPanel.IsVisible = false;
+                _ = SubmitAddressAsync(val, fromCompletion: true);
+            };
+            SuggestList.Children.Add(btn);
+        }
+
+        SuggestPanel.IsVisible = true;
+    }
+
+    private void OnAddressKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Escape)
+        {
+            SuggestPanel.IsVisible = false;
+            e.Handled = true;
+            return;
+        }
+        if (SuggestPanel.IsVisible && e.Key == Key.Down && _currentSuggestions.Count > 0)
+        {
+            _suggestSelIndex = (_suggestSelIndex + 1) % _currentSuggestions.Count;
+            _suppressAddressChanged = true;
+            AddressBox.Text = _currentSuggestions[_suggestSelIndex];
+            AddressBox.CaretIndex = AddressBox.Text.Length;
+            _suppressAddressChanged = false;
+            e.Handled = true;
+            return;
+        }
+        if (SuggestPanel.IsVisible && e.Key == Key.Up && _currentSuggestions.Count > 0)
+        {
+            _suggestSelIndex = _suggestSelIndex <= 0 ? _currentSuggestions.Count - 1 : _suggestSelIndex - 1;
+            _suppressAddressChanged = true;
+            AddressBox.Text = _currentSuggestions[_suggestSelIndex];
+            AddressBox.CaretIndex = AddressBox.Text.Length;
+            _suppressAddressChanged = false;
+            e.Handled = true;
+            return;
+        }
+        if (e.Key == Key.Enter)
+        {
+            bool picked = SuggestPanel.IsVisible && _suggestSelIndex >= 0;
+            SuggestPanel.IsVisible = false;
+            _ = SubmitAddressAsync(AddressBox.Text ?? "", fromCompletion: picked);
+            e.Handled = true;
+        }
+    }
+
+    private async Task SubmitAddressAsync(string raw, bool fromCompletion)
+    {
+        var resolution = AddressBarEngine.ClassifyInput(
+            raw,
+            _settings.Aliases,
+            fromCompletion,
+            pickerOpen: false,
+            addressCommandsEnabled: _settings.AddressCommands,
+            hasOpenDirectory: !string.IsNullOrEmpty(ActiveTab.Path));
+
+        if (resolution.Kind == AddressResolutionKind.Empty) return;
+
+        if (resolution.CanProbeFileOrCommand && resolution.Kind == AddressResolutionKind.PotentialFile)
+        {
+            bool isFile = await Task.Run(() => File.Exists(resolution.NormalizedPath)).WaitAsync(AddressBarEngine.DiskProbeLimit).ContinueWith(t => t.IsCompletedSuccessfully && t.Result).ConfigureAwait(false);
+            if (isFile)
+            {
+                string? parent = Path.GetDirectoryName(resolution.NormalizedPath);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (!string.IsNullOrEmpty(parent))
+                        _ = NavigateToAsync(parent, pushHistory: true);
+                    _platform.Launcher.OpenWithDefaultApp(resolution.NormalizedPath, out string? err);
+                    StatusMessage.Text = err ?? $"Opened {Path.GetFileName(resolution.NormalizedPath)}";
+                });
+                return;
+            }
+        }
+        else if (resolution.CanProbeFileOrCommand && resolution.Kind == AddressResolutionKind.CommandOrRelative)
+        {
+            string[] parts = raw.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+            string exe = parts[0];
+            string args = parts.Length > 1 ? parts[1] : "";
+            bool allowed = AddressBarEngine.IsAllowedCommandExtension(exe)
+                || AddressBarEngine.IsAllowedCommandExtension(exe + ".exe");
+            if (allowed)
+            {
+                bool launched = _platform.Launcher.RunCommand(exe, args, ActiveTab.Path, out string? err);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    StatusMessage.Text = launched ? $"Started command: {exe}" : (err ?? $"Could not run {exe}");
+                });
+                if (launched) return;
+            }
+        }
+
+        await NavigateToAsync(resolution.NormalizedPath, pushHistory: true).ConfigureAwait(false);
+    }
+
+    private void ApplyFilter()
+    {
+        var tab = ActiveTab;
+        tab.Filter.Query = FilterBox.Text ?? "";
+        tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        UpdateStatusBar();
+    }
+
+    private void OnColumnHeaderClicked(SortKey key, bool shiftHeld)
+    {
+        var tab = ActiveTab;
+        if (shiftHeld)
+            tab.SortSpec.AddOrToggleSecondary(key);
+        else if (tab.SortSpec.Primary.Key == key)
+            tab.SortSpec.SetPrimary(key, !tab.SortSpec.Primary.Descending);
+        else
+            tab.SortSpec.SetPrimary(key, false);
+
+        tab.Catalog.Sort(tab.SortSpec);
+        tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+    }
+
+    private void OnItemActivated(int visibleIndex)
+    {
+        var tab = ActiveTab;
+        if (visibleIndex < 0 || visibleIndex >= tab.Catalog.VisibleCount) return;
+
+        ref readonly var entry = ref tab.Catalog.GetVisibleEntry(visibleIndex);
+        string name = tab.Catalog.GetNameString(in entry);
+        string full = Path.Combine(tab.Path, name);
+
+        if (entry.IsDirectory)
+            _ = NavigateToAsync(full, pushHistory: true);
+        else if (ArchiveBrowser.IsArchivePath(full) && !ArchiveBrowser.ShouldExecuteInsteadOfBrowse(full))
+            BrowseArchive(full);
+        else
+        {
+            _platform.Launcher.OpenWithDefaultApp(full, out string? err);
+            StatusMessage.Text = err ?? $"Opened {name}";
+        }
+    }
+
+    private void BrowseArchive(string archivePath)
+    {
+        try
+        {
+            var entries = ArchiveBrowser.ListEntries(archivePath);
+            var tab = ActiveTab;
+            tab.Catalog.Clear();
+            foreach (var e in entries)
+                tab.Catalog.Add(e.Name, e.IsDirectory ? EntryFlags.Directory : EntryFlags.Archive, e.Size, e.ModifiedUtc.UtcTicks, e.ModifiedUtc.UtcTicks);
+            tab.Catalog.Sort(tab.SortSpec);
+            tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
+            Canvas.Bind(tab.Catalog, tab.SortSpec);
+            StatusMessage.Text = $"Archive: {Path.GetFileName(archivePath)} ({entries.Count} items)";
+            UpdateStatusBar();
+        }
+        catch (Exception ex)
+        {
+            StatusMessage.Text = $"Archive error: {ex.Message}";
+        }
+    }
+
+    private void GoBack()
+    {
+        var tab = ActiveTab;
+        if (tab.BackStack.Count == 0) return;
+        string prev = tab.BackStack[^1];
+        tab.BackStack.RemoveAt(tab.BackStack.Count - 1);
+        tab.ForwardStack.Add(tab.Path);
+        _ = NavigateToAsync(prev, pushHistory: false);
+    }
+
+    private void GoForward()
+    {
+        var tab = ActiveTab;
+        if (tab.ForwardStack.Count == 0) return;
+        string next = tab.ForwardStack[^1];
+        tab.ForwardStack.RemoveAt(tab.ForwardStack.Count - 1);
+        tab.BackStack.Add(tab.Path);
+        _ = NavigateToAsync(next, pushHistory: false);
+    }
+
+    private void GoUp()
+    {
+        string cur = ActiveTab.Path.TrimEnd('\\', '/');
+        string? parent = Path.GetDirectoryName(cur);
+        if (!string.IsNullOrEmpty(parent))
+            _ = NavigateToAsync(parent, pushHistory: true);
+    }
+
+    private void OnWindowKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.L)
+        {
+            AddressBox.Focus();
+            AddressBox.SelectAll();
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.F)
+        {
+            FilterBox.Focus();
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.C && Canvas.GetSelectedName() is { } copyName)
+        {
+            _clipboard = ([Path.Combine(ActiveTab.Path, copyName)], false);
+            StatusMessage.Text = $"Copied {copyName}";
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.X && Canvas.GetSelectedName() is { } cutName)
+        {
+            _clipboard = ([Path.Combine(ActiveTab.Path, cutName)], true);
+            StatusMessage.Text = $"Cut {cutName}";
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.V && _clipboard is { } clip)
+        {
+            var kind = clip.IsCut ? TransferKind.Move : TransferKind.Copy;
+            _ = StartTransferAsync(kind, clip.Paths, ActiveTab.Path);
+            if (clip.IsCut) _clipboard = null;
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.Z)
+        {
+            PerformUndo();
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.R)
+        {
+            _ = OpenBulkRenameAsync();
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.H && Canvas.TryGetSelectedEntry(out var hEntry, out var hName) && !hEntry.IsDirectory)
+        {
+            _ = AppDialogs.ShowChecksumsDialogAsync(this, Path.Combine(ActiveTab.Path, hName));
+            e.Handled = true;
+        }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.D)
+        {
+            if (_dualPaneOpen && Directory.Exists(ActiveTab.Path) && Directory.Exists(_secondaryTab.Path))
+                _ = AppDialogs.ShowFolderCompareDialogAsync(this, ActiveTab.Path, _secondaryTab.Path);
+            else
+                _ = AppDialogs.ShowNoticeAsync(this, "Compare Folders", "Open Dual Pane (F3) with two local folders to compare them.");
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Delete && !AddressBox.IsFocused && !FilterBox.IsFocused)
+        {
+            QueueDeleteSelected();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F2)
+        {
+            _ = RenameSelectedAsync();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F3)
+        {
+            ToggleDualPane();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && QuickPreviewPanel.IsVisible)
+        {
+            QuickPreviewPanel.IsVisible = false;
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Space && !AddressBox.IsFocused && !FilterBox.IsFocused)
+        {
+            ToggleQuickPreview();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F5 && _dualPaneOpen)
+        {
+            var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
+            string srcDir = _secondaryActive ? _secondaryTab.Path : ActiveTab.Path;
+            string dstDir = _secondaryActive ? ActiveTab.Path : _secondaryTab.Path;
+            if (srcCanvas.GetSelectedName() is { } f5Name && !string.IsNullOrEmpty(dstDir))
+                _ = StartTransferAsync(TransferKind.Copy, [Path.Combine(srcDir, f5Name)], dstDir);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F6 && _dualPaneOpen)
+        {
+            var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
+            string srcDir = _secondaryActive ? _secondaryTab.Path : ActiveTab.Path;
+            string dstDir = _secondaryActive ? ActiveTab.Path : _secondaryTab.Path;
+            if (srcCanvas.GetSelectedName() is { } f6Name && !string.IsNullOrEmpty(dstDir))
+                _ = StartTransferAsync(TransferKind.Move, [Path.Combine(srcDir, f6Name)], dstDir);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.F5)
+        {
+            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+            e.Handled = true;
+        }
+    }
+
+    private void ToggleQuickPreview()
+    {
+        if (QuickPreviewPanel.IsVisible)
+        {
+            QuickPreviewPanel.IsVisible = false;
+            return;
+        }
+        if (!Canvas.TryGetSelectedEntry(out var entry, out string name)) return;
+        string full = Path.Combine(ActiveTab.Path, name);
+        QuickPreviewTitle.Text = name;
+        QuickPreviewMeta.Text = entry.IsDirectory
+            ? "Folder"
+            : $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size))}  ·  {full}";
+        if (entry.IsDirectory)
+        {
+            QuickPreviewBody.Text = "[Folder preview — open with Enter]";
+        }
+        else
+        {
+            try
+            {
+                QuickPreviewBody.Text = File.Exists(full)
+                    ? string.Join(Environment.NewLine, File.ReadLines(full).Take(120))
+                    : "[File not yet on disk]";
+            }
+            catch (Exception ex)
+            {
+                QuickPreviewBody.Text = $"[Preview unavailable: {ex.Message}]";
+            }
+        }
+        QuickPreviewPanel.IsVisible = true;
+    }
+
+    private void OnCanvasScrollChanged(double offset, double viewport, double extent)
+    {
+        _updatingScrollBar = true;
+        VerticalBar.Maximum = Math.Max(0, extent - viewport);
+        VerticalBar.ViewportSize = Math.Max(1, viewport);
+        VerticalBar.Value = offset;
+        _updatingScrollBar = false;
+    }
+
+    private void UpdateStatusBar()
+    {
+        var tab = ActiveTab;
+        string items = tab.Catalog.VisibleCount == tab.Catalog.TotalCount
+            ? $"{tab.Catalog.TotalCount} items"
+            : $"{tab.Catalog.VisibleCount} of {tab.Catalog.TotalCount} items (filtered)";
+        if (Canvas.SelectedIndex >= 0 && Canvas.GetSelectedName() is { } sel)
+            items += $"  ·  Selected: {sel}";
+        StatusItems.Text = items;
+
+        int running = _queue.RunningCount;
+        int queued = _queue.QueuedCount;
+        StatusQueue.Text = running == 0 && queued == 0
+            ? "Queue: idle"
+            : $"Queue: {running} running, {queued} waiting";
+    }
+
+    private static string GetTabTitle(string path)
+    {
+        string t = path.TrimEnd('\\', '/');
+        string name = Path.GetFileName(t);
+        return string.IsNullOrEmpty(name) ? path : name;
+    }
+
+    /// <summary>
+    /// Renders deterministic Milestone 1 desktop screenshots to `outputDir` for automated visual inspection
+    /// and display in the local Review Portal.
+    /// </summary>
+    public async Task RunDemoCaptureAsync(string outputDir)
+    {
+        Directory.CreateDirectory(outputDir);
+
+        // Populate deterministic sample workspace + drives + pending queue markers
+        var tab = ActiveTab;
+        tab.Path = @"D:\Projects\SharpExplorer";
+        tab.Title = "SharpExplorer";
+        _suppressAddressChanged = true;
+        AddressBox.Text = tab.Path;
+        _suppressAddressChanged = false;
+
+        var now = new DateTime(2026, 12, 25, 15, 30, 0, DateTimeKind.Utc);
+        tab.Catalog.Clear();
+        tab.Catalog.Add("src", EntryFlags.Directory, 0, now.AddMinutes(-12).Ticks, now.AddDays(-1).Ticks);
+        tab.Catalog.Add("tests", EntryFlags.Directory, 0, now.AddMinutes(-8).Ticks, now.AddDays(-1).Ticks);
+        tab.Catalog.Add("tools", EntryFlags.Directory, 0, now.AddMinutes(-25).Ticks, now.AddDays(-2).Ticks);
+        tab.Catalog.Add("PLAN.md", EntryFlags.None, 31_420, now.AddMinutes(-18).Ticks, now.AddDays(-3).Ticks);
+        tab.Catalog.Add("GOAL.md", EntryFlags.None, 12_840, now.AddMinutes(-5).Ticks, now.AddDays(-1).Ticks);
+        tab.Catalog.Add("SharpExplorer.slnx", EntryFlags.None, 1_120, now.AddMinutes(-40).Ticks, now.AddDays(-3).Ticks);
+        tab.Catalog.Add("Directory.Build.props", EntryFlags.None, 642, now.AddMinutes(-4).Ticks, now.AddDays(-3).Ticks);
+        tab.Catalog.Add("report-2.pdf", EntryFlags.None, 1_240_300, now.AddHours(-2).Ticks, now.AddDays(-4).Ticks);
+        tab.Catalog.Add("report-10.pdf", EntryFlags.None, 2_890_100, now.AddHours(-1).Ticks, now.AddDays(-4).Ticks);
+        tab.Catalog.Add("old-backup.zip", EntryFlags.None, 64_100_000, now.AddDays(-5).Ticks, now.AddDays(-10).Ticks);
+        tab.Catalog.Add("hero-banner.png", EntryFlags.None, 4_520_000, now.AddDays(-2).Ticks, now.AddDays(-6).Ticks);
+        tab.Catalog.Sort(tab.SortSpec);
+        tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
+
+        _drives =
+        [
+            new DriveModel('C', @"C:\", "Windows", "NTFS", 931UL * 1_073_741_824, 384UL * 1_073_741_824, DriveKind.Fixed),
+            new DriveModel('D', @"D:\", "1TB_SSD", "NTFS", 931UL * 1_073_741_824, 15UL * 1_073_741_824, DriveKind.Fixed),
+            new DriveModel('E', @"E:\", "Archive", "NTFS", 3726UL * 1_073_741_824, 1412UL * 1_073_741_824, DriveKind.External),
+            new DriveModel('Z', @"Z:\", "NAS", "SMB", 12288UL * 1_073_741_824, 6144UL * 1_073_741_824, DriveKind.Network),
+        ];
+
+        _queue.Enqueue(OpKind.Copy, "MediaPack (1.4 GB)", [@"C:\Incoming\MediaPack.iso"], tab.Path);
+        _queue.Enqueue(OpKind.Copy, "VideoClips.mp4", [@"C:\Incoming\VideoClips.mp4"], tab.Path);
+        _queue.Enqueue(OpKind.Delete, "old-backup.zip", [Path.Combine(tab.Path, "old-backup.zip")]);
+
+        RenderTabs();
+        RenderDrives();
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        Canvas.SelectIndex(3, ensureVisible: false);
+        UpdateStatusBar();
+        StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
+
+        // 1. Dark Details capture
+        _isDark = true;
+        App.ApplyTheme(ThemePreference.Dark);
+        Canvas.IsDarkTheme = true;
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-dark.png"));
+
+        // 2. Light Details capture
+        _isDark = false;
+        App.ApplyTheme(ThemePreference.Light);
+        Canvas.IsDarkTheme = false;
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-light.png"));
+
+        // 3. Dark Address Bar Suggestions capture
+        _isDark = true;
+        App.ApplyTheme(ThemePreference.Dark);
+        Canvas.IsDarkTheme = true;
+        _suppressAddressChanged = true;
+        AddressBox.Text = @"\\nas";
+        _suppressAddressChanged = false;
+        var sugs = AddressBarEngine.SuggestPrefixes(_history, @"\\nas", 8);
+        ShowSuggestions(sugs);
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-address-suggestions.png"));
+        SuggestPanel.IsVisible = false;
+
+        // 4. Milestone 2 Status Center Flyout capture (with Running + Queued + Run now + Cancel)
+        _suppressAddressChanged = true;
+        AddressBox.Text = tab.Path;
+        _suppressAddressChanged = false;
+        StatusCenterPanel.IsVisible = true;
+        RenderStatusCenter();
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m2-status-center.png"));
+        StatusCenterPanel.IsVisible = false;
+
+        // 5. Milestone 3 Dual Pane capture
+        _secondaryTab.Path = @"E:\Archive\Backups";
+        _secondaryTab.Catalog.Clear();
+        _secondaryTab.Catalog.Add("2026-12", EntryFlags.Directory, 0, now.AddDays(-2).Ticks, now.AddDays(-30).Ticks);
+        _secondaryTab.Catalog.Add("SharpExplorer-Snapshot.7z", EntryFlags.None, 84_210_000, now.AddHours(-6).Ticks, now.AddDays(-1).Ticks);
+        _secondaryTab.Catalog.Add("restore-notes.txt", EntryFlags.None, 2_140, now.AddHours(-3).Ticks, now.AddDays(-1).Ticks);
+        _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);
+        _secondaryTab.Catalog.ApplyFilter(_secondaryTab.Filter, recompile: true);
+        _dualPaneOpen = false;
+        ToggleDualPane();
+        SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec);
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-dual-pane.png"));
+
+        // 6. Milestone 3 Grid Tiles view capture (single pane)
+        ToggleDualPane();
+        Canvas.ViewMode = ViewMode.GridTiles;
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-tiles.png"));
+        Canvas.ViewMode = ViewMode.Details;
+
+        // 7. Milestone 4 Quick Preview overlay capture
+        QuickPreviewTitle.Text = "PLAN.md — Quick Preview";
+        QuickPreviewMeta.Text = "30.7 KB  ·  Markdown  ·  SHA-256 verified  ·  Press Space or Esc to close";
+        QuickPreviewBody.Text = "# SharpExplorer — Project Plan\n\n- Zero-GC virtualized Skia FileCanvas (0 B alloc on steady-state sort/filter)\n- Direct FindFirstFileExW + non-prompting NetShareEnum UNC shares\n- Default-on FIFO serial file operation queue with Run now\n- In-list pending overlays (red tint + clock for queued delete, grey + clock for arrival)\n- Adaptive multi-threaded copy engine with .rfpart atomic replace & .jrn resume\n- Smart Folder Rename Merge + blocked-mkdir whole-folder shell fallback\n- Dual-pane split (F5/F6), fast NTFS $I/$R delete, 5 isolated STA lanes\n- NativeAOT single-file build (~18 MB)";
+        QuickPreviewPanel.IsVisible = true;
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m4-quick-preview.png"));
+        QuickPreviewPanel.IsVisible = false;
+
+        // 8–11. Visual option comparison captures for Review Portal question q-theme-accent
+        _isDark = true;
+        App.ApplyTheme(ThemePreference.Dark);
+        Canvas.IsDarkTheme = true;
+        Canvas.ViewMode = ViewMode.Details;
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        Canvas.SelectIndex(3, ensureVisible: false);
+
+        Canvas.RowHeight = 28;
+        Canvas.AccentOverride = Color.Parse("#60A5FA");
+        Canvas.SelectionBgOverride = Color.Parse("#1D3557");
+        StatusMessage.Text = "Preview: Steel Blue accent · Compact 28px rows";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "q-accent-steel-28.png"));
+
+        Canvas.RowHeight = 28;
+        Canvas.AccentOverride = Color.Parse("#14B8A6");
+        Canvas.SelectionBgOverride = Color.Parse("#133A3B");
+        StatusMessage.Text = "Preview: OS Accent (Teal sample) · Compact 28px rows";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "q-accent-os-28.png"));
+
+        Canvas.RowHeight = 34;
+        Canvas.AccentOverride = Color.Parse("#14B8A6");
+        Canvas.SelectionBgOverride = Color.Parse("#133A3B");
+        StatusMessage.Text = "Preview: OS Accent (Teal sample) · Comfortable 34px rows";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "q-accent-os-34.png"));
+
+        Canvas.RowHeight = 28;
+        Canvas.AccentOverride = Color.Parse("#94A3B8");
+        Canvas.SelectionBgOverride = Color.Parse("#27303D");
+        StatusMessage.Text = "Preview: Neutral Monochrome accent · Compact 28px rows";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "q-accent-mono-28.png"));
+
+        Canvas.RowHeight = _settings.DetailsRowHeight;
+        Canvas.AccentOverride = null;
+        Canvas.SelectionBgOverride = null;
+
+        // 12. Milestone 5 Utilities capture (Git status badges + shortcut hint)
+        Canvas.SetGitStatuses(new Dictionary<string, GitFileStatus>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["src"] = GitFileStatus.Modified,
+            ["PLAN.md"] = GitFileStatus.Modified,
+            ["GOAL.md"] = GitFileStatus.Added,
+            ["report-10.pdf"] = GitFileStatus.Untracked,
+        });
+        StatusMessage.Text = "M5 Utilities · Git badges (M/A/?) · Ctrl+Shift+H Checksums · Ctrl+Shift+D Compare";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-utilities-git.png"));
+
+        Canvas.SetGitStatuses(null);
+        StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
+    }
+
+    private async Task PumpAndCaptureAsync(string filePath)
+    {
+        InvalidateMeasure();
+        InvalidateArrange();
+        InvalidateVisual();
+        await Dispatcher.UIThread.InvokeAsync(() => { }, DispatcherPriority.Render);
+        await Task.Delay(120);
+        UpdateLayout();
+
+        var pxSize = new PixelSize(Math.Max(1, (int)Bounds.Width), Math.Max(1, (int)Bounds.Height));
+        using var rtb = new RenderTargetBitmap(pxSize, new Vector(96, 96));
+        rtb.Render(this);
+        rtb.Save(filePath);
+    }
+}

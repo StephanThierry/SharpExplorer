@@ -1,0 +1,215 @@
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using SharpExplorer.Core.Model;
+using SharpExplorer.Platform.Abstractions;
+
+namespace SharpExplorer.Platform.Windows;
+
+/// <summary>
+/// Enumerates SMB disk shares on a server via `NetShareEnum` (level 1) without calling `connect_ipc`,
+/// excluding printer/IPC/device/special shares so address-bar typing never triggers a credential dialog.
+/// </summary>
+public sealed partial class Win32NetworkShareEnumerator : INetworkShareEnumerator
+{
+    private const uint STYPE_MASK = 0x0FFFFFFF;
+    private const uint STYPE_DISKTREE = 0;
+    private const uint STYPE_SPECIAL = 0x80000000;
+    private const uint ERROR_MORE_DATA = 234;
+    private const uint MAX_PREFERRED_LENGTH = 0xFFFFFFFF;
+
+    public Task<IReadOnlyList<string>> ListDiskSharesAsync(string server, CancellationToken cancellationToken)
+    {
+        return Task.Run<IReadOnlyList<string>>(() =>
+        {
+            if (string.IsNullOrWhiteSpace(server) || cancellationToken.IsCancellationRequested)
+                return [];
+
+            string target = server.StartsWith(@"\\", StringComparison.Ordinal) ? server : @"\\" + server;
+            var shares = new List<string>();
+            uint resumeHandle = 0;
+
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                uint status = NetShareEnum(target, 1, out nint bufPtr, MAX_PREFERRED_LENGTH, out uint entriesRead, out _, ref resumeHandle);
+                try
+                {
+                    if (status != 0 && status != ERROR_MORE_DATA)
+                        break;
+
+                    if (bufPtr != nint.Zero && entriesRead > 0)
+                    {
+                        int structSize = Marshal.SizeOf<SHARE_INFO_1>();
+                        for (uint i = 0; i < entriesRead; i++)
+                        {
+                            var info = Marshal.PtrToStructure<SHARE_INFO_1>(bufPtr + (nint)(i * structSize));
+                            bool isSpecial = (info.shi1_type & STYPE_SPECIAL) != 0;
+                            uint baseType = info.shi1_type & STYPE_MASK;
+                            if (!isSpecial && baseType == STYPE_DISKTREE && info.shi1_netname != nint.Zero)
+                            {
+                                string? name = Marshal.PtrToStringUni(info.shi1_netname);
+                                if (!string.IsNullOrWhiteSpace(name))
+                                    shares.Add(name);
+                            }
+                        }
+                    }
+
+                    if (status != ERROR_MORE_DATA)
+                        break;
+                }
+                finally
+                {
+                    if (bufPtr != nint.Zero)
+                        NetApiBufferFree(bufPtr);
+                }
+            }
+
+            shares.Sort(StringComparer.OrdinalIgnoreCase);
+            return shares;
+        }, cancellationToken);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct SHARE_INFO_1
+    {
+        public nint shi1_netname;
+        public uint shi1_type;
+        public nint shi1_remark;
+    }
+
+    [LibraryImport("netapi32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint NetShareEnum(
+        string servername,
+        uint level,
+        out nint bufptr,
+        uint prefmaxlen,
+        out uint entriesread,
+        out uint totalentries,
+        ref uint resume_handle);
+
+    [LibraryImport("netapi32.dll")]
+    private static partial uint NetApiBufferFree(nint buffer);
+}
+
+/// <summary>
+/// Parallel Windows drive discovery with a 400 ms per-drive timeout for network drives so
+/// offline mapped shares never block sidebar updates.
+/// </summary>
+public sealed class Win32DriveProvider : IDriveProvider
+{
+    private const int NetworkDriveProbeTimeoutMs = 400;
+
+    public async Task<IReadOnlyList<DriveModel>> GetDrivesAsync(CancellationToken cancellationToken)
+    {
+        var rawDrives = DriveInfo.GetDrives();
+        var tasks = new Task<DriveModel>[rawDrives.Length];
+        for (int i = 0; i < rawDrives.Length; i++)
+        {
+            var d = rawDrives[i];
+            tasks[i] = ProbeDriveAsync(d, cancellationToken);
+        }
+
+        var models = await Task.WhenAll(tasks).ConfigureAwait(false);
+        return models;
+    }
+
+    private static async Task<DriveModel> ProbeDriveAsync(DriveInfo d, CancellationToken ct)
+    {
+        char letter = d.Name.Length > 0 ? char.ToUpperInvariant(d.Name[0]) : '?';
+        DriveKind kind = d.DriveType switch
+        {
+            DriveType.Fixed => DriveKind.Fixed,
+            DriveType.Removable => DriveKind.Removable,
+            DriveType.Network => DriveKind.Network,
+            DriveType.CDRom => DriveKind.Optical,
+            DriveType.Ram => DriveKind.RamDisk,
+            _ => DriveKind.Unknown,
+        };
+
+        var probeTask = Task.Run(() =>
+        {
+            try
+            {
+                if (!d.IsReady)
+                    return new DriveModel(letter, d.Name, "", "", 0, 0, kind, NoMedia: true);
+
+                string label = d.VolumeLabel ?? "";
+                string fs = d.DriveFormat ?? "";
+                ulong total = (ulong)Math.Max(0, d.TotalSize);
+                ulong free = (ulong)Math.Max(0, d.AvailableFreeSpace);
+                return new DriveModel(letter, d.Name, label, fs, total, free, kind);
+            }
+            catch
+            {
+                return new DriveModel(letter, d.Name, "", "", 0, 0, kind, NoMedia: true);
+            }
+        }, ct);
+
+        if (kind == DriveKind.Network)
+        {
+            var completed = await Task.WhenAny(probeTask, Task.Delay(NetworkDriveProbeTimeoutMs, ct)).ConfigureAwait(false);
+            if (completed != probeTask)
+                return new DriveModel(letter, d.Name, "Network Drive", "", 0, 0, kind, NoMedia: true);
+        }
+
+        return await probeTask.ConfigureAwait(false);
+    }
+}
+
+public sealed class Win32ShellLauncher : IShellLauncher
+{
+    public bool OpenWithDefaultApp(string path, out string? error)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path,
+                UseShellExecute = true,
+            });
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool RunCommand(string fileName, string arguments, string workingDirectory, out string? error)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = fileName,
+                Arguments = arguments,
+                WorkingDirectory = workingDirectory,
+                UseShellExecute = true,
+            });
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+}
+
+public sealed class WindowsPlatformServices : IPlatformServices
+{
+    public WindowsPlatformServices()
+    {
+        NetworkShares = new Win32NetworkShareEnumerator();
+        FileEnumerator = new Win32FileEnumerator(NetworkShares);
+        Drives = new Win32DriveProvider();
+        Launcher = new Win32ShellLauncher();
+    }
+
+    public IFileEnumerator FileEnumerator { get; }
+    public INetworkShareEnumerator NetworkShares { get; }
+    public IDriveProvider Drives { get; }
+    public IShellLauncher Launcher { get; }
+}

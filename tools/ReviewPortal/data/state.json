@@ -1,0 +1,430 @@
+{
+  "projectName": "SharpExplorer",
+  "currentMilestone": "Milestone 5 Complete — NativeAOT Release Verified",
+  "currentTask": "All milestones M0–M5 complete, verified with 32/32 tests, 100k Release benchmarks, 12 desktop captures, and NativeAOT win-x64 publish",
+  "lastUpdatedUtc": "2026-12-25T16:18:30+00:00",
+  "milestones": [
+    {
+      "id": "M0",
+      "title": "Milestone 0 — Interactive Review & Demo Portal",
+      "status": "done",
+      "summary": "Local web dashboard on port 5088 with live progress, interactive SharpExplorer.Core sandbox, visual decision cards, side-by-side comparison lightbox, and reviewer comments."
+    },
+    {
+      "id": "M1",
+      "title": "Milestone 1 — Foundation & Walking Skeleton",
+      "status": "done",
+      "summary": "Solution scaffold, SharpExplorer.Core (Entry/NameArena/NameKeys/Filter/Address/Queue/Rename/Settings), Windows FindFirstFileExW + NetShareEnum, Posix baseline, and Avalonia 11 virtualized Skia FileCanvas."
+    },
+    {
+      "id": "M2",
+      "title": "Milestone 2 — File Ops, Serial Queue, Journaling & Smart Rename",
+      "status": "done",
+      "summary": "Adaptive copy/move engine, verification, blocked-mkdir whole-folder fallback, journaling/resume, Status Center + pending list overlays, Undo/Redo, and Folder Rename Merge."
+    },
+    {
+      "id": "M3",
+      "title": "Milestone 3 — Dual Pane, Fast Delete/Recycle, STA Shell & Grid/Thumbs",
+      "status": "done",
+      "summary": "Dual-pane split (F3/F5/F6), fast parallel delete, STA dispatcher, Restart Manager inspector, incremental watcher, Grid Tiles view, and ThumbnailCache."
+    },
+    {
+      "id": "M4",
+      "title": "Milestone 4 — Archives, Bulk Rename, Quick Preview & Tags",
+      "status": "done",
+      "summary": "ArchiveBrowser VFS, two-phase BulkRenameExecutor, Spacebar Quick Preview overlay, and TagAndPinStore."
+    },
+    {
+      "id": "M5",
+      "title": "Milestone 5 — Utilities, Posix Parity, Benchmarks & NativeAOT Release",
+      "status": "done",
+      "summary": "Inline Git status badges (M/A/D/?), Folder Compare dialog (Ctrl+Shift+D), Checksums (Ctrl+Shift+H), live Bulk Rename demo, 100k Release benchmarks (0 B steady-state sort/filter alloc), and verified win-x64 NativeAOT publish (18.38 MB exe)."
+    }
+  ],
+  "health": {
+    "build": {
+      "status": "pass",
+      "detail": "SharpExplorer.slnx + ReviewPortal built with 0 errors (2 pre-existing NU1903 advisories on App)"
+    },
+    "tests": {
+      "status": "pass",
+      "detail": "32 / 32 passed in 125 ms (SharpExplorer.Core.Tests)"
+    },
+    "allocBudget": {
+      "status": "pass",
+      "detail": "0 B allocated on 100k natural sort, steady-state filter & ext:pdf filter (Release)"
+    },
+    "uiCapture": {
+      "status": "pass",
+      "detail": "12 desktop PNG captures generated (8 milestone incl. m5-utilities-git + 4 q-accent-* comparisons)"
+    },
+    "nativeAot": {
+      "status": "pass",
+      "detail": "win-x64 NativeAOT published (18.38 MB exe, 33.12 MB runtime w/ Skia/HarfBuzz/ANGLE); smoke test ExitCode=0, 12 PNGs"
+    }
+  },
+  "commits": [],
+  "captures": [
+    {
+      "id": "m1-details-dark",
+      "file": "m1-details-dark.png",
+      "title": "Details View — Dark Theme (28px)",
+      "caption": "Primary Skia virtualized FileCanvas with Steel Blue accent, compact 28px rows, drives free space, and pending queue overlays.",
+      "milestone": "M1",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m1-details-light",
+      "file": "m1-details-light.png",
+      "title": "Details View — Light Theme (28px)",
+      "caption": "Full Light theme palette with high-contrast slate typography and pending queue tinting.",
+      "milestone": "M1",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m1-address-suggestions",
+      "file": "m1-address-suggestions.png",
+      "title": "Smart Address Bar Suggestions",
+      "caption": "Instant in-memory history prefix suggestions and non-prompting UNC share completion.",
+      "milestone": "M1",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m2-status-center",
+      "file": "m2-status-center.png",
+      "title": "Status Center & Pending Overlays",
+      "caption": "Serial FIFO queue flyout with Run now and Cancel controls paired with in-list arriving and queued-delete rows.",
+      "milestone": "M2",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m3-dual-pane",
+      "file": "m3-dual-pane.png",
+      "title": "Dual-Pane Split View (F3 / F5 / F6)",
+      "caption": "Side-by-side virtualized panes with responsive compact column layout.",
+      "milestone": "M3",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m3-grid-tiles",
+      "file": "m3-grid-tiles.png",
+      "title": "Grid Tiles View",
+      "caption": "GPU-drawn Grid Tiles layout preserving queued delete and arriving overlays.",
+      "milestone": "M3",
+      "capturedAtUtc": "2026-12-25T16:01:05+00:00"
+    },
+    {
+      "id": "m4-quick-preview",
+      "file": "m4-quick-preview.png",
+      "title": "Quick Preview Overlay (Spacebar)",
+      "caption": "In-window Spacebar Quick Preview modal showing file contents and metadata.",
+      "milestone": "M4",
+      "capturedAtUtc": "2026-12-25T16:17:08+00:00"
+    },
+    {
+      "id": "m5-utilities-git",
+      "file": "m5-utilities-git.png",
+      "title": "Milestone 5 Utilities — Git Status Badges",
+      "caption": "Inline Git porcelain badges (M amber, A green, ? slate) rendered on the Skia FileCanvas with Ctrl+Shift+H checksums and Ctrl+Shift+D folder compare.",
+      "milestone": "M5",
+      "capturedAtUtc": "2026-12-25T16:17:09+00:00"
+    }
+  ],
+  "benchmarks": [
+    {
+      "metric": "Load 100,000 entries",
+      "result": "95 ms",
+      "detail": "Arena + interned extensions + NameKeys (44,164 KB alloc)",
+      "status": "pass"
+    },
+    {
+      "metric": "Natural Sort (100k)",
+      "result": "54 ms",
+      "detail": "Precomputed NameKeys arena — 0 B GC alloc",
+      "status": "pass"
+    },
+    {
+      "metric": "Steady-State Filter (100k)",
+      "result": "25 ms",
+      "detail": "1,111 matches ('Report_42') — 0 B GC alloc",
+      "status": "pass"
+    },
+    {
+      "metric": "Extension Filter ext:pdf (100k)",
+      "result": "0 ms",
+      "detail": "95,000 matches via interned ext ID — 0 B GC alloc",
+      "status": "pass"
+    },
+    {
+      "metric": "Process Working Set (100k)",
+      "result": "75.7 MB",
+      "detail": "Flat struct arrays + NameArena in Release net10.0",
+      "status": "pass"
+    },
+    {
+      "metric": "NativeAOT Binary (win-x64)",
+      "result": "18.38 MB",
+      "detail": "SharpExplorer.App.exe (33.12 MB w/ Skia/HarfBuzz/ANGLE; 111.43 MB incl. PDBs)",
+      "status": "pass"
+    }
+  ],
+  "verificationLog": "dotnet build SharpExplorer.slnx --no-restore -m:1 /nr:false\n  -> Build succeeded (0 errors, 2 pre-existing NU1903 advisories on SharpExplorer.App)\n\ndotnet test SharpExplorer.slnx --no-restore -v minimal -m:1 /nr:false\n  -> Passed! Failed: 0, Passed: 32, Skipped: 0, Total: 32, Duration: 125 ms\n\nSharpExplorer.Benchmarks.exe (Release net10.0)\n  -> Load 100,000 entries: 95 ms (44,164 KB alloc)\n  -> Natural Sort 100,000 entries: 54 ms (0 B alloc)\n  -> Filter 100,000 entries (steady-state): 25 ms, 1,111 matches (0 B alloc)\n  -> Filter ext:pdf 100,000 entries: 0 ms, 95,000 matches (0 B alloc)\n  -> Process Working Set: 75.7 MB\n\ndotnet publish src\\SharpExplorer.App\\SharpExplorer.App.csproj -c Release -r win-x64 --no-restore\n  -> Native code generated cleanly (0 AOT/trim warnings)\n  -> SharpExplorer.App.exe: 18.38 MB (total publish dir incl. PDBs: 111.43 MB)\n  -> Smoke test --demo-capture: ExitCode=0, PNGs=12",
+  "questions": [
+    {
+      "id": "q-theme-accent",
+      "title": "Default Accent Color & Visual Density",
+      "context": "SharpExplorer uses its own original Avalonia visual identity (not rustyfiles' styling). Compare the real desktop screenshots below to pick your preferred default accent color and Details row density.",
+      "activeDefault": "Steel Blue accent (#2563EB / #60A5FA) + Compact 28px Details rows",
+      "screenshotUrl": "/captures/q-accent-steel-28.png",
+      "screenshotCaption": "Current default: Steel Blue accent (#60A5FA) with compact 28px Details rows.",
+      "referenceCaptures": [
+        {
+          "label": "Current Dark Theme · 28px",
+          "url": "/captures/m1-details-dark.png",
+          "caption": "Full desktop view in Dark theme with Steel Blue accent and 28px compact rows."
+        },
+        {
+          "label": "Current Light Theme · 28px",
+          "url": "/captures/m1-details-light.png",
+          "caption": "Full desktop view in Light theme with Steel Blue accent and 28px compact rows."
+        }
+      ],
+      "options": [
+        "Steel Blue accent + Compact 28px rows (Active Default)",
+        "Follow Windows OS accent color + Compact 28px rows",
+        "Follow Windows OS accent color + Comfortable 34px rows",
+        "Neutral Monochrome accent + Compact 28px rows"
+      ],
+      "visualOptions": [
+        {
+          "value": "Steel Blue accent + Compact 28px rows (Active Default)",
+          "title": "Steel Blue + Compact 28px",
+          "subtitle": "Crisp slate/steel-blue identity with high row density.",
+          "badge": "Active Default",
+          "imageUrl": "/captures/q-accent-steel-28.png",
+          "swatches": ["#2563EB", "#60A5FA", "#1D3557"],
+          "rowHeightPx": 28,
+          "tradeoff": "High density (~22 rows visible), crisp steel-blue identity"
+        },
+        {
+          "value": "Follow Windows OS accent color + Compact 28px rows",
+          "title": "Windows OS Accent + Compact 28px",
+          "subtitle": "Sample shown with Teal OS accent; respects system theme.",
+          "badge": "OS Native",
+          "imageUrl": "/captures/q-accent-os-28.png",
+          "swatches": ["#0D9488", "#14B8A6", "#133A3B"],
+          "rowHeightPx": 28,
+          "tradeoff": "Matches Windows personalization automatically; compact density"
+        },
+        {
+          "value": "Follow Windows OS accent color + Comfortable 34px rows",
+          "title": "Windows OS Accent + Comfortable 34px",
+          "subtitle": "Taller rows for extra breathing room and easier clicking.",
+          "badge": "Airy Spacing",
+          "imageUrl": "/captures/q-accent-os-34.png",
+          "swatches": ["#0D9488", "#14B8A6", "#133A3B"],
+          "rowHeightPx": 34,
+          "tradeoff": "More breathing room & touch-friendly rows (~18 rows visible)"
+        },
+        {
+          "value": "Neutral Monochrome accent + Compact 28px rows",
+          "title": "Neutral Monochrome + Compact 28px",
+          "subtitle": "Low-saturation slate chrome for distraction-free browsing.",
+          "badge": "Minimalist",
+          "imageUrl": "/captures/q-accent-mono-28.png",
+          "swatches": ["#475569", "#94A3B8", "#27303D"],
+          "rowHeightPx": 28,
+          "tradeoff": "Ultra-quiet chrome that lets file thumbnails and content pop"
+        }
+      ],
+      "status": "open",
+      "createdAtUtc": "2026-12-25T15:27:24.2613647+00:00"
+    },
+    {
+      "id": "q-pending-overlays",
+      "title": "Pending Queue Row Style in File List",
+      "context": "When file operations wait in the serial FIFO queue, SharpExplorer marks affected items right inside the file list. Choose how strongly queued deletes and queued arrivals should stand out visually.",
+      "activeDefault": "Full-row red tint + clock for queued delete & grey ghost row + clock for queued arrival",
+      "screenshotUrl": "/captures/m2-status-center.png",
+      "screenshotCaption": "Current implementation showing full-row red tint for queued delete, blue tint for active arrival, and grey ghost row for queued arrival.",
+      "referenceCaptures": [
+        {
+          "label": "Details View + Status Center",
+          "url": "/captures/m2-status-center.png",
+          "caption": "Pending overlays alongside the Status Center flyout."
+        },
+        {
+          "label": "Grid Tiles View Overlays",
+          "url": "/captures/m3-grid-tiles.png",
+          "caption": "How queued delete/arrival overlays currently look in Grid Tiles mode."
+        }
+      ],
+      "options": [
+        "Full-row red tint + clock for queued delete & grey ghost row + clock for queued arrival",
+        "Subtle left color stripe + right status pill only",
+        "Status Center flyout only, minimal clock icon in file list"
+      ],
+      "visualOptions": [
+        {
+          "value": "Full-row red tint + clock for queued delete & grey ghost row + clock for queued arrival",
+          "title": "Full-Row Tint + Clock Icons",
+          "subtitle": "Red tint on queued deletes, faded ghost row on arrivals.",
+          "badge": "Active Default",
+          "mockupKind": "queue-tint-clock",
+          "tradeoff": "Impossible to miss queued deletes before they run"
+        },
+        {
+          "value": "Subtle left color stripe + right status pill only",
+          "title": "Left Stripe + Status Pill",
+          "subtitle": "Clean neutral row background with sharp edge indicator.",
+          "badge": "Subtle",
+          "mockupKind": "queue-stripe-pill",
+          "tradeoff": "Cleaner row background while keeping clear status badges"
+        },
+        {
+          "value": "Status Center flyout only, minimal clock icon in file list",
+          "title": "Minimal Clock Icon Only",
+          "subtitle": "Rely on the Status Center panel for full transfer details.",
+          "badge": "Minimal",
+          "mockupKind": "queue-minimal-icon",
+          "tradeoff": "Zero row-background noise in busy folders"
+        }
+      ],
+      "status": "open",
+      "createdAtUtc": "2026-12-25T16:02:00+00:00"
+    },
+    {
+      "id": "q-dual-pane-default",
+      "title": "Dual-Pane & Keyboard Ergonomics",
+      "context": "Dual-pane split view is already wired with F3 toggle and F5/F6 copy/move between panes. Decide the default startup layout and keyboard behavior.",
+      "activeDefault": "Single-pane start + F3 toggle + F5/F6 active when split",
+      "screenshotUrl": "/captures/m3-dual-pane.png",
+      "screenshotCaption": "Current Dual-Pane split view showing primary and secondary Skia FileCanvas panels side by side.",
+      "referenceCaptures": [
+        {
+          "label": "Current Dual-Pane Split View",
+          "url": "/captures/m3-dual-pane.png",
+          "caption": "F3 toggles split view; F5 copies and F6 moves between panes."
+        }
+      ],
+      "options": [
+        "Single-pane start + F3 toggle + F5/F6 active when split",
+        "Total Commander ergonomics (TcKeys enabled: Tab switches panes, F5/F6 confirm dialogs)",
+        "Auto-open Dual Pane on wide monitors (>= 1600px)"
+      ],
+      "visualOptions": [
+        {
+          "value": "Single-pane start + F3 toggle + F5/F6 active when split",
+          "title": "Single-Pane + F3 Toggle",
+          "subtitle": "Starts clean and focused; split on demand with F3.",
+          "badge": "Active Default",
+          "mockupKind": "layout-single-f3",
+          "tradeoff": "Familiar Explorer startup with instant dual-pane on demand"
+        },
+        {
+          "value": "Total Commander ergonomics (TcKeys enabled: Tab switches panes, F5/F6 confirm dialogs)",
+          "title": "Total Commander Mode",
+          "subtitle": "Dual pane focus with Tab switching & F5/F6 confirm prompts.",
+          "badge": "Power User",
+          "mockupKind": "layout-tc-mode",
+          "tradeoff": "Optimized for two-handed keyboard file management"
+        },
+        {
+          "value": "Auto-open Dual Pane on wide monitors (>= 1600px)",
+          "title": "Auto-Split on Wide Screens",
+          "subtitle": "Automatically opens second pane at 1600px+ window width.",
+          "badge": "Ultrawide",
+          "mockupKind": "layout-auto-wide",
+          "tradeoff": "Uses horizontal space automatically without pressing F3"
+        }
+      ],
+      "status": "open",
+      "createdAtUtc": "2026-12-25T16:02:00+00:00"
+    },
+    {
+      "id": "q-m5-utilities",
+      "title": "Milestone 5 Optional Utilities Priority",
+      "context": "Milestone 5 lists optional utilities (FTP/SFTP, disk usage treemap, duplicate finder, file compare, checksum hashing, shelf/drop-stack, ACL editor, Git status badges). Pick which visual workflow we should polish first.",
+      "activeDefault": "Checksum hashing + File/Folder compare + Git status badges first",
+      "screenshotUrl": "/captures/m4-quick-preview.png",
+      "screenshotCaption": "Current built-in power-tool overlay style (Quick Preview, SHA-256 verification badge).",
+      "referenceCaptures": [
+        {
+          "label": "Built-In Power Tool Overlay",
+          "url": "/captures/m4-quick-preview.png",
+          "caption": "Existing Quick Preview panel showing how integrated utilities appear."
+        }
+      ],
+      "options": [
+        "Checksum hashing + Compare + Git badges (Active Default)",
+        "Disk usage treemap + Duplicate finder first",
+        "FTP/SFTP remote browsing first",
+        "Keep Milestone 5 minimal (Benchmarks + Posix + Release only)"
+      ],
+      "visualOptions": [
+        {
+          "value": "Checksum hashing + Compare + Git badges (Active Default)",
+          "title": "Dev Suite: Hash + Compare + Git",
+          "subtitle": "Inline Git badges, SHA-256 verification & diff view.",
+          "badge": "Active Default",
+          "mockupKind": "util-dev-suite",
+          "tradeoff": "Best daily workflow for developers & file verification"
+        },
+        {
+          "value": "Disk usage treemap + Duplicate finder first",
+          "title": "Storage: Treemap + Duplicates",
+          "subtitle": "Visual space breakdown and duplicate hash grouping.",
+          "badge": "Storage Cleanup",
+          "mockupKind": "util-storage",
+          "tradeoff": "Visualizes large folders & reclaims wasted disk space"
+        },
+        {
+          "value": "FTP/SFTP remote browsing first",
+          "title": "Remote: FTP / SFTP Tabs",
+          "subtitle": "Browse servers inside tabs and queue transfers via FIFO.",
+          "badge": "Remote Ops",
+          "mockupKind": "util-sftp",
+          "tradeoff": "Browse & queue remote transfers inside the same tabs"
+        },
+        {
+          "value": "Keep Milestone 5 minimal (Benchmarks + Posix + Release only)",
+          "title": "Minimal: Speed & NativeAOT Only",
+          "subtitle": "Skip extra utilities; maximize startup speed & small binary.",
+          "badge": "Lean Binary",
+          "mockupKind": "util-minimal",
+          "tradeoff": "Smallest NativeAOT footprint, focus on raw speed & stability"
+        }
+      ],
+      "status": "open",
+      "createdAtUtc": "2026-12-25T15:27:24.2613848+00:00"
+    }
+  ],
+  "comments": [],
+  "activity": [
+    {
+      "utc": "2026-12-25T16:18:30+00:00",
+      "kind": "agent",
+      "message": "NativeAOT win-x64 publish verified (18.38 MB exe, smoke test ExitCode=0, 12 PNGs). Added Git badges (M/A/D/?), Folder Compare dialog (Ctrl+Shift+D), Bulk Rename live demo, and Release benchmark dashboard."
+    },
+    {
+      "utc": "2026-12-25T16:17:09+00:00",
+      "kind": "agent",
+      "message": "100k Release benchmarks complete: Load 95 ms, Sort 54 ms (0 B alloc), Filter 25 ms (0 B alloc), ext:pdf 0 ms (0 B alloc), Working Set 75.7 MB."
+    },
+    {
+      "utc": "2026-12-25T16:02:00+00:00",
+      "kind": "agent",
+      "message": "Added visual context to all 4 Review Portal questions: 4 real Avalonia accent/density captures, inline UI mockups, and a side-by-side comparison lightbox."
+    },
+    {
+      "utc": "2026-12-25T16:01:06+00:00",
+      "kind": "agent",
+      "message": "Verified build (0 errors), 32/32 tests passing (incl. GC alloc checks), and generated 11 desktop PNG captures."
+    },
+    {
+      "utc": "2026-12-25T15:27:24.2614183+00:00",
+      "kind": "agent",
+      "message": "Review Portal initialized on http://localhost:5088."
+    }
+  ]
+}
