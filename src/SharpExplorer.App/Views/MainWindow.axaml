@@ -331,9 +331,12 @@
               Padding="12"
               BoxShadow="0 10 30 0 #66000000">
         <DockPanel LastChildFill="True">
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto" Margin="0,0,0,8">
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="*,Auto,6,Auto" Margin="0,0,0,8">
             <TextBlock Text="Status Center" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
-            <Button Grid.Column="1" x:Name="ClearFinishedButton" Content="Clear finished" FontSize="11" Padding="8,3" CornerRadius="5" />
+            <Button Grid.Column="1" x:Name="ClearFinishedButton" Content="Clear finished" FontSize="11" Padding="8,3" CornerRadius="5" VerticalAlignment="Center" />
+            <Button Grid.Column="3" x:Name="CloseStatusCenterButton" Classes="icon-btn" Width="24" Height="24" CornerRadius="5" VerticalAlignment="Center" ToolTip.Tip="Close Status Center (Esc)">
+              <PathIcon Data="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z" Width="10" Height="10" />
+            </Button>
           </Grid>
           <ScrollViewer>
             <StackPanel x:Name="StatusCenterList" Spacing="8" />
