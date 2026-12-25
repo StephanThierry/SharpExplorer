@@ -2602,6 +2602,7 @@ public sealed partial class MainWindow : Window
             row.Children.Add(val);
             PreviewPaneMetaHost.Children.Add(row);
         }
+        PreviewPaneMetaFooter.IsVisible = PreviewPaneMetaHost.Children.Count > 0;
     }
 
     private void ShowPreviewPlaceholder(string title, string subtitle, string message, bool isDirectory = false, IEnumerable<(string Label, string Value, bool Mono)>? meta = null)
@@ -2610,6 +2611,8 @@ public sealed partial class MainWindow : Window
         PreviewPaneImage.IsVisible = false;
         PreviewPaneTextScroll.IsVisible = false;
         PreviewPaneVideoScroll.IsVisible = false;
+        PreviewPaneFolderScroll.IsVisible = false;
+        PreviewPaneFolderInfoHost.Children.Clear();
         PreviewPanePlaceholder.Text = message;
         PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
@@ -2623,7 +2626,10 @@ public sealed partial class MainWindow : Window
         if (meta is not null)
             SetPreviewPaneMeta(meta);
         else
+        {
             PreviewPaneMetaHost.Children.Clear();
+            PreviewPaneMetaFooter.IsVisible = false;
+        }
     }
 
     private void UpdatePreviewPane()
@@ -2673,49 +2679,115 @@ public sealed partial class MainWindow : Window
 
         if (isDir)
         {
-            _ = Task.Run(() =>
-            {
-                string body;
-                try
-                {
-                    var items = new List<string>(24);
-                    int count = 0;
-                    foreach (var info in new DirectoryInfo(fullPath).EnumerateFileSystemInfos())
-                    {
-                        if (ct.IsCancellationRequested) return;
-                        count++;
-                        if (items.Count < 24)
-                        {
-                            bool subDir = (info.Attributes & FileAttributes.Directory) != 0;
-                            items.Add(subDir ? $"[DIR]  {info.Name}" : $"       {info.Name}");
-                        }
-                        if (count >= 200) break;
-                    }
-                    body = items.Count == 0
-                        ? "This folder is empty."
-                        : string.Join(Environment.NewLine, items) + (count > 24 ? $"{Environment.NewLine}… ({(count >= 200 ? "200+" : count.ToString(System.Globalization.CultureInfo.InvariantCulture))} items)" : "");
-                }
-                catch (UnauthorizedAccessException)
-                {
-                    body = "Access denied.";
-                }
-                catch (Exception ex)
-                {
-                    body = $"Could not read folder: {ex.Message}";
-                }
+            ShowPreviewPlaceholder(name, "Folder", "", isDirectory: true, meta: null);
+            PreviewPaneFolderBigIcon.Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#F5B942" : "#D98A16"));
 
-                if (ct.IsCancellationRequested) return;
-                Dispatcher.UIThread.Post(() =>
+            var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
+            var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
+
+            TextBlock AddFolderInfoRow(string label, string value, bool mono = false, bool wrap = false, double topMargin = 0)
+            {
+                var row = new Grid
                 {
-                    if (ct.IsCancellationRequested || !_previewPaneOpen) return;
-                    DisposePreviewPaneBitmap();
-                    PreviewPaneImage.IsVisible = false;
-                    PreviewPanePlaceholder.IsVisible = false;
-                    PreviewPaneVideoScroll.IsVisible = false;
-                    PreviewPaneText.Text = body;
-                    PreviewPaneTextScroll.IsVisible = true;
+                    ColumnDefinitions = new ColumnDefinitions("76,*"),
+                    Margin = topMargin > 0 ? new Thickness(0, topMargin, 0, 0) : default
+                };
+                row.Children.Add(new TextBlock
+                {
+                    Text = label,
+                    FontSize = 11.5,
+                    Foreground = mutedBrush,
+                    VerticalAlignment = wrap ? VerticalAlignment.Top : VerticalAlignment.Center
                 });
-            }, ct);
+                var val = new TextBlock
+                {
+                    Text = value,
+                    FontSize = 11.5,
+                    FontFamily = mono ? new FontFamily("Consolas") : FontFamily.Default,
+                    Foreground = textBrush,
+                    TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+                    TextTrimming = wrap ? TextTrimming.None : TextTrimming.CharacterEllipsis
+                };
+                Grid.SetColumn(val, 1);
+                row.Children.Add(val);
+                PreviewPaneFolderInfoHost.Children.Add(row);
+                return val;
+            }
+
+            AddFolderInfoRow("Type", "File folder");
+
+            string initialSize;
+            bool needScan = false;
+            if (targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
+            {
+                if (fs.AccessDenied)
+                    initialSize = "Access denied";
+                else if (fs.IsScanning)
+                {
+                    initialSize = $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes))} (calculating…)";
+                    needScan = true;
+                }
+                else
+                    initialSize = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
+            }
+            else
+            {
+                initialSize = "Calculating…";
+                needScan = true;
+            }
+
+            var sizeVal = AddFolderInfoRow("Size", initialSize, mono: true);
+            string modifiedStr = entry.ModifiedUtcTicks > 0
+                ? new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : "—";
+            string createdStr = entry.CreatedUtcTicks > 0
+                ? new DateTime(entry.CreatedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)
+                : "—";
+
+            AddFolderInfoRow("Modified", modifiedStr, mono: true, topMargin: 8);
+            AddFolderInfoRow("Created", createdStr, mono: true);
+            AddFolderInfoRow("Location", tab.Path, mono: true, wrap: true);
+
+            PreviewPaneFolderScroll.IsVisible = true;
+
+            if (needScan)
+            {
+                _ = Task.Run(async () =>
+                {
+                    string sizeText;
+                    try
+                    {
+                        var root = FolderSizeScanner.CreateRoot(fullPath);
+                        await FolderSizeScanner.ScanAsync(root, ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested) return;
+
+                        if (root.AccessDenied && root.LogicalBytes == 0 && root.FileCount == 0 && root.FolderCount == 0)
+                            sizeText = "Access denied";
+                        else if (root.FileCount == 0 && root.FolderCount == 0 && root.LogicalBytes == 0)
+                            sizeText = "0 B (empty)";
+                        else
+                        {
+                            string formatted = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, root.LogicalBytes));
+                            sizeText = $"{formatted} ({root.FileCount:N0} files, {root.FolderCount:N0} folders)";
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return;
+                    }
+                    catch
+                    {
+                        sizeText = "Unavailable";
+                    }
+
+                    if (ct.IsCancellationRequested) return;
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested && _previewPaneOpen && PreviewPaneFolderScroll.IsVisible)
+                            sizeVal.Text = sizeText;
+                    });
+                }, ct);
+            }
             return;
         }
 
@@ -2764,6 +2836,7 @@ public sealed partial class MainWindow : Window
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneFolderScroll.IsVisible = false;
                         PreviewPaneImage.IsVisible = true;
                     }
                     else
@@ -2803,6 +2876,7 @@ public sealed partial class MainWindow : Window
             PreviewPanePlaceholder.IsVisible = false;
             PreviewPaneImage.IsVisible = false;
             PreviewPaneTextScroll.IsVisible = false;
+            PreviewPaneFolderScroll.IsVisible = false;
             PreviewPaneVideoHost.Children.Clear();
 
             for (int i = 0; i < percents.Length; i++)
