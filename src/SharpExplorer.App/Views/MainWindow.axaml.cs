@@ -347,8 +347,9 @@ public sealed partial class MainWindow : Window
         {
             _queue.QueueFileOps = _settings.QueueFileOps;
             ActiveTab.Filter.ShowHidden = _settings.ShowHidden;
+            App.ApplyTheme(_settings.Theme);
+            SyncThemeVisuals();
             ApplyFilter();
-            RenderDrives();
             if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
             StatusMessage.Text = "Settings saved.";
         }
@@ -438,8 +439,8 @@ public sealed partial class MainWindow : Window
             {
                 Padding = new Thickness(10, 8),
                 CornerRadius = new CornerRadius(7),
-                Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
-                BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+                Background = AppDialogs.ResolveThemeBrush("SeSurface2", this),
+                BorderBrush = AppDialogs.ResolveThemeBrush("SeBorder", this),
                 BorderThickness = new Thickness(1),
                 Child = cardBody
             });
@@ -2640,6 +2641,19 @@ public sealed partial class MainWindow : Window
         using var treeRtb = new RenderTargetBitmap(new PixelSize(1160, 560), new Vector(96, 96));
         treeRtb.Render(treeVisual);
         treeRtb.Save(Path.Combine(outputDir, "m5-treesize-analyzer.png"));
+
+        // 14. Redesigned Settings window capture (Light theme centered over populated Light MainWindow to prove zero bleed-through)
+        _isDark = false;
+        App.ApplyTheme(ThemePreference.Light);
+        SyncThemeVisuals();
+        var settingsVisual = AppDialogs.CreateSettingsPreviewVisual(_settings, isDark: false);
+        settingsVisual.HorizontalAlignment = HorizontalAlignment.Center;
+        settingsVisual.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetRowSpan(settingsVisual, 4);
+        var winRootGrid = (Grid)Content!;
+        winRootGrid.Children.Add(settingsVisual);
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-settings-light.png"));
+        winRootGrid.Children.Remove(settingsVisual);
     }
 
     private async Task PumpAndCaptureAsync(string filePath)

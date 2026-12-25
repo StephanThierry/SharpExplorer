@@ -5,6 +5,7 @@ using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using Avalonia.Threading;
 using SharpExplorer.App.Controls;
 using SharpExplorer.Core.Utilities;
@@ -57,7 +58,8 @@ public sealed class TreeSizeWindow : Window
         MinWidth = 760;
         MinHeight = 420;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Background = (IBrush?)Application.Current?.Resources["SeBg"];
+        RequestedThemeVariant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        Background = AppDialogs.ResolveThemeBrushForDark("SeBg", isDark);
 
         _canvas = new TreeSizeCanvas { IsDarkTheme = isDark };
         _scrollBar = new ScrollBar { Orientation = Orientation.Vertical, Minimum = 0, Maximum = 0, AllowAutoHide = false };
@@ -77,7 +79,7 @@ public sealed class TreeSizeWindow : Window
             Padding = new Thickness(12, 4),
             CornerRadius = new CornerRadius(6),
             FontSize = 12,
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = AppDialogs.ResolveThemeBrushForDark("SeAccent", isDark),
             Foreground = Brushes.White
         };
 
@@ -99,8 +101,8 @@ public sealed class TreeSizeWindow : Window
 
         var headerBorder = new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface"],
-            BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+            Background = AppDialogs.ResolveThemeBrushForDark("SeSurface", isDark),
+            BorderBrush = AppDialogs.ResolveThemeBrushForDark("SeBorder", isDark),
             BorderThickness = new Thickness(0, 0, 0, 1),
             Padding = new Thickness(14, 10),
             Child = headerGrid
@@ -126,8 +128,8 @@ public sealed class TreeSizeWindow : Window
 
         var footerBorder = new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface"],
-            BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+            Background = AppDialogs.ResolveThemeBrushForDark("SeSurface", isDark),
+            BorderBrush = AppDialogs.ResolveThemeBrushForDark("SeBorder", isDark),
             BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(14, 6),
             Child = footerGrid

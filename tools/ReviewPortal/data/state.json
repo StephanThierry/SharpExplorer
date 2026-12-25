@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "Folder Tree mode w/ UNC share labels, full Right-Click Context Menu, and TreeSize-style Folder Size Analyzer (36/36 tests, 17 PNGs, NativeAOT 18.84 MB verified)",
-  "lastUpdatedUtc": "2026-12-25T17:16:30+00:00",
+  "currentTask": "Redesigned solid-opaque Settings window w/ grouped cards & live theme selector + fixed transparent dialog brush lookup across all dialogs (36/36 tests, 18 PNGs, NativeAOT 18.85 MB verified)",
+  "lastUpdatedUtc": "2026-12-25T17:25:00+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -56,11 +56,11 @@
     },
     "uiCapture": {
       "status": "pass",
-      "detail": "17 desktop PNG captures generated (13 milestone incl. Folder Tree, Drive Cards, List view, Grid S/M/L, TreeSize analyzer \u002B 4 q-accent-*)"
+      "detail": "18 desktop PNG captures generated (14 milestone incl. redesigned Light Settings window, TreeSize analyzer, Folder Tree, Drive Cards \u002B 4 q-accent-*)"
     },
     "nativeAot": {
       "status": "pass",
-      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.84 MB exe, 113.22 MB incl. PDBs); smoke test ExitCode=0, 17 PNGs"
+      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.85 MB exe, 113.26 MB incl. PDBs); smoke test ExitCode=0, 18 PNGs"
     }
   },
   "commits": [
@@ -199,6 +199,14 @@
       "caption": "Right-click TreeSize-style analyzer with concurrent scanning, hourglass badges for active subfolders, access-denied warnings, warm-gold proportional bars, [N Files] groups, and % of Parent bars.",
       "milestone": "M5",
       "capturedAtUtc": "2026-12-25T17:15:18+00:00"
+    },
+    {
+      "id": "m5-settings-light",
+      "file": "m5-settings-light.png",
+      "title": "Settings Window \u2014 Solid Grouped Cards",
+      "caption": "Redesigned Settings dialog with guaranteed solid opaque theme surfaces (zero bleed-through), theme selector, grouped Appearance/Operations/Navigation cards, and sticky footer.",
+      "milestone": "M5",
+      "capturedAtUtc": "2026-12-25T17:23:30+00:00"
     }
   ],
   "benchmarks": [
@@ -234,8 +242,8 @@
     },
     {
       "metric": "NativeAOT Binary (win-x64)",
-      "result": "18.84 MB",
-      "detail": "SharpExplorer.App.exe w/ folder # icon (113.22 MB incl. PDBs; smoke test ExitCode=0, 17 PNGs)",
+      "result": "18.85 MB",
+      "detail": "SharpExplorer.App.exe w/ folder # icon (113.26 MB incl. PDBs; smoke test ExitCode=0, 18 PNGs)",
       "status": "pass"
     }
   ],
@@ -495,6 +503,11 @@
   ],
   "comments": [],
   "activity": [
+    {
+      "utc": "2026-12-25T17:25:00+00:00",
+      "kind": "agent",
+      "message": "Fixed transparent dialog ThemeDictionaries brush lookup across all dialogs and redesigned Settings window with solid opaque surfaces, grouped cards, theme selector, and sticky header/footer (36/36 tests, 18 PNGs, NativeAOT 18.85 MB exe)."
+    },
     {
       "utc": "2026-12-25T17:16:30+00:00",
       "kind": "agent",

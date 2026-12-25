@@ -1,7 +1,9 @@
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
 using SharpExplorer.Core.Model;
 using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Rename;
@@ -12,9 +14,57 @@ namespace SharpExplorer.App.Dialogs;
 
 public static class AppDialogs
 {
-    public static Window CreateStyledDialog(string title, double width, double height, Control content)
+    public static bool IsDarkActive(Window? owner = null)
+        => (owner?.ActualThemeVariant ?? Application.Current?.ActualThemeVariant) == ThemeVariant.Dark;
+
+    public static IBrush ResolveThemeBrush(string key, Window? owner = null)
+    {
+        var variant = owner?.ActualThemeVariant ?? Application.Current?.ActualThemeVariant ?? ThemeVariant.Dark;
+        return ResolveThemeBrushForDark(key, variant == ThemeVariant.Dark);
+    }
+
+    public static IBrush ResolveThemeBrushForDark(string key, bool isDark)
+    {
+        var variant = isDark ? ThemeVariant.Dark : ThemeVariant.Light;
+        if (Application.Current is { } app && app.TryFindResource(key, variant, out var res) && res is IBrush brush)
+            return brush;
+
+        string hex = (key, isDark) switch
+        {
+            ("SeBg", true) => "#0E1116",
+            ("SeBg", false) => "#F4F6F9",
+            ("SeSurface", true) => "#161B22",
+            ("SeSurface", false) => "#FFFFFF",
+            ("SeSurface2", true) => "#1E2530",
+            ("SeSurface2", false) => "#ECEFF4",
+            ("SeBorder", true) => "#2C3542",
+            ("SeBorder", false) => "#D2D9E2",
+            ("SeText", true) => "#E6EDF3",
+            ("SeText", false) => "#18202B",
+            ("SeMuted", true) => "#8B96A5",
+            ("SeMuted", false) => "#5B6675",
+            ("SeAccent", true) => "#2563EB",
+            ("SeAccent", false) => "#2563EB",
+            ("SeAccentBg", true) => "#1D3557",
+            ("SeAccentBg", false) => "#DBEAFE",
+            _ => isDark ? "#161B22" : "#FFFFFF",
+        };
+        return new SolidColorBrush(Color.Parse(hex));
+    }
+
+    public static Window CreateStyledDialog(
+        string title,
+        double width,
+        double height,
+        Control content,
+        Window? owner = null,
+        bool canResize = false,
+        Thickness? padding = null)
     {
         var mainIcon = (Application.Current?.ApplicationLifetime as Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime)?.MainWindow?.Icon;
+        var bg = ResolveThemeBrush("SeBg", owner);
+        var fg = ResolveThemeBrush("SeText", owner);
+        var variant = owner?.ActualThemeVariant ?? Application.Current?.ActualThemeVariant;
         return new Window
         {
             Title = title,
@@ -22,11 +72,14 @@ public static class AppDialogs
             Width = width,
             Height = height,
             WindowStartupLocation = WindowStartupLocation.CenterOwner,
-            CanResize = false,
-            Background = (IBrush?)Application.Current?.Resources["SeBg"],
+            CanResize = canResize,
+            RequestedThemeVariant = variant,
+            Background = bg,
+            Foreground = fg,
             Content = new Border
             {
-                Padding = new Thickness(18),
+                Background = bg,
+                Padding = padding ?? new Thickness(18),
                 Child = content
             }
         };
@@ -51,7 +104,7 @@ public static class AppDialogs
             TextWrapping = TextWrapping.Wrap
         });
 
-        var dlg = CreateStyledDialog("Merge Folders", 470, 210, root);
+        var dlg = CreateStyledDialog("Merge Folders", 470, 210, root, owner);
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -65,7 +118,7 @@ public static class AppDialogs
             Content = "Merge Folders",
             Padding = new Thickness(16, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = ResolveThemeBrush("SeAccent", owner),
             Foreground = Brushes.White
         };
         cancelBtn.Click += (_, _) => { merge = false; dlg.Close(); };
@@ -121,7 +174,7 @@ public static class AppDialogs
             {
                 Padding = new Thickness(10, 8),
                 CornerRadius = new CornerRadius(6),
-                Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+                Background = ResolveThemeBrush("SeSurface2", owner),
                 Child = row
             });
         }
@@ -145,14 +198,14 @@ public static class AppDialogs
             Margin = new Thickness(0, 12, 0, 0)
         };
         DockPanel.SetDock(footer, Dock.Bottom);
-        var dlg = CreateStyledDialog("Resolve Conflicts", 560, 390, root);
+        var dlg = CreateStyledDialog("Resolve Conflicts", 560, 390, root, owner);
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
         var apply = new Button
         {
             Content = "Apply",
             Padding = new Thickness(16, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = ResolveThemeBrush("SeAccent", owner),
             Foreground = Brushes.White
         };
         cancel.Click += (_, _) => dlg.Close();
@@ -174,7 +227,7 @@ public static class AppDialogs
         root.Children.Add(new TextBlock { Text = prompt, FontSize = 13.5, FontWeight = FontWeight.SemiBold });
         root.Children.Add(box);
 
-        var dlg = CreateStyledDialog(title, 420, 165, root);
+        var dlg = CreateStyledDialog(title, 420, 165, root, owner);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
         var ok = new Button
@@ -182,7 +235,7 @@ public static class AppDialogs
             Content = okButtonText,
             Padding = new Thickness(14, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = ResolveThemeBrush("SeAccent", owner),
             Foreground = Brushes.White
         };
         void Submit()
@@ -296,88 +349,296 @@ public static class AppDialogs
         root.Children.Add(new TextBlock { Text = $"Properties — {name}", FontSize = 15, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         root.Children.Add(new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
-            BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+            Background = ResolveThemeBrush("SeSurface2", owner),
+            BorderBrush = ResolveThemeBrush("SeBorder", owner),
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(8),
             Padding = new Thickness(14),
             Child = grid
         });
-        var dlg = CreateStyledDialog("Properties", 500, 320, root);
+        var dlg = CreateStyledDialog("Properties", 500, 320, root, owner);
         var closeBtn = new Button { Content = "Close", HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
         closeBtn.Click += (_, _) => dlg.Close();
         root.Children.Add(closeBtn);
         await dlg.ShowDialog(owner);
     }
 
-    public static async Task<bool> ShowSettingsDialogAsync(Window owner, AppSettings settings)
+    private static Control BuildSettingsLayout(
+        AppSettings settings,
+        bool isDark,
+        Action? onCancel,
+        Action? onSave)
     {
-        bool saved = false;
-        var chkQueue = new CheckBox { Content = "Run file operations one at a time (serial queue)", IsChecked = settings.QueueFileOps };
-        var chkTree = new CheckBox { Content = "Show expandable folder tree in sidebar (Folder mode)", IsChecked = settings.SidebarFolderTree };
-        var chkSpace = new CheckBox { Content = "Show drive space in sidebar tree", IsChecked = settings.SidebarDriveSpace };
-        var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree };
-        var chkCmd = new CheckBox { Content = "Allow address bar commands (fixed EXEC_EXTS)", IsChecked = settings.AddressCommands };
-        var chkHidden = new CheckBox { Content = "Show hidden files", IsChecked = settings.ShowHidden };
-        var chkBg = new CheckBox { Content = "Keep running in background on window close", IsChecked = settings.RunInBackground };
-        var chkTc = new CheckBox { Content = "Total Commander key bindings (F5/F6)", IsChecked = settings.TcKeys };
-        var chkWsl = new CheckBox { Content = "Strip Zone.Identifier when copying to WSL", IsChecked = settings.WslStripZoneIdentifier };
+        var bg = ResolveThemeBrushForDark("SeBg", isDark);
+        var surface = ResolveThemeBrushForDark("SeSurface", isDark);
+        var surface2 = ResolveThemeBrushForDark("SeSurface2", isDark);
+        var border = ResolveThemeBrushForDark("SeBorder", isDark);
+        var text = ResolveThemeBrushForDark("SeText", isDark);
+        var muted = ResolveThemeBrushForDark("SeMuted", isDark);
+        var accentBg = ResolveThemeBrushForDark("SeAccentBg", isDark);
+        var accentIcon = new SolidColorBrush(Color.Parse(isDark ? "#60A5FA" : "#2563EB"));
+        var primaryBtnBg = new SolidColorBrush(Color.Parse("#2563EB"));
+
+        var themeCombo = new ComboBox
+        {
+            ItemsSource = new[] { "System default", "Dark", "Light" },
+            SelectedIndex = (int)settings.Theme,
+            Width = 170
+        };
+        var chkTree = new CheckBox { Content = "Show expandable folder tree in sidebar (Folder mode)", IsChecked = settings.SidebarFolderTree, Foreground = text, FontSize = 12.8 };
+        var chkSpace = new CheckBox { Content = "Show drive space in sidebar", IsChecked = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.8 };
+        var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree, IsEnabled = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.5, Margin = new Thickness(24, 0, 0, 0) };
+        var chkHidden = new CheckBox { Content = "Show hidden files and folders", IsChecked = settings.ShowHidden, Foreground = text, FontSize = 12.8 };
+
+        chkSpace.IsCheckedChanged += (_, _) => chkFree.IsEnabled = chkSpace.IsChecked == true;
+
+        var chkQueue = new CheckBox { Content = "Run file operations one at a time (serial FIFO queue)", IsChecked = settings.QueueFileOps, Foreground = text, FontSize = 12.8 };
         var verifyCombo = new ComboBox
         {
             ItemsSource = new[] { "Off (moves still use Quick)", "Quick (sample check)", "Full (SHA-256)" },
-            SelectedIndex = (int)settings.CopyVerify,
-            Width = 240
+            SelectedIndex = Math.Clamp((int)settings.CopyVerify, 0, 2),
+            Width = 220
+        };
+        var chkWsl = new CheckBox { Content = "Strip Zone.Identifier when copying to WSL", IsChecked = settings.WslStripZoneIdentifier, Foreground = text, FontSize = 12.8 };
+
+        var chkCmd = new CheckBox { Content = "Allow address bar commands (fixed EXEC_EXTS)", IsChecked = settings.AddressCommands, Foreground = text, FontSize = 12.8 };
+        var chkTc = new CheckBox { Content = "Total Commander key bindings (F5/F6)", IsChecked = settings.TcKeys, Foreground = text, FontSize = 12.8 };
+        var chkBg = new CheckBox { Content = "Keep running in background on window close", IsChecked = settings.RunInBackground, Foreground = text, FontSize = 12.8 };
+
+        Border MakeCard(string sectionTitle, params Control[] children)
+        {
+            var stack = new StackPanel { Spacing = 9 };
+            stack.Children.Add(new TextBlock
+            {
+                Text = sectionTitle,
+                FontSize = 10.5,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = muted,
+                LetterSpacing = 0.6,
+                Margin = new Thickness(0, 0, 0, 2)
+            });
+            foreach (var c in children)
+                stack.Children.Add(c);
+
+            return new Border
+            {
+                Background = surface,
+                BorderBrush = border,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(16, 13),
+                Child = stack
+            };
+        }
+
+        TextBlock Hint(string s) => new()
+        {
+            Text = s,
+            FontSize = 11.2,
+            Foreground = muted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(28, -5, 0, 0)
         };
 
-        var root = new StackPanel { Spacing = 10 };
-        root.Children.Add(new TextBlock { Text = "SharpExplorer Settings", FontSize = 16, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
-        root.Children.Add(chkQueue);
-        root.Children.Add(chkTree);
-        root.Children.Add(chkSpace);
-        root.Children.Add(chkFree);
-        root.Children.Add(chkCmd);
-        root.Children.Add(chkHidden);
-        root.Children.Add(chkBg);
-        root.Children.Add(chkTc);
-        root.Children.Add(chkWsl);
-        root.Children.Add(new StackPanel
+        var themeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        themeRow.Children.Add(new StackPanel
         {
-            Orientation = Orientation.Horizontal,
-            Spacing = 10,
-            Margin = new Thickness(0, 4, 0, 0),
-            Children = { new TextBlock { Text = "Copy verification:", VerticalAlignment = VerticalAlignment.Center }, verifyCombo }
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Theme", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Applies immediately when saved", FontSize = 11.2, Foreground = muted }
+            }
         });
+        Grid.SetColumn(themeCombo, 1);
+        themeRow.Children.Add(themeCombo);
 
-        var dlg = CreateStyledDialog("Settings", 490, 465, root);
-        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 14, 0, 0) };
-        var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
-        var save = new Button
+        var verifyRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        verifyRow.Children.Add(new StackPanel
         {
-            Content = "Save",
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Copy verification", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Check destination integrity after transfers", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(verifyCombo, 1);
+        verifyRow.Children.Add(verifyCombo);
+
+        var appearanceCard = MakeCard(
+            "APPEARANCE & SIDEBAR",
+            themeRow,
+            new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
+            chkTree,
+            Hint("Switch between expandable folder tree and drive cards anytime from the sidebar header."),
+            chkSpace,
+            chkFree,
+            chkHidden);
+
+        var opsCard = MakeCard(
+            "FILE OPERATIONS & SAFETY",
+            chkQueue,
+            Hint("Prevents disk thrashing during concurrent copies, moves, and deletes with live queue overlays."),
+            new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
+            verifyRow,
+            chkWsl);
+
+        var navCard = MakeCard(
+            "NAVIGATION & BEHAVIOR",
+            chkCmd,
+            Hint("Lets you run allowed executables directly from the smart address bar."),
+            chkTc,
+            chkBg);
+
+        // Header bar
+        var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,12,*") };
+        headerGrid.Children.Add(new Border
+        {
+            Width = 36,
+            Height = 36,
+            CornerRadius = new CornerRadius(9),
+            Background = accentBg,
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new PathIcon
+            {
+                Data = Geometry.Parse("M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6c-1.98 0-3.6-1.62-3.6-3.6s1.62-3.6 3.6-3.6 3.6 1.62 3.6 3.6-1.62 3.6-3.6 3.6z"),
+                Width = 18,
+                Height = 18,
+                Foreground = accentIcon,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        });
+        var titleStack = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        titleStack.Children.Add(new TextBlock { Text = "Settings", FontSize = 16.5, FontWeight = FontWeight.SemiBold, Foreground = text });
+        titleStack.Children.Add(new TextBlock { Text = "Configure appearance, sidebar, file operations, and shortcuts", FontSize = 11.5, Foreground = muted });
+        Grid.SetColumn(titleStack, 2);
+        headerGrid.Children.Add(titleStack);
+
+        var headerBorder = new Border
+        {
+            Background = surface,
+            BorderBrush = border,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(20, 14),
+            Child = headerGrid
+        };
+
+        // Footer bar
+        var footerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,8,Auto") };
+        footerGrid.Children.Add(new TextBlock
+        {
+            Text = "Saved to settings.json",
+            FontSize = 11.2,
+            Foreground = muted,
+            VerticalAlignment = VerticalAlignment.Center
+        });
+        var cancelBtn = new Button
+        {
+            Content = "Cancel",
             Padding = new Thickness(16, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
-            Foreground = Brushes.White
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text
         };
-        cancel.Click += (_, _) => dlg.Close();
-        save.Click += (_, _) =>
+        var saveBtn = new Button
         {
-            settings.QueueFileOps = chkQueue.IsChecked == true;
+            Content = "Save Changes",
+            Padding = new Thickness(18, 6),
+            CornerRadius = new CornerRadius(6),
+            Background = primaryBtnBg,
+            Foreground = Brushes.White,
+            FontWeight = FontWeight.SemiBold
+        };
+        cancelBtn.Click += (_, _) => onCancel?.Invoke();
+        saveBtn.Click += (_, _) =>
+        {
+            settings.Theme = (ThemePreference)Math.Clamp(themeCombo.SelectedIndex, 0, 2);
             settings.SidebarFolderTree = chkTree.IsChecked == true;
             settings.SidebarDriveSpace = chkSpace.IsChecked == true;
             settings.SidebarDriveFree = chkFree.IsChecked == true;
-            settings.AddressCommands = chkCmd.IsChecked == true;
             settings.ShowHidden = chkHidden.IsChecked == true;
-            settings.RunInBackground = chkBg.IsChecked == true;
-            settings.TcKeys = chkTc.IsChecked == true;
-            settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
+            settings.QueueFileOps = chkQueue.IsChecked == true;
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
-            saved = true;
-            dlg.Close();
+            settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
+            settings.AddressCommands = chkCmd.IsChecked == true;
+            settings.TcKeys = chkTc.IsChecked == true;
+            settings.RunInBackground = chkBg.IsChecked == true;
+            onSave?.Invoke();
         };
-        buttons.Children.Add(cancel);
-        buttons.Children.Add(save);
-        root.Children.Add(buttons);
+        Grid.SetColumn(cancelBtn, 1);
+        footerGrid.Children.Add(cancelBtn);
+        Grid.SetColumn(saveBtn, 3);
+        footerGrid.Children.Add(saveBtn);
+
+        var footerBorder = new Border
+        {
+            Background = surface,
+            BorderBrush = border,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            Padding = new Thickness(20, 12),
+            Child = footerGrid
+        };
+
+        var bodyScroll = new ScrollViewer
+        {
+            Background = bg,
+            Content = new StackPanel
+            {
+                Spacing = 12,
+                Margin = new Thickness(20, 16),
+                Children = { appearanceCard, opsCard, navCard }
+            }
+        };
+
+        var root = new Grid { RowDefinitions = new RowDefinitions("Auto,*,Auto"), Background = bg };
+        root.Children.Add(headerBorder);
+        Grid.SetRow(bodyScroll, 1);
+        root.Children.Add(bodyScroll);
+        Grid.SetRow(footerBorder, 2);
+        root.Children.Add(footerBorder);
+        return root;
+    }
+
+    public static Control CreateSettingsPreviewVisual(AppSettings settings, bool isDark)
+        => new Border
+        {
+            Width = 660,
+            Height = 610,
+            Background = ResolveThemeBrushForDark("SeBg", isDark),
+            BorderBrush = ResolveThemeBrushForDark("SeBorder", isDark),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            ClipToBounds = true,
+            Child = BuildSettingsLayout(settings.Clone(), isDark, onCancel: null, onSave: null)
+        };
+
+    public static async Task<bool> ShowSettingsDialogAsync(Window owner, AppSettings settings)
+    {
+        bool saved = false;
+        Window? dlg = null;
+        var content = BuildSettingsLayout(
+            settings,
+            IsDarkActive(owner),
+            onCancel: () => dlg?.Close(),
+            onSave: () => { saved = true; dlg?.Close(); });
+
+        dlg = CreateStyledDialog("Settings — SharpExplorer", 650, 620, content, owner, canResize: true, padding: new Thickness(0));
+        dlg.MinWidth = 540;
+        dlg.MinHeight = 460;
+        dlg.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape)
+            {
+                dlg.Close();
+                e.Handled = true;
+            }
+        };
 
         await dlg.ShowDialog(owner);
         return saved;
@@ -401,7 +662,7 @@ public static class AppDialogs
             TextWrapping = TextWrapping.Wrap
         });
 
-        var dlg = CreateStyledDialog("Interrupted Transfers", 460, 195, root);
+        var dlg = CreateStyledDialog("Interrupted Transfers", 460, 195, root, owner);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 10, 0, 0) };
         var later = new Button { Content = "Later", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
         var discard = new Button { Content = "Discard", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
@@ -410,7 +671,7 @@ public static class AppDialogs
             Content = "Resume",
             Padding = new Thickness(16, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = ResolveThemeBrush("SeAccent", owner),
             Foreground = Brushes.White
         };
         later.Click += (_, _) => { choice = "later"; dlg.Close(); };
@@ -462,7 +723,7 @@ public static class AppDialogs
                     Text = line,
                     FontFamily = new FontFamily("Consolas"),
                     FontSize = 11.5,
-                    Foreground = s.ValidationError is not null ? Brushes.OrangeRed : ((IBrush?)Application.Current?.Resources["SeText"] ?? Brushes.White)
+                    Foreground = s.ValidationError is not null ? Brushes.OrangeRed : ResolveThemeBrush("SeText", owner)
                 });
             }
             errorText.IsVisible = currentPlan.HasErrors;
@@ -499,14 +760,14 @@ public static class AppDialogs
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 10, 0, 0) };
         DockPanel.SetDock(footer, Dock.Bottom);
-        var dlg = CreateStyledDialog("Bulk Rename", 640, 460, root);
+        var dlg = CreateStyledDialog("Bulk Rename", 640, 460, root, owner);
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
         var apply = new Button
         {
             Content = "Apply Rename",
             Padding = new Thickness(16, 6),
             CornerRadius = new CornerRadius(6),
-            Background = (IBrush?)Application.Current?.Resources["SeAccent"],
+            Background = ResolveThemeBrush("SeAccent", owner),
             Foreground = Brushes.White
         };
         cancel.Click += (_, _) => dlg.Close();
@@ -528,7 +789,7 @@ public static class AppDialogs
         root.Children.Add(footer);
         root.Children.Add(new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+            Background = ResolveThemeBrush("SeSurface2", owner),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(10),
             Child = new ScrollViewer { Content = previewList }
@@ -545,12 +806,12 @@ public static class AppDialogs
         root.Children.Add(new TextBlock { Text = $"Checksums — {Path.GetFileName(filePath)}", FontSize = 14.5, FontWeight = FontWeight.SemiBold });
         root.Children.Add(new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+            Background = ResolveThemeBrush("SeSurface2", owner),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(12),
             Child = body
         });
-        var dlg = CreateStyledDialog("File Checksums", 600, 230, root);
+        var dlg = CreateStyledDialog("File Checksums", 600, 230, root, owner);
         var ok = new Button { Content = "Close", HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
         ok.Click += (_, _) => dlg.Close();
         root.Children.Add(ok);
@@ -595,7 +856,7 @@ public static class AppDialogs
         DockPanel.SetDock(header, Dock.Top);
         root.Children.Add(header);
 
-        var dlg = CreateStyledDialog("Compare Folders", 700, 440, root);
+        var dlg = CreateStyledDialog("Compare Folders", 700, 440, root, owner);
         var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -610,7 +871,7 @@ public static class AppDialogs
 
         root.Children.Add(new Border
         {
-            Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+            Background = ResolveThemeBrush("SeSurface2", owner),
             CornerRadius = new CornerRadius(7),
             Padding = new Thickness(10),
             Child = new ScrollViewer { Content = rowsPanel }
@@ -631,7 +892,7 @@ public static class AppDialogs
                     {
                         case "Identical":
                             identical++;
-                            color = (IBrush?)Application.Current?.Resources["SeMuted"] ?? Brushes.Gray;
+                            color = ResolveThemeBrush("SeMuted", owner);
                             break;
                         case "Only in left":
                             leftOnly++;
@@ -698,7 +959,7 @@ public static class AppDialogs
     {
         var root = new StackPanel { Spacing = 12 };
         root.Children.Add(new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
-        var dlg = CreateStyledDialog(title, 440, 160, root);
+        var dlg = CreateStyledDialog(title, 440, 160, root, owner);
         var ok = new Button { Content = "OK", HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(18, 6), CornerRadius = new CornerRadius(6) };
         ok.Click += (_, _) => dlg.Close();
         root.Children.Add(ok);
