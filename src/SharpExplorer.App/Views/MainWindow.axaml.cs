@@ -578,6 +578,7 @@ public sealed partial class MainWindow : Window
             _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);
             _secondaryTab.Catalog.ApplyFilter(_secondaryTab.Filter, recompile: true);
             SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec, _queue.GetPendingMarkersForFolder(norm));
+            if (_settings.SidebarFolderTree && _secondaryActive) RenderDrives();
         });
     }
 
@@ -970,7 +971,7 @@ public sealed partial class MainWindow : Window
                 Background = Brushes.Transparent,
             };
             ToolTip.SetTip(btn, pinPath);
-            btn.Click += (_, _) => _ = NavigateToAsync(capturedPath, pushHistory: true);
+            btn.Click += (_, _) => _ = NavigateActivePaneAsync(capturedPath, pushHistory: true);
             AttachSidebarContextMenu(btn, capturedPath);
             PinnedHost.Children.Add(btn);
         }
@@ -1241,7 +1242,7 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(6),
             Background = Brushes.Transparent,
         };
-        btn.Click += (_, _) => _ = NavigateToAsync(path, pushHistory: true);
+        btn.Click += (_, _) => _ = NavigateActivePaneAsync(path, pushHistory: true);
         AttachSidebarContextMenu(btn, path);
         host.Children.Add(btn);
     }
@@ -1317,7 +1318,8 @@ public sealed partial class MainWindow : Window
     {
         string key = NormalizeTreeKey(fullPath);
         bool expanded = _expandedTreePaths.Contains(key);
-        string activeKey = _tabs.Count > 0 ? NormalizeTreeKey(ActiveTab.Path) : "";
+        string activePanePath = _dualPaneOpen && _secondaryActive ? _secondaryTab.Path : (_tabs.Count > 0 ? ActiveTab.Path : "");
+        string activeKey = !string.IsNullOrEmpty(activePanePath) ? NormalizeTreeKey(activePanePath) : "";
         bool isActive = string.Equals(key, activeKey, StringComparison.OrdinalIgnoreCase);
 
         var textPrimary = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
@@ -1389,7 +1391,7 @@ public sealed partial class MainWindow : Window
             Background = isActive ? activeBg : Brushes.Transparent,
         };
         ToolTip.SetTip(btn, fullPath);
-        btn.Click += (_, _) => _ = NavigateToAsync(fullPath, pushHistory: true);
+        btn.Click += (_, _) => _ = NavigateActivePaneAsync(fullPath, pushHistory: true);
         AttachSidebarContextMenu(btn, fullPath);
         DrivesHost.Children.Add(btn);
 
@@ -1632,7 +1634,7 @@ public sealed partial class MainWindow : Window
             Background = new SolidColorBrush(_isDark ? Color.Parse("#1A212B") : Color.Parse("#F2F5F9")),
             BorderBrush = new SolidColorBrush(_isDark ? Color.Parse("#2B3544") : Color.Parse("#D5DCE6")),
         };
-        btn.Click += (_, _) => _ = NavigateToAsync(d.RootPath, pushHistory: true);
+        btn.Click += (_, _) => _ = NavigateActivePaneAsync(d.RootPath, pushHistory: true);
         AttachSidebarContextMenu(btn, d.RootPath);
         DrivesHost.Children.Add(btn);
     }
@@ -1651,6 +1653,11 @@ public sealed partial class MainWindow : Window
         UpdateToolbarIcons();
         StartIntegratedSizeScan(tab.Path);
     }
+
+    private Task NavigateActivePaneAsync(string path, bool pushHistory = true)
+        => _dualPaneOpen && _secondaryActive
+            ? LoadSecondaryAsync(path)
+            : NavigateToAsync(path, pushHistory);
 
     private async Task NavigateToAsync(string path, bool pushHistory, string? selectFileName = null)
     {
@@ -4233,11 +4240,11 @@ public sealed partial class MainWindow : Window
         bool pinned = _pins.IsPinned(fullPath);
 
         var menu = new ContextMenu { Placement = PlacementMode.Pointer };
-        menu.Items.Add(BuildMenuItem("Open", () => _ = NavigateToAsync(fullPath, pushHistory: true),
+        menu.Items.Add(BuildMenuItem("Open", () => _ = NavigateActivePaneAsync(fullPath, pushHistory: true),
             "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z", isDefault: true));
         menu.Items.Add(BuildMenuItem("Open in New Tab", () => AddTab(fullPath, navigate: true),
             "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"));
-        menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, fromSecondary: false),
+        menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, fromSecondary: _dualPaneOpen && _secondaryActive),
             "M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"));
         menu.Items.Add(BuildMenuItem("Folder Size Analyzer…", () => OpenFolderSizeAnalyzer(fullPath),
             "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
