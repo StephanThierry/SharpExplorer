@@ -1588,6 +1588,10 @@ public sealed partial class MainWindow : Window
         TileSizeButton.Content = "Size: Large";
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-tiles.png"));
 
+        Canvas.GridThumbnailSize = ThumbnailSize.Medium;
+        TileSizeButton.Content = "Size: Medium";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-medium.png"));
+
         Canvas.GridThumbnailSize = ThumbnailSize.Small;
         TileSizeButton.Content = "Size: Small";
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m3-grid-small.png"));

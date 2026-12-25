@@ -79,16 +79,23 @@ app.MapGet("/api/state", async () =>
     try
     {
         var state = await ReadStateUnsafeAsync();
-        // Auto-discover any PNG captures on disk that aren't already listed
-        var existingFiles = state.Captures.Select(c => c.File).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        // Auto-discover any PNG captures on disk & refresh timestamps + global captureVersion
+        var existingMap = state.Captures.ToDictionary(c => c.File, StringComparer.OrdinalIgnoreCase);
+        long maxTicks = 0;
         if (Directory.Exists(capturesDir))
         {
             foreach (var f in Directory.GetFiles(capturesDir, "*.png").OrderByDescending(File.GetLastWriteTimeUtc))
             {
+                var wt = File.GetLastWriteTimeUtc(f);
+                if (wt.Ticks > maxTicks) maxTicks = wt.Ticks;
                 var name = Path.GetFileName(f);
                 if (name.StartsWith("q-", StringComparison.OrdinalIgnoreCase))
                     continue;
-                if (!existingFiles.Contains(name))
+                if (existingMap.TryGetValue(name, out var existing))
+                {
+                    existing.CapturedAtUtc = wt;
+                }
+                else
                 {
                     state.Captures.Add(new CaptureItem
                     {
@@ -96,12 +103,13 @@ app.MapGet("/api/state", async () =>
                         File = name,
                         Title = Path.GetFileNameWithoutExtension(name).Replace('-', ' '),
                         Caption = "Desktop screenshot capture",
-                        CapturedAtUtc = File.GetLastWriteTimeUtc(f),
+                        CapturedAtUtc = wt,
                         Milestone = state.CurrentMilestone
                     });
                 }
             }
         }
+        state.CaptureVersion = maxTicks > 0 ? maxTicks.ToString() : state.LastUpdatedUtc.UtcTicks.ToString();
         return Results.Json(state, jsonOpts);
     }
     finally
@@ -270,7 +278,22 @@ app.MapPost("/api/demo/explorer", (ExplorerDemoRequest req) =>
         }
     }
 
-    return Results.Json(new { engine = "SharpExplorer.Core (FolderCatalog + NameKeys + CompiledFilter + OperationQueue)", items = rows }, jsonOpts);
+    var sampleDrives = new DriveModel[]
+    {
+        new('C', @"C:\", "Windows", "NTFS", 931UL * 1_073_741_824, 384UL * 1_073_741_824, DriveKind.Fixed),
+        new('D', @"D:\", "1TB_SSD", "NTFS", 931UL * 1_073_741_824, 15UL * 1_073_741_824, DriveKind.Fixed),
+        new('E', @"E:\", "Archive", "NTFS", 3726UL * 1_073_741_824, 1412UL * 1_073_741_824, DriveKind.External),
+        new('Z', @"Z:\", "NAS", "SMB", 12288UL * 1_073_741_824, 6144UL * 1_073_741_824, DriveKind.Network),
+    };
+    var drives = sampleDrives.Select(d =>
+    {
+        ulong used = d.TotalBytes >= d.FreeBytes ? d.TotalBytes - d.FreeBytes : 0;
+        double usedPct = d.TotalBytes > 0 ? Math.Round((double)used / d.TotalBytes * 100.0, 1) : 0;
+        string spaceText = DriveSpaceFormatter.FormatTreeDriveSpace(sampleDrives, d.RootPath, true, false) ?? "";
+        return new DemoDriveCard(d.Letter.ToString(), d.Label, d.FileSystem, d.Kind.ToString(), usedPct, spaceText);
+    }).ToList();
+
+    return Results.Json(new { engine = "SharpExplorer.Core (FolderCatalog + NameKeys + CompiledFilter + OperationQueue + DriveSpaceFormatter)", items = rows, drives }, jsonOpts);
 });
 
 // Interactive Demo: Real SharpExplorer.Core AddressBarEngine
@@ -789,6 +812,7 @@ sealed class PortalState
     public string CurrentMilestone { get; set; } = "";
     public string CurrentTask { get; set; } = "";
     public DateTimeOffset LastUpdatedUtc { get; set; }
+    public string? CaptureVersion { get; set; }
     public List<MilestoneItem> Milestones { get; set; } = [];
     public HealthChecks Health { get; set; } = new();
     public List<CommitItem> Commits { get; set; } = [];
@@ -914,6 +938,7 @@ sealed record AddressDemoRequest(string? Input);
 sealed record QueueDemoRequest(string? Action, int? Id, string? Kind, string? Name);
 sealed record BulkRenameDemoRequest(string? Pattern, string? Find, string? Replace, bool UseRegex, string? Prefix, string? Suffix, string? CaseMode, bool IncludeExtension, int StartIndex);
 sealed record DemoFileRow(string Name, bool IsDir, long Size, string Type, string Modified, string Marker, int? OpId);
+sealed record DemoDriveCard(string Letter, string Label, string FileSystem, string Kind, double UsedPct, string SpaceText);
 sealed record DemoOp(int Id, string Kind, string Name, string Source, string Dest, string Phase, int Percent, bool Paused, DateTimeOffset StartedUtc);
 
 sealed class NaturalStringComparer : IComparer<string>

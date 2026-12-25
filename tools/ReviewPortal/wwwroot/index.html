@@ -79,7 +79,7 @@
   .q-context-strip { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; margin-bottom: 12px; }
   .q-ref-card { background: var(--surface); border: 1px solid var(--border); border-radius: 8px; overflow: hidden; cursor: zoom-in; transition: border-color .15s, transform .12s; }
   .q-ref-card:hover { border-color: var(--accent); transform: translateY(-1px); }
-  .q-ref-card img { width: 100%; height: 116px; object-fit: cover; object-position: left top; display: block; background: #0e1116; }
+  .q-ref-card img { width: 100%; height: auto; aspect-ratio: 1240 / 760; object-fit: contain; display: block; background: #0e1116; }
   .q-ref-meta { padding: 6px 9px; display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 11.5px; }
   .q-ref-meta strong { font-weight: 600; }
   .q-compare-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 10px 0 8px; flex-wrap: wrap; }
@@ -88,7 +88,7 @@
   .q-vcard:hover { border-color: var(--accent); transform: translateY(-1px); }
   .q-vcard.selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
   .q-vcard-media { position: relative; background: #0e1116; border-bottom: 1px solid var(--border); overflow: hidden; }
-  .q-vcard-media img { width: 100%; height: 148px; object-fit: cover; object-position: left top; display: block; }
+  .q-vcard-media img { width: 100%; height: auto; aspect-ratio: 1240 / 760; object-fit: contain; display: block; background: #0e1116; }
   .q-zoom-btn { position: absolute; top: 8px; right: 8px; z-index: 2; border: 1px solid rgba(255,255,255,.22); background: rgba(13,17,23,.82); color: #f8fafc; font-size: 11px; font-weight: 600; padding: 3px 8px; border-radius: 6px; cursor: pointer; backdrop-filter: blur(4px); }
   .q-zoom-btn:hover { background: var(--accent); border-color: var(--accent); }
   .q-vcard-body { padding: 10px 11px; display: flex; flex-direction: column; gap: 5px; flex: 1; }
@@ -146,10 +146,39 @@
   .q-answer-saved { font-size: 12.5px; margin: 8px 0; padding: 7px 10px; border-radius: 7px; background: var(--green-soft); color: var(--green); border: 1px solid rgba(34,197,94,.25); }
 
   /* Captures Grid */
-  .captures-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(310px, 1fr)); gap: 14px; }
+  .captures-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(330px, 1fr)); gap: 14px; }
   .capture-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; overflow: hidden; }
-  .capture-card img { width: 100%; height: 195px; object-fit: cover; object-position: left top; display: block; cursor: zoom-in; background: #000; }
+  .capture-card img { width: 100%; height: auto; aspect-ratio: 1240 / 760; object-fit: contain; display: block; cursor: zoom-in; background: #0e1116; }
   .capture-body { padding: 10px 12px; }
+  .latest-screens-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .mini-screen-card { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; overflow: hidden; cursor: zoom-in; transition: border-color .14s, transform .12s; }
+  .mini-screen-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .mini-screen-card img { width: 100%; height: auto; aspect-ratio: 1240 / 760; object-fit: contain; display: block; background: #0e1116; }
+  .mini-screen-card .cap { padding: 7px 10px; font-size: 12px; font-weight: 600; display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+
+  /* Interactive Demo Explorer Frame (Drive Cards + Details / Proportional Grid) */
+  .demo-shell { display: grid; grid-template-columns: 232px 1fr; gap: 12px; align-items: start; }
+  @media (max-width: 860px) { .demo-shell { grid-template-columns: 1fr; } }
+  .demo-drives { display: flex; flex-direction: column; gap: 7px; background: var(--bg); border: 1px solid var(--border); border-radius: 9px; padding: 10px; }
+  .demo-drives-hdr { font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); padding: 0 2px 2px; }
+  .demo-drive-card { display: grid; grid-template-columns: 32px 1fr; gap: 9px; align-items: center; padding: 8px; border-radius: 9px; border: 1px solid var(--border); background: var(--surface-2); }
+  .demo-drive-badge { width: 32px; height: 32px; border-radius: 8px; display: flex; align-items: center; justify-content: center; }
+  .demo-drive-top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; }
+  .demo-drive-letter { font-family: ui-monospace, Consolas, monospace; font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--bg); border: 1px solid var(--border); }
+  .demo-drive-track { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; margin: 4px 0; }
+  .demo-drive-fill { height: 100%; border-radius: 2px; }
+  .demo-drive-bot { display: flex; justify-content: space-between; font-size: 10px; color: var(--muted); }
+  .demo-pane { background: var(--bg); border: 1px solid var(--border); border-radius: 9px; overflow: hidden; min-height: 280px; }
+  .demo-grid { display: grid; gap: 12px; padding: 14px; }
+  .demo-tile { background: var(--surface-2); border: 1px solid var(--border); border-radius: 9px; padding: 8px; display: flex; flex-direction: column; align-items: center; gap: 6px; text-align: center; }
+  .demo-tile.marker-queued-delete { background: var(--red-soft); border-color: rgba(239,68,68,.4); }
+  .demo-tile.marker-arriving { background: var(--accent-soft); border-color: rgba(59,130,246,.45); }
+  .demo-tile.marker-queued-arrival { opacity: .62; font-style: italic; }
+  .demo-tile-stage { width: 100%; border-radius: 6px; background: rgba(148,163,184,.08); display: flex; align-items: center; justify-content: center; position: relative; }
+  .demo-tile-name { font-weight: 600; word-break: break-word; line-height: 1.25; }
+  .demo-tile-sub { font-size: 10px; color: var(--muted); }
+  .demo-name-cell { display: flex; align-items: center; gap: 8px; }
+  .filter-pills { display: flex; gap: 5px; flex-wrap: wrap; align-items: center; }
   .row-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
   .muted { color: var(--muted); font-size: 12.5px; }
   .mono { font-family: ui-monospace, Consolas, monospace; }
@@ -200,6 +229,13 @@
   <!-- TAB 1: OVERVIEW -->
   <section id="tab-overview">
     <div class="health-grid" id="health-grid"></div>
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+        <h2 style="margin:0">Latest Desktop Screens</h2>
+        <button class="btn sm" onclick="document.querySelector('nav button[data-tab=&quot;captures&quot;]').click()">View All Captures →</button>
+      </div>
+      <div class="latest-screens-grid" id="latest-screens-grid"></div>
+    </div>
     <div class="grid-2">
       <div class="card">
         <h2>Milestone Roadmap</h2>
@@ -257,24 +293,41 @@
 
     <div class="card" style="margin-top:16px">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">
-        <h2 style="margin:0">Live File List Preview (Natural Sort, Filter &amp; Pending Queue Overlays)</h2>
+        <h2 style="margin:0">Live Explorer Preview (Drive Cards, Proportional Icons, Natural Sort &amp; Overlays)</h2>
         <span class="muted" id="demo-engine"></span>
       </div>
-      <div class="row-actions" style="margin-bottom:10px">
-        <input type="text" id="explorer-filter" style="max-width:340px" placeholder="Filter: text, ext:pdf,md, or -ext:zip" oninput="runExplorerDemo()" />
-        <span class="muted">Pending copy/move = greyed + clock · Pending delete = red tint + clock</span>
+      <div class="row-actions" style="margin-bottom:10px;justify-content:space-between">
+        <div class="row-actions">
+          <input type="text" id="explorer-filter" style="width:280px;max-width:100%" placeholder="Filter: text, ext:pdf,md, or -ext:zip" oninput="runExplorerDemo()" />
+          <div class="filter-pills" id="demo-view-pills">
+            <button type="button" class="btn sm primary" data-dview="details" onclick="setDemoView('details')">Details</button>
+            <button type="button" class="btn sm" data-dview="grid-s" onclick="setDemoView('grid-s')">Grid Small</button>
+            <button type="button" class="btn sm" data-dview="grid-m" onclick="setDemoView('grid-m')">Grid Medium</button>
+            <button type="button" class="btn sm" data-dview="grid-l" onclick="setDemoView('grid-l')">Grid Large</button>
+          </div>
+        </div>
+        <span class="muted">Pending copy/move = faded + clock · Pending delete = red tint + clock</span>
       </div>
-      <table>
-        <thead>
-          <tr>
-            <th onclick="setSort('name')">Name ⇅</th>
-            <th onclick="setSort('type')">Type ⇅</th>
-            <th onclick="setSort('size')">Size ⇅</th>
-            <th onclick="setSort('modified')">Modified ⇅</th>
-          </tr>
-        </thead>
-        <tbody id="explorer-rows"></tbody>
-      </table>
+      <div class="demo-shell">
+        <div class="demo-drives">
+          <div class="demo-drives-hdr">Drives</div>
+          <div id="demo-drives-list" style="display:flex;flex-direction:column;gap:7px"></div>
+        </div>
+        <div class="demo-pane">
+          <table id="demo-table-view">
+            <thead>
+              <tr>
+                <th onclick="setSort('name')">Name ⇅</th>
+                <th onclick="setSort('type')">Type ⇅</th>
+                <th onclick="setSort('size')">Size ⇅</th>
+                <th onclick="setSort('modified')">Modified ⇅</th>
+              </tr>
+            </thead>
+            <tbody id="explorer-rows"></tbody>
+          </table>
+          <div id="demo-grid-view" class="demo-grid hidden"></div>
+        </div>
+      </div>
     </div>
 
     <div class="card" style="margin-top:16px">
@@ -308,8 +361,21 @@
   <!-- TAB 3: CAPTURES -->
   <section id="tab-captures" class="hidden">
     <div class="card">
-      <h2>Real Avalonia Desktop Captures</h2>
-      <p class="muted" style="margin-top:0">Screenshots captured automatically by <code>SharpExplorer.App --demo-capture</code>. Click any capture to zoom in.</p>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px">
+        <div>
+          <h2 style="margin:0">Real Avalonia Desktop Captures</h2>
+          <p class="muted" style="margin:4px 0 0">Full uncropped screenshots captured automatically by <code>SharpExplorer.App --demo-capture</code>. Click any capture to zoom in.</p>
+        </div>
+        <div class="filter-pills" id="capture-filters">
+          <button type="button" class="btn sm primary" data-ms="ALL" onclick="setCaptureFilter('ALL')">All</button>
+          <button type="button" class="btn sm" data-ms="M1" onclick="setCaptureFilter('M1')">M1</button>
+          <button type="button" class="btn sm" data-ms="M2" onclick="setCaptureFilter('M2')">M2</button>
+          <button type="button" class="btn sm" data-ms="M3" onclick="setCaptureFilter('M3')">M3</button>
+          <button type="button" class="btn sm" data-ms="M4" onclick="setCaptureFilter('M4')">M4</button>
+          <button type="button" class="btn sm" data-ms="M5" onclick="setCaptureFilter('M5')">M5</button>
+          <span class="muted" id="capture-count" style="margin-left:4px"></span>
+        </div>
+      </div>
       <div class="captures-grid" id="captures-grid"></div>
     </div>
   </section>
@@ -374,8 +440,11 @@
 <script>
 let latestState = null;
 let sortBy = 'name', sortDesc = false;
+let demoView = 'details';
+let captureFilter = 'ALL';
 let lastFeedbackDigest = '';
-let pendingAnswers = {}; // { [qId]: { selected: string, custom: string } }
+let lastCaptureVersion = '';
+let pendingAnswers = {}; // { [qId]: { selected: string, selectedList: string[] | null, custom: string } }
 let lightboxState = {
   items: [],     // [{ url, title, caption, optionValue?, questionId? }]
   index: 0,
@@ -426,8 +495,15 @@ function fmtBytes(n) {
 function versionedUrl(url, st) {
   if (!url) return '';
   const sep = url.includes('?') ? '&' : '?';
-  const ver = encodeURIComponent(st?.lastUpdatedUtc || '1');
+  const ver = encodeURIComponent(st?.captureVersion || st?.lastUpdatedUtc || '1');
   return `${url}${sep}v=${ver}`;
+}
+
+function refreshVisibleImages(st) {
+  document.querySelectorAll('img[data-base-src]').forEach(img => {
+    const base = img.getAttribute('data-base-src');
+    if (base) img.src = versionedUrl(base, st);
+  });
 }
 
 function getPending(qId) {
@@ -469,8 +545,11 @@ function openQuestionLightbox(qId, targetUrl, mode = 'single') {
   document.getElementById('lightbox-modal').classList.remove('hidden');
 }
 
-function openCaptureLightbox(idx) {
-  const caps = latestState?.captures || [];
+function openCaptureLightbox(idx, useFiltered = false) {
+  const allCaps = latestState?.captures || [];
+  const caps = useFiltered && captureFilter !== 'ALL'
+    ? allCaps.filter(c => (c.milestone || '').toUpperCase().startsWith(captureFilter))
+    : allCaps;
   if (!caps.length) return;
   const items = caps.map(c => ({
     url: `/captures/${encodeURIComponent(c.file)}`,
@@ -488,6 +567,44 @@ function openCaptureLightbox(idx) {
   };
   renderLightbox();
   document.getElementById('lightbox-modal').classList.remove('hidden');
+}
+
+function openCaptureByFile(file) {
+  const allCaps = latestState?.captures || [];
+  const idx = Math.max(0, allCaps.findIndex(c => c.file === file));
+  openCaptureLightbox(idx, false);
+}
+
+function setCaptureFilter(ms) {
+  captureFilter = ms;
+  document.querySelectorAll('#capture-filters button[data-ms]').forEach(b => {
+    b.classList.toggle('primary', b.dataset.ms === ms);
+  });
+  if (latestState) renderCapturesGrid(latestState);
+}
+
+function renderCapturesGrid(st) {
+  const allCaps = st.captures || [];
+  const caps = captureFilter === 'ALL'
+    ? allCaps
+    : allCaps.filter(c => (c.milestone || '').toUpperCase().startsWith(captureFilter));
+  document.getElementById('capture-count').textContent = `${caps.length} of ${allCaps.length}`;
+  document.getElementById('captures-grid').innerHTML = caps.length
+    ? caps.map((c, idx) => {
+        const base = `/captures/${encodeURIComponent(c.file)}`;
+        return `
+          <div class="capture-card">
+            <img data-base-src="${base}" src="${esc(versionedUrl(base, st))}" alt="${esc(c.title)}" onclick="openCaptureLightbox(${idx}, true)" />
+            <div class="capture-body">
+              <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
+                <strong>${esc(c.title)}</strong>
+                <button class="btn sm" data-title="${esc(c.title)}" onclick="commentOnCapture(this.dataset.title)">Comment</button>
+              </div>
+              <div class="muted">${esc(c.caption)}</div>
+            </div>
+          </div>`;
+      }).join('')
+    : '<div class="muted">No screenshots match this filter.</div>';
 }
 
 function closeLightbox() {
@@ -685,7 +802,7 @@ function renderOptionVisual(opt, q) {
   if (opt.imageUrl) {
     return `
       <div class="q-vcard-media">
-        <img src="${esc(versionedUrl(opt.imageUrl, latestState))}" alt="${esc(opt.title)}" />
+        <img data-base-src="${esc(opt.imageUrl)}" src="${esc(versionedUrl(opt.imageUrl, latestState))}" alt="${esc(opt.title)}" />
         <button type="button" class="q-zoom-btn" data-qid="${esc(q.id)}" data-url="${esc(opt.imageUrl)}" onclick="event.stopPropagation();openQuestionLightbox(this.dataset.qid, this.dataset.url, 'single')">🔍 Zoom</button>
         ${renderDensityBar(opt)}
       </div>`;
@@ -800,22 +917,26 @@ async function refreshState(forceFeedbackRender = false) {
 
     document.getElementById('verification-log').textContent = st.verificationLog || 'No verification log yet.';
 
-    document.getElementById('captures-grid').innerHTML = (st.captures || []).length
-      ? st.captures.map((c, idx) => {
-          const src = `/captures/${encodeURIComponent(c.file)}?v=${encodeURIComponent(c.capturedAtUtc || st.lastUpdatedUtc || '1')}`;
-          return `
-            <div class="capture-card">
-              <img src="${src}" alt="${esc(c.title)}" onclick="openCaptureLightbox(${idx})" />
-              <div class="capture-body">
-                <div style="display:flex;justify-content:space-between;gap:8px;align-items:center">
-                  <strong>${esc(c.title)}</strong>
-                  <button class="btn sm" data-title="${esc(c.title)}" onclick="commentOnCapture(this.dataset.title)">Comment</button>
-                </div>
-                <div class="muted">${esc(c.caption)}</div>
-              </div>
-            </div>`;
-        }).join('')
-      : '<div class="muted">First desktop screenshots will appear here automatically as soon as the Milestone 1 Avalonia app builds.</div>';
+    const featured = ['m1-details-dark.png', 'm3-grid-tiles.png', 'm3-dual-pane.png', 'm5-utilities-git.png'];
+    const featuredCards = featured
+      .map(f => (st.captures || []).find(c => c.file === f))
+      .filter(Boolean);
+    document.getElementById('latest-screens-grid').innerHTML = featuredCards.map(c => {
+      const base = `/captures/${encodeURIComponent(c.file)}`;
+      return `
+        <div class="mini-screen-card" data-file="${esc(c.file)}" onclick="openCaptureByFile(this.dataset.file)">
+          <img data-base-src="${base}" src="${esc(versionedUrl(base, st))}" alt="${esc(c.title)}" />
+          <div class="cap"><span>${esc(c.title)}</span><span class="badge default">${esc(c.milestone || '')}</span></div>
+        </div>`;
+    }).join('');
+
+    renderCapturesGrid(st);
+
+    const newVer = st.captureVersion || '';
+    if (newVer && newVer !== lastCaptureVersion) {
+      lastCaptureVersion = newVer;
+      refreshVisibleImages(st);
+    }
 
     const digest = JSON.stringify({ q: st.questions, c: st.comments });
     if (forceFeedbackRender || digest !== lastFeedbackDigest) {
@@ -852,7 +973,7 @@ function renderFeedback(st) {
       <div class="q-context-strip">
         ${refCaps.map(ref => `
           <div class="q-ref-card" data-qid="${esc(q.id)}" data-url="${esc(ref.url)}" onclick="openQuestionLightbox(this.dataset.qid, this.dataset.url, 'single')">
-            <img src="${esc(versionedUrl(ref.url, st))}" alt="${esc(ref.label)}" />
+            <img data-base-src="${esc(ref.url)}" src="${esc(versionedUrl(ref.url, st))}" alt="${esc(ref.label)}" />
             <div class="q-ref-meta"><strong>${esc(ref.label)}</strong><span class="muted">🔍 Zoom</span></div>
           </div>`).join('')}
       </div>` : '';
@@ -1031,6 +1152,82 @@ function setSort(k) {
   runExplorerDemo();
 }
 
+function setDemoView(mode) {
+  demoView = mode;
+  document.querySelectorAll('#demo-view-pills button').forEach(b => {
+    b.classList.toggle('primary', b.dataset.dview === mode);
+  });
+  runExplorerDemo();
+}
+
+function extColor(ext) {
+  switch ((ext || '').toLowerCase()) {
+    case 'pdf': return '#ef4444';
+    case 'png': case 'jpg': case 'jpeg': case 'svg': case 'webp': return '#10b981';
+    case 'zip': case '7z': case 'rar': case 'tar': return '#f59e0b';
+    case 'md': case 'txt': return '#38bdf8';
+    case 'iso': case 'mp4': return '#a855f7';
+    default: return '#818cf8';
+  }
+}
+
+function renderDemoIconSvg(name, isDir, marker, sizePx) {
+  const isQueued = marker === 'queued-arrival' || marker === 'queued-delete';
+  const dot = name.lastIndexOf('.');
+  const rawExt = !isDir && dot > 0 ? name.slice(dot + 1).toUpperCase() : '';
+  const badge = rawExt.length > 4 ? rawExt.slice(0, 4) : rawExt;
+  const col = extColor(rawExt);
+  let mainSvg = '';
+  if (isDir) {
+    mainSvg = `<svg width="${sizePx}" height="${sizePx}" viewBox="0 0 64 64" fill="none">
+      <rect x="4" y="12" width="24" height="14" rx="4" fill="#d99a1e"/>
+      <rect x="4" y="20" width="56" height="34" rx="6" fill="#f5b942"/>
+      <rect x="7" y="23" width="50" height="4" rx="2" fill="rgba(255,255,255,.32)"/>
+    </svg>`;
+  } else {
+    const showBadge = sizePx >= 34 && badge;
+    mainSvg = `<svg width="${sizePx}" height="${sizePx}" viewBox="0 0 64 64" fill="none" style="${marker === 'queued-arrival' ? 'opacity:.5' : ''}">
+      <rect x="10" y="5" width="44" height="54" rx="6" fill="#1b2330" stroke="${col}" stroke-width="2.6"/>
+      <rect x="40" y="5" width="14" height="14" rx="3" fill="${col}" fill-opacity=".3"/>
+      <line x1="18" y1="18" x2="36" y2="18" stroke="${col}" stroke-width="2.6" stroke-linecap="round" opacity=".7"/>
+      <line x1="18" y1="26" x2="46" y2="26" stroke="${col}" stroke-width="2.6" stroke-linecap="round" opacity=".7"/>
+      ${showBadge ? `<rect x="15" y="34" width="34" height="16" rx="4" fill="${col}"/><text x="32" y="45.5" text-anchor="middle" fill="#fff" font-size="11" font-weight="700" font-family="Segoe UI, sans-serif">${esc(badge)}</text>` : `<line x1="18" y1="36" x2="40" y2="36" stroke="${col}" stroke-width="2.6" stroke-linecap="round" opacity=".7"/>`}
+    </svg>`;
+  }
+  if (!isQueued && marker !== 'arriving') return mainSvg;
+  const cSize = Math.max(12, Math.round(sizePx * 0.36));
+  const cCol = marker === 'queued-delete' ? '#f87171' : (marker === 'arriving' ? '#60a5fa' : '#94a3b8');
+  return `<span style="position:relative;display:inline-flex;align-items:center;justify-content:center;width:${sizePx}px;height:${sizePx}px">
+    ${mainSvg}
+    <svg width="${cSize}" height="${cSize}" viewBox="0 0 24 24" style="position:absolute;right:-2px;bottom:-2px;background:#0e1116;border-radius:50%">
+      <circle cx="12" cy="12" r="9.5" fill="none" stroke="${cCol}" stroke-width="2.2"/>
+      <path d="M12 7v5l3.5 2" fill="none" stroke="${cCol}" stroke-width="2.2" stroke-linecap="round"/>
+    </svg>
+  </span>`;
+}
+
+function renderDemoDriveCards(drives) {
+  const icons = {
+    External: { bg: 'rgba(16,185,129,.18)', fg: '#34d399', bar: '#10b981', path: 'M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.07c.7-.37 1.2-1.08 1.2-1.93 0-1.21-.99-2.2-2.2-2.2S4.8 7.79 4.8 9c0 .85.5 1.56 1.2 1.93V13c0 1.11.89 2 2 2h3v3.05c-.71.37-1.2 1.1-1.2 1.95 0 1.22.99 2.2 2.2 2.2s2.2-.98 2.2-2.2c0-.85-.49-1.58-1.2-1.95V15h3c1.11 0 2-.89 2-2v-2h1V7h-4z' },
+    Network: { bg: 'rgba(139,92,246,.2)', fg: '#a78bfa', bar: '#8b5cf6', path: 'M20 13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h7v2H8v2h8v-2h-3v-2h7c.55 0 1-.45 1-1v-4c0-.55-.45-1-1-1zM7 17H5v-2h2v2zm13-13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM7 8H5V6h2v2z' },
+    Fixed: { bg: 'rgba(59,130,246,.2)', fg: '#60a5fa', bar: '#3b82f6', path: 'M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z' }
+  };
+  document.getElementById('demo-drives-list').innerHTML = (drives || []).map(d => {
+    const st = icons[d.kind] || icons.Fixed;
+    const fill = d.usedPct >= 90 ? '#ef4444' : (d.usedPct >= 80 ? '#f59e0b' : st.bar);
+    return `<div class="demo-drive-card">
+      <div class="demo-drive-badge" style="background:${st.bg}">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="${st.fg}"><path d="${st.path}"/></svg>
+      </div>
+      <div style="min-width:0">
+        <div class="demo-drive-top"><span>${esc(d.label)}</span><span class="demo-drive-letter" style="color:${st.fg}">${esc(d.letter)}:</span></div>
+        <div class="demo-drive-track"><div class="demo-drive-fill" style="width:${Math.min(100, d.usedPct)}%;background:${fill}"></div></div>
+        <div class="demo-drive-bot"><span>${esc(d.spaceText)}</span><span>${esc(d.kind === 'External' ? 'External' : d.fileSystem)}</span></div>
+      </div>
+    </div>`;
+  }).join('');
+}
+
 async function runExplorerDemo() {
   const filter = document.getElementById('explorer-filter').value;
   const res = await fetch('/api/demo/explorer', {
@@ -1038,16 +1235,42 @@ async function runExplorerDemo() {
   });
   const data = await res.json();
   document.getElementById('demo-engine').textContent = data.engine;
-  document.getElementById('explorer-rows').innerHTML = (data.items || []).map(r => {
-    const icon = r.marker === 'queued-arrival' || r.marker === 'queued-delete' ? '🕒 ' : (r.isDir ? '📁 ' : '📄 ');
-    const cls = r.marker !== 'normal' ? `row-${r.marker}` : '';
-    return `<tr class="${cls}">
-      <td>${icon}${esc(r.name)}</td>
-      <td class="muted">${esc(r.type)}</td>
-      <td class="mono">${r.isDir ? '—' : fmtBytes(r.size)}</td>
-      <td class="muted">${esc(r.modified)}</td>
-    </tr>`;
-  }).join('');
+  if (data.drives) renderDemoDriveCards(data.drives);
+
+  const items = data.items || [];
+  const tableEl = document.getElementById('demo-table-view');
+  const gridEl = document.getElementById('demo-grid-view');
+
+  if (demoView === 'details') {
+    tableEl.classList.remove('hidden');
+    gridEl.classList.add('hidden');
+    document.getElementById('explorer-rows').innerHTML = items.map(r => {
+      const cls = r.marker !== 'normal' ? `row-${r.marker}` : '';
+      return `<tr class="${cls}">
+        <td><div class="demo-name-cell">${renderDemoIconSvg(r.name, r.isDir, r.marker, 18)}<span>${esc(r.name)}</span></div></td>
+        <td class="muted">${esc(r.type)}</td>
+        <td class="mono">${r.isDir ? '—' : fmtBytes(r.size)}</td>
+        <td class="muted">${esc(r.modified)}</td>
+      </tr>`;
+    }).join('');
+  } else {
+    tableEl.classList.add('hidden');
+    gridEl.classList.remove('hidden');
+    const cfg = demoView === 'grid-s'
+      ? { minW: 112, stageH: 58, icon: 44, font: 11 }
+      : demoView === 'grid-m'
+      ? { minW: 148, stageH: 82, icon: 68, font: 12 }
+      : { minW: 184, stageH: 110, icon: 92, font: 12.5 };
+    gridEl.style.gridTemplateColumns = `repeat(auto-fill, minmax(${cfg.minW}px, 1fr))`;
+    gridEl.innerHTML = items.map(r => {
+      const sub = r.marker === 'queued-delete' ? 'Queued delete' : (r.marker === 'queued-arrival' ? 'Waiting' : (r.marker === 'arriving' ? 'In progress' : (r.isDir ? 'Folder' : fmtBytes(r.size))));
+      return `<div class="demo-tile marker-${esc(r.marker)}">
+        <div class="demo-tile-stage" style="height:${cfg.stageH}px">${renderDemoIconSvg(r.name, r.isDir, r.marker, cfg.icon)}</div>
+        <div class="demo-tile-name" style="font-size:${cfg.font}px">${esc(r.name)}</div>
+        <div class="demo-tile-sub">${esc(sub)}</div>
+      </div>`;
+    }).join('');
+  }
 }
 
 async function runBulkRenameDemo() {
