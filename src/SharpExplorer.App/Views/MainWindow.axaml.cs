@@ -11,6 +11,7 @@ using Avalonia.Threading;
 using Avalonia.VisualTree;
 using SharpExplorer.App.Controls;
 using SharpExplorer.App.Dialogs;
+using SharpExplorer.App.Services;
 using SharpExplorer.Archives;
 using SharpExplorer.Core.Listing;
 using SharpExplorer.Core.Model;
@@ -62,6 +63,7 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _sizeScanTimer;
     private readonly Stopwatch _sizeScanSw = new();
     private string _sizeScanPath = "";
+    private readonly ThumbnailService? _thumbnails;
     private DispatcherTimer? _hoverTimer;
     private CancellationTokenSource? _hoverPeekCts;
     private FileCanvas? _hoverCanvas;
@@ -96,6 +98,12 @@ public sealed partial class MainWindow : Window
         Canvas.RowHeight = settings.DetailsRowHeight;
         Canvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
         SecondaryCanvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
+        if (!demoMode)
+        {
+            _thumbnails = new ThumbnailService();
+            Canvas.Thumbnails = _thumbnails;
+            SecondaryCanvas.Thumbnails = _thumbnails;
+        }
 
         WireEvents();
         UpdateViewButtonsState();
@@ -223,6 +231,7 @@ public sealed partial class MainWindow : Window
         {
             HideHoverDetails();
             StopIntegratedSizeScan();
+            _thumbnails?.Dispose();
             _watcher?.Dispose();
             _watcher = null;
         };
@@ -366,6 +375,7 @@ public sealed partial class MainWindow : Window
     {
         string norm = AddressBarEngine.NormalizePath(path);
         _secondaryTab.Path = norm;
+        SecondaryCanvas.CurrentDirectory = norm;
         _secondaryTab.Catalog.Clear();
         _secondaryTab.IsLoading = true;
         _secondaryTab.ErrorMessage = null;
@@ -652,16 +662,22 @@ public sealed partial class MainWindow : Window
 
     private void SeedHistory()
     {
+        if (_demoMode) return;
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        void AddIfExists(string? p, long ageMs, uint count)
+        {
+            if (!string.IsNullOrWhiteSpace(p) && Directory.Exists(p))
+                _history.Add(new FolderVisit(p, now - ageMs, count));
+        }
+
         string userProfile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        AddIfExists(userProfile, 5000, 10);
+        AddIfExists(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), 4500, 6);
+        AddIfExists(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), 4000, 7);
         if (!string.IsNullOrEmpty(userProfile))
-            _history.Add(new FolderVisit(userProfile, now - 5000, 10));
-        string docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-        if (!string.IsNullOrEmpty(docs))
-            _history.Add(new FolderVisit(docs, now - 4000, 7));
-        _history.Add(new FolderVisit(@"\\nas.protek.dk\software\Install", now - 2000, 6));
-        _history.Add(new FolderVisit(@"\\nas.protek.dk\software\Tools", now - 3000, 3));
-        _history.Add(new FolderVisit(@"\\nas.protek.dk\media\Photos\2026", now - 6000, 4));
+            AddIfExists(Path.Combine(userProfile, "Downloads"), 3500, 5);
+        foreach (var pin in _settings.PinnedFolders)
+            AddIfExists(pin, 3000, 4);
     }
 
     private bool ResolveIsDark() => _settings.Theme switch
@@ -1506,6 +1522,7 @@ public sealed partial class MainWindow : Window
         FilterBox.Text = tab.Filter.Query;
         Canvas.IsLoading = tab.IsLoading;
         Canvas.ErrorMessage = tab.ErrorMessage;
+        Canvas.CurrentDirectory = tab.Path;
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
@@ -1516,6 +1533,7 @@ public sealed partial class MainWindow : Window
     {
         HideHoverDetails();
         Canvas.ResetTypeAhead();
+        _thumbnails?.CancelPending();
         if (string.IsNullOrWhiteSpace(path)) return;
         string normalized = AddressBarEngine.NormalizePath(path);
 
@@ -1531,12 +1549,12 @@ public sealed partial class MainWindow : Window
         var ct = _listCts.Token;
 
         tab.Path = normalized;
+        Canvas.CurrentDirectory = normalized;
         tab.Title = GetTabTitle(normalized);
         SetAddressTextProgrammatically(normalized);
         RenderBreadcrumbs(normalized);
         SuggestPanel.IsVisible = false;
         RenderTabs();
-        RecordHistory(normalized);
 
         tab.Catalog.Clear();
         tab.IsLoading = true;
@@ -1572,6 +1590,7 @@ public sealed partial class MainWindow : Window
 
             tab.ErrorMessage = null;
             Canvas.ErrorMessage = null;
+            RecordHistory(normalized);
 
             foreach (var e in batches)
                 tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
@@ -1840,6 +1859,11 @@ public sealed partial class MainWindow : Window
                 });
             }
         }
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            BreadcrumbScrollViewer.Offset = new Vector(double.MaxValue, 0);
+        }, DispatcherPriority.Loaded);
     }
 
     private void OnBreadcrumbPointerPressed(object? sender, PointerPressedEventArgs e)
@@ -3093,7 +3117,12 @@ public sealed partial class MainWindow : Window
         BreadcrumbBorder.IsVisible = false;
         AddressBox.IsVisible = true;
         SetAddressTextProgrammatically(@"\\nas");
-        var sugs = AddressBarEngine.SuggestPrefixes(_history, @"\\nas", 8);
+        var demoVisits = new List<FolderVisit>
+        {
+            new(@"\\nas.protek.dk\software\Install", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 2000, 6),
+            new(@"\\nas.protek.dk\software\Tools", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() - 3000, 3),
+        };
+        var sugs = AddressBarEngine.SuggestPrefixes(demoVisits, @"\\nas", 8);
         ShowSuggestions(sugs);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-address-suggestions.png"));
         SuggestPanel.IsVisible = false;

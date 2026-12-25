@@ -63,7 +63,7 @@
                   Padding="4,0"
                   Cursor="Ibeam">
             <Grid ColumnDefinitions="*,36">
-              <ScrollViewer HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
+              <ScrollViewer x:Name="BreadcrumbScrollViewer" HorizontalScrollBarVisibility="Hidden" VerticalScrollBarVisibility="Disabled">
                 <StackPanel x:Name="BreadcrumbHost" Orientation="Horizontal" VerticalAlignment="Center" Spacing="1" />
               </ScrollViewer>
               <Border Grid.Column="1" Background="Transparent" />

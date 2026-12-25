@@ -61,4 +61,28 @@ public sealed class Win32PlatformTests
         Assert.NotNull(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("bad:name.txt"));
         Assert.NotNull(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("CON"));
     }
+
+    [Fact]
+    public void Win32FileEnumerator_FormatsHumanReadableErrorMessages()
+    {
+        Assert.Equal(@"Folder does not exist: '\\nas\media\Photos'", Win32FileEnumerator.FormatWin32Error(67, @"\\nas\media\Photos"));
+        Assert.Equal(@"Folder does not exist: 'C:\Missing'", Win32FileEnumerator.FormatWin32Error(3, @"C:\Missing"));
+        Assert.Equal(@"Network path not found: '\\dead\share'", Win32FileEnumerator.FormatWin32Error(53, @"\\dead\share"));
+        Assert.Equal(@"Access denied: 'C:\Secret'", Win32FileEnumerator.FormatWin32Error(5, @"C:\Secret"));
+        Assert.Equal(@"Invalid folder path: 'C:\bad*path'", Win32FileEnumerator.FormatWin32Error(123, @"C:\bad*path"));
+    }
+
+    [Fact]
+    public void ThumbnailCache_RecognizesSupportedImageExtensions()
+    {
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("jpg"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(".JPEG"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("png"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(".webp"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("bmp"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("gif"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("pdf"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension("zip"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(""));
+    }
 }

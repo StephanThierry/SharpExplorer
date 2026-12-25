@@ -28,6 +28,13 @@ public sealed class ThumbnailCache
     public int MemoryCount { get { lock (_lock) return _map.Count; } }
     public long CurrentMemoryBytes { get { lock (_lock) return _currentMemoryBytes; } }
 
+    public static bool IsSupportedImageExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return false;
+        return ext.TrimStart('.').ToLowerInvariant() is
+            "jpg" or "jpeg" or "png" or "webp" or "bmp" or "gif" or "ico" or "jfif";
+    }
+
     public static ulong ComputeKey(string fullPath, long modifiedUtcTicks, int pixelSize)
     {
         // FNV-1a 64-bit hash

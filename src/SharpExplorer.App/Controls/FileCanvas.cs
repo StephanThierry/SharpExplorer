@@ -3,6 +3,8 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
+using SharpExplorer.App.Services;
+using SharpExplorer.Core.Cache;
 using SharpExplorer.Core.Listing;
 using SharpExplorer.Core.Model;
 using SharpExplorer.Core.Operations;
@@ -41,6 +43,9 @@ public sealed class FileCanvas : Control
     private long _parentTotalBytes;
     private bool _isLoading;
     private string? _errorMessage;
+
+    public string CurrentDirectory { get; set; } = "";
+    public ThumbnailService? Thumbnails { get; set; }
 
     private int _selectedIndex = -1;
     private int _hoverIndex = -1;
@@ -860,9 +865,43 @@ public sealed class FileCanvas : Control
                 context.DrawRectangle(stageFill, null, stageRect, 6, 6);
 
                 if (entry.IsDirectory)
+                {
                     DrawFolderIcon(context, iconCx, iconCy, iconSize, folderBrush, _isDark);
+                }
                 else
-                    DrawFileIcon(context, iconCx, iconCy, iconSize, ext, fileBrush, borderPen, _isDark);
+                {
+                    bool drewThumb = false;
+                    if (!entry.IsCloudPlaceholder
+                        && Thumbnails is not null
+                        && !string.IsNullOrEmpty(CurrentDirectory)
+                        && ThumbnailCache.IsSupportedImageExtension(ext))
+                    {
+                        string fullPath = Path.Combine(CurrentDirectory, name);
+                        if (Thumbnails.TryGetOrRequest(fullPath, entry.ModifiedUtcTicks, () => InvalidateVisual(), out var thumb)
+                            && thumb is not null
+                            && thumb.PixelSize.Width > 0
+                            && thumb.PixelSize.Height > 0)
+                        {
+                            var fitArea = stageRect.Deflate(4);
+                            double srcW = thumb.PixelSize.Width;
+                            double srcH = thumb.PixelSize.Height;
+                            double scale = Math.Min(fitArea.Width / srcW, fitArea.Height / srcH);
+                            double dw = Math.Max(1, srcW * scale);
+                            double dh = Math.Max(1, srcH * scale);
+                            var dest = new Rect(
+                                fitArea.X + (fitArea.Width - dw) / 2.0,
+                                fitArea.Y + (fitArea.Height - dh) / 2.0,
+                                dw,
+                                dh);
+                            context.DrawImage(thumb, new Rect(0, 0, srcW, srcH), dest);
+                            context.DrawRectangle(null, borderPen, dest, 3, 3);
+                            drewThumb = true;
+                        }
+                    }
+
+                    if (!drewThumb)
+                        DrawFileIcon(context, iconCx, iconCy, iconSize, ext, fileBrush, borderPen, _isDark);
+                }
 
                 if (marker == PendingItemMarker.QueuedDelete)
                     DrawClockIcon(context, cornerX, cornerY, cornerBadgeSize, dangerBrush, drawBackdrop: true, backdropBrush: badgeBg);

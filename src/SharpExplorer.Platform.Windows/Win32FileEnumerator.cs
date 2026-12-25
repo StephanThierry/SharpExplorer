@@ -145,6 +145,17 @@ public sealed partial class Win32FileEnumerator : IFileEnumerator
         return matches;
     }
 
+    public static string FormatWin32Error(int errorCode, string dirPath) => errorCode switch
+    {
+        3 or 67 => $"Folder does not exist: '{dirPath}'",
+        53 => $"Network path not found: '{dirPath}'",
+        5 => $"Access denied: '{dirPath}'",
+        21 => "Device is not ready (no media).",
+        123 => $"Invalid folder path: '{dirPath}'",
+        86 or 1219 or 1326 => $"Network authentication failed for '{dirPath}'.",
+        _ => $"Could not open '{dirPath}' (Win32 error {errorCode}).",
+    };
+
     private static ListingResult EnumerateNative(
         string dirPath,
         Action<IReadOnlyList<DirectoryEntryData>> onBatch,
@@ -181,8 +192,8 @@ public sealed partial class Win32FileEnumerator : IFileEnumerator
                 if (err == ERROR_FILE_NOT_FOUND)
                     return new ListingResult(true);
                 if (err == ERROR_NOT_READY)
-                    return new ListingResult(false, "Device is not ready (no media).", NoMedia: true);
-                return new ListingResult(false, $"Win32 error {err} reading '{dirPath}'.");
+                    return new ListingResult(false, FormatWin32Error(err, dirPath), NoMedia: true);
+                return new ListingResult(false, FormatWin32Error(err, dirPath));
             }
         }
 
