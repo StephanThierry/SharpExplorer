@@ -65,6 +65,11 @@
   },
   "commits": [
     {
+      "sha": "ae4c570",
+      "message": "Seamless titlebar, wide tabs, vector icons, pinned section, and draggable dividers",
+      "utc": "2026-12-25T17:03:00+00:00"
+    },
+    {
       "sha": "6a40ccc",
       "message": "Add folder # icon, fix theme palette and scrollbar, add 5-icon view switcher",
       "utc": "2026-12-25T16:44:30+00:00"
