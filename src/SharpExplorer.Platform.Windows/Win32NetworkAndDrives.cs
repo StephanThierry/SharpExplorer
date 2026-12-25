@@ -138,6 +138,104 @@ public sealed partial class Win32DriveProvider : IDriveProvider
     [LibraryImport("mpr.dll", EntryPoint = "WNetGetConnectionW", StringMarshalling = StringMarshalling.Utf16)]
     private static partial uint WNetGetConnectionW(string lpLocalName, [Out] char[] lpRemoteName, ref int lpnLength);
 
+    private const uint FILE_SHARE_READ = 0x00000001;
+    private const uint FILE_SHARE_WRITE = 0x00000002;
+    private const uint OPEN_EXISTING = 3;
+    private const uint IOCTL_STORAGE_QUERY_PROPERTY = 0x002D1400;
+    private const uint StorageDeviceSeekPenaltyProperty = 7;
+    private const uint PropertyStandardQuery = 0;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct STORAGE_PROPERTY_QUERY
+    {
+        public uint PropertyId;
+        public uint QueryType;
+        public uint AdditionalParameters;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct DEVICE_SEEK_PENALTY_DESCRIPTOR
+    {
+        public uint Version;
+        public uint Size;
+        public byte IncursSeekPenalty;
+    }
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        nint lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        nint hTemplateFile);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "DeviceIoControl", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static unsafe partial bool DeviceIoControl(
+        nint hDevice,
+        uint dwIoControlCode,
+        STORAGE_PROPERTY_QUERY* lpInBuffer,
+        uint nInBufferSize,
+        DEVICE_SEEK_PENALTY_DESCRIPTOR* lpOutBuffer,
+        uint nOutBufferSize,
+        out uint lpBytesReturned,
+        nint lpOverlapped);
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CloseHandle(nint hObject);
+
+    /// <summary>
+    /// Queries Windows `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceSeekPenaltyProperty`)
+    /// with zero access rights (no admin needed). Returns `true` for magnetic HDDs,
+    /// `false` for SSD/NVMe, or `null` when unavailable.
+    /// </summary>
+    private static unsafe bool? TryDetectIsHdd(char letter)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        nint handle = new(-1);
+        try
+        {
+            string devicePath = $@"\\.\{char.ToUpperInvariant(letter)}:";
+            handle = CreateFileW(devicePath, 0, FILE_SHARE_READ | FILE_SHARE_WRITE, nint.Zero, OPEN_EXISTING, 0, nint.Zero);
+            if (handle == new nint(-1) || handle == nint.Zero)
+                return null;
+
+            STORAGE_PROPERTY_QUERY query = new()
+            {
+                PropertyId = StorageDeviceSeekPenaltyProperty,
+                QueryType = PropertyStandardQuery,
+                AdditionalParameters = 0,
+            };
+            DEVICE_SEEK_PENALTY_DESCRIPTOR desc = default;
+
+            bool ok = DeviceIoControl(
+                handle,
+                IOCTL_STORAGE_QUERY_PROPERTY,
+                &query,
+                (uint)sizeof(STORAGE_PROPERTY_QUERY),
+                &desc,
+                (uint)sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR),
+                out uint returned,
+                nint.Zero);
+
+            if (ok && returned >= (uint)sizeof(DEVICE_SEEK_PENALTY_DESCRIPTOR))
+                return desc.IncursSeekPenalty != 0;
+        }
+        catch
+        {
+            // Ignore when device does not support seek-penalty queries
+        }
+        finally
+        {
+            if (handle != new nint(-1) && handle != nint.Zero)
+                CloseHandle(handle);
+        }
+        return null;
+    }
+
     public async Task<IReadOnlyList<DriveModel>> GetDrivesAsync(CancellationToken cancellationToken)
     {
         var rawDrives = DriveInfo.GetDrives();
@@ -180,7 +278,10 @@ public sealed partial class Win32DriveProvider : IDriveProvider
                 string fs = d.DriveFormat ?? "";
                 ulong total = (ulong)Math.Max(0, d.TotalSize);
                 ulong free = (ulong)Math.Max(0, d.AvailableFreeSpace);
-                return new DriveModel(letter, d.Name, label, fs, total, free, kind);
+                bool? isHdd = kind is DriveKind.Fixed or DriveKind.External or DriveKind.Removable
+                    ? TryDetectIsHdd(letter)
+                    : null;
+                return new DriveModel(letter, d.Name, label, fs, total, free, kind, IsHdd: isHdd);
             }
             catch
             {

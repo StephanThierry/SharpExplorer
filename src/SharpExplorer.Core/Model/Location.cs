@@ -44,7 +44,8 @@ public sealed record DriveModel(
     DriveKind Kind,
     bool IsExternal = false,
     bool NoMedia = false,
-    bool IsGoogleDriveMount = false);
+    bool IsGoogleDriveMount = false,
+    bool? IsHdd = null);
 
 /// <summary>
 /// Formats drive space for sidebar folder tree rows, matching the rules from PLAN.md:

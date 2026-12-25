@@ -1445,12 +1445,18 @@ public sealed partial class MainWindow : Window
                 _isDark ? "#F59E0B" : "#D97706",
                 LucideIcon.DriveOptical,
                 "Optical"),
+            _ when d.Kind == DriveKind.Fixed && d.IsHdd == true => (
+                _isDark ? "#253041" : "#E2E8F0",
+                _isDark ? "#93C5FD" : "#334155",
+                _isDark ? "#64748B" : "#475569",
+                LucideIcon.DriveHdd,
+                "HDD"),
             _ => (
                 _isDark ? "#1D3557" : "#DBEAFE",
                 _isDark ? "#60A5FA" : "#2563EB",
                 _isDark ? "#3B82F6" : "#2563EB",
                 LucideIcon.DriveLocal,
-                string.IsNullOrWhiteSpace(d.FileSystem) ? "Local" : d.FileSystem),
+                d.IsHdd == false ? "SSD" : (string.IsNullOrWhiteSpace(d.FileSystem) ? "Local" : d.FileSystem)),
         };
     }
 
