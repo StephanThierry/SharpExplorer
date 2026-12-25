@@ -157,4 +157,39 @@ public sealed class Win32PlatformTests
             if (File.Exists(tmp)) File.Delete(tmp);
         }
     }
+
+    [Fact]
+    public void PreviewParsers_FormatsJsonCsvManifestAndPdfMetadata()
+    {
+        string? pretty = SharpExplorer.Core.Cache.PreviewParsers.TryFormatJson("{\"a\":1,\"b\":[2,3]}");
+        Assert.NotNull(pretty);
+        Assert.Contains("\n", pretty);
+        Assert.Contains("\"a\": 1", pretty);
+
+        string table = SharpExplorer.Core.Cache.PreviewParsers.FormatCsvPreview("Name,Size\nAlpha,12\nBeta,34");
+        Assert.Contains("Name", table);
+        Assert.Contains("│", table);
+        Assert.Contains("─", table);
+        Assert.Contains("Beta", table);
+
+        var manifest = SharpExplorer.Core.Cache.PreviewParsers.ParsePluginManifest(
+            "{\"id\":\"demo.ext\",\"extensions\":[\".xyz\"],\"executable\":\"demo.exe\",\"output\":\"text\"}");
+        Assert.NotNull(manifest);
+        Assert.Equal("demo.ext", manifest.Id);
+        Assert.Contains(".xyz", manifest.Extensions);
+
+        var pdfBytes = System.Text.Encoding.Latin1.GetBytes("%PDF-1.7\n/Type /Page\n/Type /Page\n/Title (Spec Doc)\n/Author (Alice)\n");
+        var (ver, pages, info) = SharpExplorer.Core.Cache.PreviewParsers.ParsePdfMetadata(pdfBytes);
+        Assert.Equal("1.7", ver);
+        Assert.Equal("2+", pages);
+        Assert.Equal("Spec Doc", info["Title"]);
+        Assert.Equal("Alice", info["Author"]);
+
+        byte[] xcf = [.. "gimp xcf v011\0"u8, 0, 0, 0x07, 0x80, 0, 0, 0x04, 0x38, 0, 0, 0, 0];
+        var (xcfVer, xcfW, xcfH, xcfMode) = SharpExplorer.Core.Cache.PreviewParsers.ParseXcfHeader(xcf);
+        Assert.Equal("v011", xcfVer);
+        Assert.Equal(1920, xcfW);
+        Assert.Equal(1080, xcfH);
+        Assert.Equal("RGB", xcfMode);
+    }
 }

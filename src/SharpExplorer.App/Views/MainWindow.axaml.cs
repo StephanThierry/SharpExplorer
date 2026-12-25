@@ -50,6 +50,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _previewPaneCts;
     private Bitmap? _previewPaneBitmap;
     private readonly VideoPreviewService _videoPreview = new();
+    private PreviewPluginHost? _previewPlugins;
     private readonly List<Bitmap> _previewPaneVideoBitmaps = [];
     private readonly List<Image> _previewPaneVideoImages = [];
     private (List<string> Paths, bool IsCut)? _clipboard;
@@ -3425,6 +3426,94 @@ public sealed partial class MainWindow : Window
                 }
 
                 await Task.WhenAll(frameTasks).ConfigureAwait(false);
+            }, ct);
+            return;
+        }
+
+        // Lazy preview plugin host (zero startup cost: manifests & handlers load only when previewing a matching extension)
+        _previewPlugins ??= new PreviewPluginHost(_videoPreview);
+        if (_previewPlugins.FindPlugin(ext) is { } plugin)
+        {
+            long modTicks = entry.ModifiedUtcTicks;
+            var baseMeta = meta.ToList();
+            _ = Task.Run(async () =>
+            {
+                var pRes = await plugin.LoadAsync(fullPath, ext, modTicks, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || pRes is null) return;
+
+                Bitmap? pBmp = null;
+                if (pRes.ImageBytes is { Length: > 0 })
+                {
+                    try
+                    {
+                        using var ms = new MemoryStream(pRes.ImageBytes, writable: false);
+                        pBmp = new Bitmap(ms);
+                    }
+                    catch
+                    {
+                        pBmp = null;
+                    }
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    pBmp?.Dispose();
+                    return;
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_previewPaneOpen)
+                    {
+                        pBmp?.Dispose();
+                        return;
+                    }
+
+                    if (!string.IsNullOrEmpty(pRes.IconData))
+                        PreviewPaneIcon.Data = Geometry.Parse(pRes.IconData);
+                    if (!string.IsNullOrEmpty(pRes.IconColorHex))
+                        PreviewPaneIcon.Stroke = new SolidColorBrush(Color.Parse(pRes.IconColorHex));
+
+                    if (pRes.ExtraMeta.Count > 0)
+                    {
+                        var enriched = new List<(string, string, bool)>(pRes.ExtraMeta.Count + baseMeta.Count);
+                        enriched.AddRange(pRes.ExtraMeta);
+                        enriched.AddRange(baseMeta);
+                        SetPreviewPaneMeta(enriched);
+                    }
+
+                    if (pBmp is not null)
+                    {
+                        DisposePreviewPaneBitmap();
+                        _previewPaneBitmap = pBmp;
+                        PreviewPaneImage.Source = pBmp;
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneFolderScroll.IsVisible = false;
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPaneImage.IsVisible = true;
+                    }
+                    else if (!string.IsNullOrEmpty(pRes.Text))
+                    {
+                        DisposePreviewPaneBitmap();
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneFolderScroll.IsVisible = false;
+                        PreviewPaneText.Text = pRes.Text;
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPaneTextScroll.IsVisible = true;
+                    }
+                    else
+                    {
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPanePlaceholder.Text = pRes.FallbackMessage ?? "Preview unavailable.";
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPanePlaceholder.IsVisible = true;
+                    }
+                });
             }, ct);
             return;
         }
