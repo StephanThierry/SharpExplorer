@@ -876,14 +876,7 @@ public sealed partial class MainWindow : Window
             }
 
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
-            row.Children.Add(new PathIcon
-            {
-                Data = Geometry.Parse("M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"),
-                Width = 12,
-                Height = 12,
-                Foreground = pinAccent,
-                VerticalAlignment = VerticalAlignment.Center
-            });
+            row.Children.Add(LucideIcon.Create(LucideIcon.Pin, 13, pinAccent));
 
             var txt = new TextBlock
             {
@@ -903,15 +896,7 @@ public sealed partial class MainWindow : Window
                 CornerRadius = new CornerRadius(4),
                 Background = Brushes.Transparent,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new PathIcon
-                {
-                    Data = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
-                    Width = 8,
-                    Height = 8,
-                    Foreground = closeBrush,
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                    VerticalAlignment = VerticalAlignment.Center
-                }
+                Child = LucideIcon.Create(LucideIcon.Close, 10, closeBrush, 1.8)
             };
             ToolTip.SetTip(unpin, "Unpin folder");
             unpin.PointerPressed += (_, e) =>
@@ -951,8 +936,7 @@ public sealed partial class MainWindow : Window
 
         void SetIconFg(Button btn, IBrush fg)
         {
-            if (btn.Content is PathIcon pi)
-                pi.Foreground = fg;
+            LucideIcon.SetStroke(btn.Content, fg);
         }
 
         bool hasTab = _tabs.Count > 0;
@@ -968,16 +952,15 @@ public sealed partial class MainWindow : Window
         SetIconFg(PinCurrentButton, iconFg);
         SetIconFg(SidebarModeToggleButton, iconFg);
         SidebarModeIcon.Data = Geometry.Parse(_settings.SidebarFolderTree
-            ? "M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"
-            : "M3 4h6v4H3V4zm0 6h6v4H3v-4zm0 6h6v4H3v-4zm8-10h10v2H11V6zm0 6h10v2H11v-2zm0 6h10v2H11v-2z");
+            ? LucideIcon.GridMd
+            : LucideIcon.List);
         ToolTip.SetTip(SidebarModeToggleButton, _settings.SidebarFolderTree ? "Switch to Drive Cards" : "Switch to Folder Tree");
         SetIconFg(ThemeButton, iconFg);
         SetIconFg(SettingsButton, iconFg);
 
         FolderSizeToggleButton.Background = _settings.ShowFolderSizeColumns ? activeBg : Brushes.Transparent;
         var fsFg = _settings.ShowFolderSizeColumns ? activeFg : iconFg;
-        FolderSizeBarIcon.Foreground = fsFg;
-        FolderSizePercentText.Foreground = fsFg;
+        FolderSizeBarIcon.Stroke = fsFg;
 
         DualPaneButton.Background = _dualPaneOpen ? activeBg : Brushes.Transparent;
         SetIconFg(DualPaneButton, _dualPaneOpen ? activeFg : iconFg);
@@ -991,8 +974,8 @@ public sealed partial class MainWindow : Window
         SetIconFg(SearchButton, _recursiveSearchActive ? activeFg : iconFg);
 
         ThemeIcon.Data = Geometry.Parse(_isDark
-            ? "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
-            : "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z");
+            ? LucideIcon.ThemeSun
+            : LucideIcon.ThemeMoon);
     }
 
     private void SetViewSelection(ViewMode mode, ThumbnailSize? thumbSize = null)
@@ -1017,8 +1000,7 @@ public sealed partial class MainWindow : Window
         void Apply(Button btn, bool active)
         {
             btn.Background = active ? activeBg : Brushes.Transparent;
-            if (btn.Content is PathIcon icon)
-                icon.Foreground = active ? activeFg : inactiveFg;
+            LucideIcon.SetStroke(btn.Content, active ? activeFg : inactiveFg);
         }
 
         bool isGrid = Canvas.ViewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos;
@@ -1084,15 +1066,9 @@ public sealed partial class MainWindow : Window
             bool active = i == _activeTabIndex;
 
             var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
-            inner.Children.Add(new PathIcon
-            {
-                Data = Geometry.Parse("M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"),
-                Width = 14,
-                Height = 14,
-                Foreground = folderBrush,
-                Opacity = active ? 1.0 : 0.78,
-                VerticalAlignment = VerticalAlignment.Center
-            });
+            var tabFolder = LucideIcon.Create(LucideIcon.Folder, 14, folderBrush);
+            tabFolder.Opacity = active ? 1.0 : 0.82;
+            inner.Children.Add(tabFolder);
 
             var titleText = new TextBlock
             {
@@ -1116,15 +1092,7 @@ public sealed partial class MainWindow : Window
                     Margin = new Thickness(6, 0, 0, 0),
                     Background = Brushes.Transparent,
                     VerticalAlignment = VerticalAlignment.Center,
-                    Child = new PathIcon
-                    {
-                        Data = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
-                        Width = 9,
-                        Height = 9,
-                        Foreground = closeBrush,
-                        HorizontalAlignment = HorizontalAlignment.Center,
-                        VerticalAlignment = VerticalAlignment.Center
-                    }
+                    Child = LucideIcon.Create(LucideIcon.Close, 10, closeBrush, 1.8)
                 };
                 closeIcon.PointerPressed += (_, e) =>
                 {
@@ -1170,14 +1138,10 @@ public sealed partial class MainWindow : Window
         if (string.IsNullOrEmpty(docs)) docs = Path.Combine(home, "Documents");
         string downloads = Path.Combine(home, "Downloads");
 
-        AddSidebarItem(QuickAccessHost, "Home", home, null,
-            "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z");
-        AddSidebarItem(QuickAccessHost, "Desktop", desktop, null,
-            "M21 2H3c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h7l-2 3v1h8v-1l-2-3h7c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm0 14H3V4h18v12z");
-        AddSidebarItem(QuickAccessHost, "Documents", docs, null,
-            "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
-        AddSidebarItem(QuickAccessHost, "Downloads", downloads, null,
-            "M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z");
+        AddSidebarItem(QuickAccessHost, "Home", home, null, LucideIcon.Home);
+        AddSidebarItem(QuickAccessHost, "Desktop", desktop, null, LucideIcon.Desktop);
+        AddSidebarItem(QuickAccessHost, "Documents", docs, null, LucideIcon.Documents);
+        AddSidebarItem(QuickAccessHost, "Downloads", downloads, null, LucideIcon.Downloads);
     }
 
     private void AddSidebarItem(StackPanel host, string label, string path, string? subText, string? iconPath = null)
@@ -1209,14 +1173,7 @@ public sealed partial class MainWindow : Window
         if (!string.IsNullOrEmpty(iconPath))
         {
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*") };
-            var icon = new PathIcon
-            {
-                Data = Geometry.Parse(iconPath),
-                Width = 14,
-                Height = 14,
-                Foreground = textMuted,
-                VerticalAlignment = VerticalAlignment.Center
-            };
+            var icon = LucideIcon.Create(iconPath, 15, textMuted);
             row.Children.Add(icon);
             Grid.SetColumn(textPanel, 2);
             row.Children.Add(textPanel);
@@ -1287,7 +1244,7 @@ public sealed partial class MainWindow : Window
                 label: userName,
                 fullPath: profileDir,
                 rightText: null,
-                iconData: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+                iconData: LucideIcon.Home,
                 iconColorHex: _isDark ? "#60A5FA" : "#2563EB",
                 depth: 0);
         }
@@ -1334,17 +1291,7 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(4),
             Background = Brushes.Transparent,
             VerticalAlignment = VerticalAlignment.Center,
-            Content = new PathIcon
-            {
-                Data = Geometry.Parse(expanded
-                    ? "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"
-                    : "M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6z"),
-                Width = 10,
-                Height = 10,
-                Foreground = textMuted,
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Content = LucideIcon.Create(expanded ? LucideIcon.ChevronDown : LucideIcon.ChevronRight, 11, textMuted, 1.8)
         };
         chevron.Click += (_, e) =>
         {
@@ -1353,14 +1300,7 @@ public sealed partial class MainWindow : Window
         };
         row.Children.Add(chevron);
 
-        var icon = new PathIcon
-        {
-            Data = Geometry.Parse(iconData),
-            Width = 14,
-            Height = 14,
-            Foreground = new SolidColorBrush(Color.Parse(iconColorHex)),
-            VerticalAlignment = VerticalAlignment.Center
-        };
+        var icon = LucideIcon.Create(iconData, 15, new SolidColorBrush(Color.Parse(iconColorHex)));
         Grid.SetColumn(icon, 1);
         row.Children.Add(icon);
 
@@ -1422,7 +1362,7 @@ public sealed partial class MainWindow : Window
         if (_treeChildrenCache.TryGetValue(key, out var children))
         {
             string folderHex = _isDark ? "#F5B942" : "#D98A16";
-            const string folderPath = "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+            const string folderPath = LucideIcon.Folder;
             foreach (var (childName, childPath) in children)
                 AddFolderTreeNode(childName, childPath, null, folderPath, folderHex, depth + 1);
         }
@@ -1491,25 +1431,25 @@ public sealed partial class MainWindow : Window
                 _isDark ? "#133A32" : "#D1FAE5",
                 _isDark ? "#34D399" : "#059669",
                 _isDark ? "#10B981" : "#059669",
-                "M15 7v4h1v2h-3V5h2l-3-4-3 4h2v8H8v-2.07c.7-.37 1.2-1.08 1.2-1.93 0-1.21-.99-2.2-2.2-2.2S4.8 7.79 4.8 9c0 .85.5 1.56 1.2 1.93V13c0 1.11.89 2 2 2h3v3.05c-.71.37-1.2 1.1-1.2 1.95 0 1.22.99 2.2 2.2 2.2s2.2-.98 2.2-2.2c0-.85-.49-1.58-1.2-1.95V15h3c1.11 0 2-.89 2-2v-2h1V7h-4z",
+                LucideIcon.DriveExternal,
                 "External"),
             DriveKind.Network => (
                 _isDark ? "#2A1F47" : "#EDE9FE",
                 _isDark ? "#A78BFA" : "#7C3AED",
                 _isDark ? "#8B5CF6" : "#7C3AED",
-                "M20 13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h7v2H8v2h8v-2h-3v-2h7c.55 0 1-.45 1-1v-4c0-.55-.45-1-1-1zM7 17H5v-2h2v2zm13-13H4c-.55 0-1 .45-1 1v4c0 .55.45 1 1 1h16c.55 0 1-.45 1-1V5c0-.55-.45-1-1-1zM7 8H5V6h2v2z",
+                LucideIcon.DriveNetwork,
                 string.IsNullOrWhiteSpace(d.FileSystem) ? "Network" : d.FileSystem),
             DriveKind.Optical => (
                 _isDark ? "#3B2A14" : "#FEF3C7",
                 _isDark ? "#FBBF24" : "#D97706",
                 _isDark ? "#F59E0B" : "#D97706",
-                "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm0 14.5c-2.49 0-4.5-2.01-4.5-4.5S9.51 7.5 12 7.5s4.5 2.01 4.5 4.5-2.01 4.5-4.5 4.5zm0-5.5c-.55 0-1 .45-1 1s.45 1 1 1 1-.45 1-1-.45-1-1-1z",
+                LucideIcon.DriveOptical,
                 "Optical"),
             _ => (
                 _isDark ? "#1D3557" : "#DBEAFE",
                 _isDark ? "#60A5FA" : "#2563EB",
                 _isDark ? "#3B82F6" : "#2563EB",
-                "M2 20h20v-4H2v4zm2-3h2v2H4v-2zM2 4v4h20V4H2zm4 3H4V5h2v2zm-4 7h20v-4H2v4zm2-3h2v2H4v-2z",
+                LucideIcon.DriveLocal,
                 string.IsNullOrWhiteSpace(d.FileSystem) ? "Local" : d.FileSystem),
         };
     }
@@ -1524,15 +1464,7 @@ public sealed partial class MainWindow : Window
             CornerRadius = new CornerRadius(8),
             Background = new SolidColorBrush(Color.Parse(bgHex)),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = new PathIcon
-            {
-                Data = Geometry.Parse(pathData),
-                Width = 17,
-                Height = 17,
-                Foreground = new SolidColorBrush(Color.Parse(fgHex)),
-                HorizontalAlignment = HorizontalAlignment.Center,
-                VerticalAlignment = VerticalAlignment.Center
-            }
+            Child = LucideIcon.Create(pathData, 17, new SolidColorBrush(Color.Parse(fgHex)), 1.65)
         };
     }
 
@@ -1990,15 +1922,9 @@ public sealed partial class MainWindow : Window
 
             if (!isLast)
             {
-                BreadcrumbHost.Children.Add(new PathIcon
-                {
-                    Data = Geometry.Parse("M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6z"),
-                    Width = 9,
-                    Height = 9,
-                    Foreground = mutedBrush,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(1, 0)
-                });
+                var crumbSep = LucideIcon.Create(LucideIcon.ChevronRight, 11, mutedBrush, 1.8);
+                crumbSep.Margin = new Thickness(1, 0);
+                BreadcrumbHost.Children.Add(crumbSep);
             }
         }
 
@@ -3011,10 +2937,8 @@ public sealed partial class MainWindow : Window
         PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
         PreviewPaneSubtitle.Text = subtitle;
-        PreviewPaneIcon.Data = Geometry.Parse(isDirectory
-            ? "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
-            : "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
-        PreviewPaneIcon.Foreground = new SolidColorBrush(Color.Parse(isDirectory
+        PreviewPaneIcon.Data = Geometry.Parse(isDirectory ? LucideIcon.Folder : LucideIcon.File);
+        PreviewPaneIcon.Stroke = new SolidColorBrush(Color.Parse(isDirectory
             ? (_isDark ? "#F5B942" : "#D98A16")
             : (_isDark ? "#7CA5D6" : "#4A6FA5")));
         if (meta is not null)
@@ -3277,8 +3201,8 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            PreviewPaneIcon.Data = Geometry.Parse("M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z");
-            PreviewPaneIcon.Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#A78BFA" : "#7C3AED"));
+            PreviewPaneIcon.Data = Geometry.Parse(LucideIcon.Video);
+            PreviewPaneIcon.Stroke = new SolidColorBrush(Color.Parse(_isDark ? "#A78BFA" : "#7C3AED"));
 
             var percents = SharpExplorer.Core.Cache.VideoPreviewHelper.DefaultSamplePercents;
             var cards = new Border[percents.Length];
@@ -3789,10 +3713,8 @@ public sealed partial class MainWindow : Window
         HoverSubtitle.Text = entry.IsDirectory
             ? "Folder"
             : (string.IsNullOrEmpty(ext) ? "File" : $"{ext.ToUpperInvariant()} File");
-        HoverIcon.Data = Geometry.Parse(entry.IsDirectory
-            ? "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
-            : "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
-        HoverIcon.Foreground = new SolidColorBrush(Color.Parse(entry.IsDirectory
+        HoverIcon.Data = Geometry.Parse(entry.IsDirectory ? LucideIcon.Folder : LucideIcon.File);
+        HoverIcon.Stroke = new SolidColorBrush(Color.Parse(entry.IsDirectory
             ? (_isDark ? "#F5B942" : "#D98A16")
             : (_isDark ? "#7CA5D6" : "#4A6FA5")));
         HoverPathText.Text = fullPath;
