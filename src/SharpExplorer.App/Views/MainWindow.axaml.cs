@@ -50,7 +50,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _listCts;
     private CancellationTokenSource? _suggestCts;
     private IncrementalWatcher? _watcher;
-    private bool _suppressAddressChanged;
+    private string? _suppressedAddressText;
     private bool _isDark = true;
     private bool _updatingScrollBar;
     private int _suggestSelIndex = -1;
@@ -1471,9 +1471,7 @@ public sealed partial class MainWindow : Window
     private void BindActiveTab()
     {
         var tab = ActiveTab;
-        _suppressAddressChanged = true;
-        AddressBox.Text = tab.Path;
-        _suppressAddressChanged = false;
+        SetAddressTextProgrammatically(tab.Path);
         FilterBox.Text = tab.Filter.Query;
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
@@ -1501,9 +1499,7 @@ public sealed partial class MainWindow : Window
 
         tab.Path = normalized;
         tab.Title = GetTabTitle(normalized);
-        _suppressAddressChanged = true;
-        AddressBox.Text = normalized;
-        _suppressAddressChanged = false;
+        SetAddressTextProgrammatically(normalized);
         SuggestPanel.IsVisible = false;
         RenderTabs();
         RecordHistory(normalized);
@@ -1642,10 +1638,23 @@ public sealed partial class MainWindow : Window
         _history.Add(new FolderVisit(path, now, 1));
     }
 
+    private void SetAddressTextProgrammatically(string text, bool moveCaretToEnd = false)
+    {
+        _suppressedAddressText = text;
+        AddressBox.Text = text;
+        if (moveCaretToEnd)
+            AddressBox.CaretIndex = text.Length;
+    }
+
     private void OnAddressTextChanged()
     {
-        if (_suppressAddressChanged) return;
         string text = AddressBox.Text ?? "";
+        if (_suppressedAddressText is not null && string.Equals(text, _suppressedAddressText, StringComparison.Ordinal))
+        {
+            _suppressedAddressText = null;
+            return;
+        }
+        _suppressedAddressText = null;
         _suggestOriginalText = text;
 
         if (!AddressBarEngine.IsCompletable(text))
@@ -1759,12 +1768,7 @@ public sealed partial class MainWindow : Window
                 bool hadSelection = _suggestSelIndex >= 0;
                 DismissSuggestions();
                 if (hadSelection)
-                {
-                    _suppressAddressChanged = true;
-                    AddressBox.Text = _suggestOriginalText;
-                    AddressBox.CaretIndex = AddressBox.Text.Length;
-                    _suppressAddressChanged = false;
-                }
+                    SetAddressTextProgrammatically(_suggestOriginalText, moveCaretToEnd: true);
                 e.Handled = true;
             }
             return;
@@ -1773,10 +1777,7 @@ public sealed partial class MainWindow : Window
         {
             _suggestCts?.Cancel();
             _suggestSelIndex = (_suggestSelIndex + 1) % _currentSuggestions.Count;
-            _suppressAddressChanged = true;
-            AddressBox.Text = _currentSuggestions[_suggestSelIndex];
-            AddressBox.CaretIndex = AddressBox.Text.Length;
-            _suppressAddressChanged = false;
+            SetAddressTextProgrammatically(_currentSuggestions[_suggestSelIndex], moveCaretToEnd: true);
             UpdateSuggestionSelectionVisual();
             e.Handled = true;
             return;
@@ -1785,10 +1786,7 @@ public sealed partial class MainWindow : Window
         {
             _suggestCts?.Cancel();
             _suggestSelIndex = _suggestSelIndex <= 0 ? _currentSuggestions.Count - 1 : _suggestSelIndex - 1;
-            _suppressAddressChanged = true;
-            AddressBox.Text = _currentSuggestions[_suggestSelIndex];
-            AddressBox.CaretIndex = AddressBox.Text.Length;
-            _suppressAddressChanged = false;
+            SetAddressTextProgrammatically(_currentSuggestions[_suggestSelIndex], moveCaretToEnd: true);
             UpdateSuggestionSelectionVisual();
             e.Handled = true;
             return;
@@ -2869,9 +2867,7 @@ public sealed partial class MainWindow : Window
         var tab = ActiveTab;
         tab.Path = @"D:\Projects\SharpExplorer";
         tab.Title = "SharpExplorer";
-        _suppressAddressChanged = true;
-        AddressBox.Text = tab.Path;
-        _suppressAddressChanged = false;
+        SetAddressTextProgrammatically(tab.Path);
 
         var now = new DateTime(2026, 12, 25, 15, 30, 0, DateTimeKind.Utc);
         tab.Catalog.Clear();
@@ -2949,18 +2945,14 @@ public sealed partial class MainWindow : Window
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
         SyncThemeVisuals();
-        _suppressAddressChanged = true;
-        AddressBox.Text = @"\\nas";
-        _suppressAddressChanged = false;
+        SetAddressTextProgrammatically(@"\\nas");
         var sugs = AddressBarEngine.SuggestPrefixes(_history, @"\\nas", 8);
         ShowSuggestions(sugs);
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-address-suggestions.png"));
         SuggestPanel.IsVisible = false;
 
         // 4. Milestone 2 Status Center Flyout capture (with Running + Queued + Run now + Cancel)
-        _suppressAddressChanged = true;
-        AddressBox.Text = tab.Path;
-        _suppressAddressChanged = false;
+        SetAddressTextProgrammatically(tab.Path);
         StatusCenterPanel.IsVisible = true;
         RenderStatusCenter();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m2-status-center.png"));
