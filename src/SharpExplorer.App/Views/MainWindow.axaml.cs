@@ -38,6 +38,9 @@ public sealed partial class MainWindow : Window
     private readonly OperationQueue _queue = new();
     private readonly UndoStack _undo = new();
     private readonly TagAndPinStore _pins = new();
+    private readonly HashSet<string> _expandedTreePaths = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(string Name, string FullPath)>> _treeChildrenCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _treeLoadingPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly FastCopyEngine _copyEngine = new();
     private readonly TabState _secondaryTab = new() { Title = "Secondary" };
     private bool _dualPaneOpen;
@@ -52,6 +55,7 @@ public sealed partial class MainWindow : Window
     private bool _updatingScrollBar;
     private int _suggestSelIndex = -1;
     private List<string> _currentSuggestions = [];
+    private ContextMenu? _activeContextMenu;
 
     private sealed class TabState
     {
@@ -123,6 +127,13 @@ public sealed partial class MainWindow : Window
         DualPaneButton.Click += (_, _) => ToggleDualPane();
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
         PinCurrentButton.Click += (_, _) => PinCurrentFolder();
+        SidebarModeToggleButton.Click += (_, _) =>
+        {
+            _settings.SidebarFolderTree = !_settings.SidebarFolderTree;
+            if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+            RenderDrives();
+            UpdateToolbarIcons();
+        };
         SettingsButton.Click += async (_, _) => await OpenSettingsAsync();
         ThemeButton.Click += (_, _) => ToggleTheme();
         StatusCenterButton.Click += (_, _) =>
@@ -152,19 +163,14 @@ public sealed partial class MainWindow : Window
         FilterBox.TextChanged += (_, _) => ApplyFilter();
 
         Canvas.ItemActivated += OnItemActivated;
+        Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
         Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); };
         SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); };
-        SecondaryCanvas.ItemActivated += idx =>
-        {
-            if (idx < 0 || idx >= _secondaryTab.Catalog.VisibleCount) return;
-            ref readonly var e = ref _secondaryTab.Catalog.GetVisibleEntry(idx);
-            string full = Path.Combine(_secondaryTab.Path, _secondaryTab.Catalog.GetNameString(in e));
-            if (e.IsDirectory) _ = LoadSecondaryAsync(full);
-            else _platform.Launcher.OpenWithDefaultApp(full, out _);
-        };
+        SecondaryCanvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(SecondaryCanvas, _secondaryTab, isSecondary: true, idx, pt);
+        SecondaryCanvas.ItemActivated += idx => ActivateItem(_secondaryTab, isSecondary: true, idx);
 
         VerticalBar.ValueChanged += (_, e) =>
         {
@@ -175,7 +181,11 @@ public sealed partial class MainWindow : Window
         KeyDown += OnWindowKeyDown;
         AddHandler(PointerPressedEvent, OnWindowPointerPressedTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
         TitleBarBorder.PointerPressed += OnTitleBarPointerPressed;
-        Deactivated += (_, _) => DismissSuggestions();
+        Deactivated += (_, _) =>
+        {
+            DismissSuggestions();
+            _activeContextMenu?.Close();
+        };
         Closed += (_, _) =>
         {
             _watcher?.Dispose();
@@ -225,13 +235,18 @@ public sealed partial class MainWindow : Window
             StatusCenterPanel.IsVisible = false;
     }
 
-    private async Task OpenBulkRenameAsync()
+    private Task RefreshPaneAsync(TabState tab, bool isSecondary)
+        => isSecondary ? LoadSecondaryAsync(tab.Path) : NavigateToAsync(tab.Path, pushHistory: false);
+
+    private Task OpenBulkRenameAsync() => OpenBulkRenameForTabAsync(ActiveTab, isSecondary: false);
+
+    private async Task OpenBulkRenameForTabAsync(TabState tab, bool isSecondary)
     {
         var inputs = new List<BulkRenameInput>();
-        for (int i = 0; i < ActiveTab.Catalog.VisibleCount; i++)
+        for (int i = 0; i < tab.Catalog.VisibleCount; i++)
         {
-            ref readonly var e = ref ActiveTab.Catalog.GetVisibleEntry(i);
-            string full = Path.Combine(ActiveTab.Path, ActiveTab.Catalog.GetNameString(in e));
+            ref readonly var e = ref tab.Catalog.GetVisibleEntry(i);
+            string full = Path.Combine(tab.Path, tab.Catalog.GetNameString(in e));
             var mod = e.ModifiedUtcTicks > 0 ? new DateTimeOffset(e.ModifiedUtcTicks, TimeSpan.Zero) : DateTimeOffset.UtcNow;
             var cre = e.CreatedUtcTicks > 0 ? new DateTimeOffset(e.CreatedUtcTicks, TimeSpan.Zero) : mod;
             inputs.Add(new BulkRenameInput(full, mod, cre, e.IsDirectory));
@@ -242,13 +257,15 @@ public sealed partial class MainWindow : Window
             return;
         }
         if (await AppDialogs.ShowBulkRenameDialogAsync(this, inputs))
-            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+            _ = RefreshPaneAsync(tab, isSecondary);
     }
 
-    private void QueueDeleteSelected()
+    private void QueueDeleteSelected() => QueueDeleteItem(Canvas, ActiveTab, isSecondary: false);
+
+    private void QueueDeleteItem(FileCanvas targetCanvas, TabState tab, bool isSecondary)
     {
-        if (!Canvas.TryGetSelectedEntry(out _, out string name)) return;
-        string full = Path.Combine(ActiveTab.Path, name);
+        if (!targetCanvas.TryGetSelectedEntry(out _, out string name)) return;
+        string full = Path.Combine(tab.Path, name);
         TrackedOperation? tracked = null;
         tracked = _queue.Enqueue(OpKind.Delete, name, [full], onStart: () =>
         {
@@ -261,13 +278,13 @@ public sealed partial class MainWindow : Window
                 {
                     UpdateStatusBar();
                     if (StatusCenterPanel.IsVisible) RenderStatusCenter();
-                    _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                    _ = RefreshPaneAsync(tab, isSecondary);
                 });
             });
         });
         UpdateStatusBar();
         if (StatusCenterPanel.IsVisible) RenderStatusCenter();
-        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        targetCanvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
     }
 
     private void AttachWatcher(string directoryPath)
@@ -449,10 +466,12 @@ public sealed partial class MainWindow : Window
         RenderStatusCenter();
     }
 
-    private async Task RenameSelectedAsync()
+    private Task RenameSelectedAsync() => RenameItemAsync(Canvas, ActiveTab, isSecondary: false);
+
+    private async Task RenameItemAsync(FileCanvas targetCanvas, TabState tab, bool isSecondary)
     {
-        if (!Canvas.TryGetSelectedEntry(out var entry, out string currentName)) return;
-        string srcPath = Path.Combine(ActiveTab.Path, currentName);
+        if (!targetCanvas.TryGetSelectedEntry(out var entry, out string currentName)) return;
+        string srcPath = Path.Combine(tab.Path, currentName);
         string? newName = await AppDialogs.PromptRenameAsync(this, currentName);
         if (string.IsNullOrWhiteSpace(newName) || newName == currentName) return;
 
@@ -463,7 +482,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        string dstPath = Path.Combine(ActiveTab.Path, newName);
+        string dstPath = Path.Combine(tab.Path, newName);
         var clash = RenameMergeClassifier.Classify(srcPath, dstPath, isRemote: false);
         if (clash == RenameClash.Blocked)
         {
@@ -481,7 +500,7 @@ public sealed partial class MainWindow : Window
             {
                 Directory.Delete(srcPath);
                 StatusMessage.Text = $"Merged empty folder '{currentName}' into '{newName}'.";
-                _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                _ = RefreshPaneAsync(tab, isSecondary);
                 return;
             }
             await StartTransferAsync(TransferKind.Move, children, dstPath, removeEmptySourceAfter: srcPath);
@@ -494,7 +513,7 @@ public sealed partial class MainWindow : Window
             else File.Move(srcPath, dstPath);
             _undo.Push(new UndoRecord(0, UndoActionKind.Renamed, $"Rename {currentName} -> {newName}", [(srcPath, dstPath)], []));
             StatusMessage.Text = $"Renamed to '{newName}'.";
-            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+            _ = RefreshPaneAsync(tab, isSecondary);
         }
         catch (Exception ex)
         {
@@ -706,6 +725,7 @@ public sealed partial class MainWindow : Window
             };
             ToolTip.SetTip(btn, pinPath);
             btn.Click += (_, _) => _ = NavigateToAsync(capturedPath, pushHistory: true);
+            AttachSidebarContextMenu(btn, capturedPath);
             PinnedHost.Children.Add(btn);
         }
     }
@@ -733,6 +753,11 @@ public sealed partial class MainWindow : Window
         SetIconFg(RefreshButton, iconFg);
         SetIconFg(BulkRenameButton, iconFg);
         SetIconFg(PinCurrentButton, iconFg);
+        SetIconFg(SidebarModeToggleButton, iconFg);
+        SidebarModeIcon.Data = Geometry.Parse(_settings.SidebarFolderTree
+            ? "M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z"
+            : "M3 4h6v4H3V4zm0 6h6v4H3v-4zm0 6h6v4H3v-4zm8-10h10v2H11V6zm0 6h10v2H11v-2zm0 6h10v2H11v-2z");
+        ToolTip.SetTip(SidebarModeToggleButton, _settings.SidebarFolderTree ? "Switch to Drive Cards" : "Switch to Folder Tree");
         SetIconFg(ThemeButton, iconFg);
         SetIconFg(SettingsButton, iconFg);
 
@@ -985,6 +1010,7 @@ public sealed partial class MainWindow : Window
             Background = Brushes.Transparent,
         };
         btn.Click += (_, _) => _ = NavigateToAsync(path, pushHistory: true);
+        AttachSidebarContextMenu(btn, path);
         host.Children.Add(btn);
     }
 
@@ -1008,13 +1034,225 @@ public sealed partial class MainWindow : Window
     private void RenderDrives()
     {
         DrivesHost.Children.Clear();
+        bool folderMode = _settings.SidebarFolderTree;
+        DrivesSectionHeader.Text = folderMode ? "FOLDERS" : "DRIVES";
+        DrivesHost.Spacing = folderMode ? 1 : 6;
+
+        if (!folderMode)
+        {
+            foreach (var d in _drives)
+            {
+                if (d.Kind is not (DriveKind.Fixed or DriveKind.Removable or DriveKind.External or DriveKind.Network or DriveKind.Optical))
+                    continue;
+                AddDriveCard(d);
+            }
+            return;
+        }
+
+        // Folder Tree Mode: User profile root + all drives with expandable subfolders
+        string profileDir = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (!string.IsNullOrWhiteSpace(profileDir) && Directory.Exists(profileDir))
+        {
+            string userName = Path.GetFileName(profileDir.TrimEnd('\\', '/'));
+            if (string.IsNullOrEmpty(userName)) userName = "User";
+            AddFolderTreeNode(
+                label: userName,
+                fullPath: profileDir,
+                rightText: null,
+                iconData: "M10 20v-6h4v6h5v-8h3L12 3 2 12h3v8z",
+                iconColorHex: _isDark ? "#60A5FA" : "#2563EB",
+                depth: 0);
+        }
+
         foreach (var d in _drives)
         {
             if (d.Kind is not (DriveKind.Fixed or DriveKind.Removable or DriveKind.External or DriveKind.Network or DriveKind.Optical))
                 continue;
 
-            AddDriveCard(d);
+            var (_, fgHex, _, pathData, _) = GetDriveStyle(d);
+            string baseLabel = string.IsNullOrWhiteSpace(d.Label) ? "Local Disk" : d.Label;
+            string title = $"{baseLabel} ({d.Letter}:)";
+            string? space = DriveSpaceFormatter.FormatTreeDriveSpace(
+                _drives, d.RootPath, _settings.SidebarDriveSpace, _settings.SidebarDriveFree);
+            AddFolderTreeNode(title, d.RootPath, space, pathData, fgHex, depth: 0);
         }
+    }
+
+    private static string NormalizeTreeKey(string path) => path.Replace('/', '\\').TrimEnd('\\').ToUpperInvariant();
+
+    private void AddFolderTreeNode(string label, string fullPath, string? rightText, string iconData, string iconColorHex, int depth)
+    {
+        string key = NormalizeTreeKey(fullPath);
+        bool expanded = _expandedTreePaths.Contains(key);
+        string activeKey = _tabs.Count > 0 ? NormalizeTreeKey(ActiveTab.Path) : "";
+        bool isActive = string.Equals(key, activeKey, StringComparison.OrdinalIgnoreCase);
+
+        var textPrimary = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+        var textMuted = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#64748B"));
+        var activeBg = new SolidColorBrush(Color.Parse(_isDark ? "#1D3557" : "#DBEAFE"));
+
+        var row = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("Auto,Auto,6,*,Auto"),
+            Margin = new Thickness(depth * 14, 0, 0, 0)
+        };
+
+        // Expand / Collapse chevron
+        var chevron = new Button
+        {
+            Classes = { "icon-btn" },
+            Width = 18,
+            Height = 22,
+            CornerRadius = new CornerRadius(4),
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new PathIcon
+            {
+                Data = Geometry.Parse(expanded
+                    ? "M7.41 8.59L12 13.17l4.59-4.58L18 10l-6 6-6-6z"
+                    : "M8.59 16.59L13.17 12 8.59 7.41 10 6l6 6-6 6z"),
+                Width = 10,
+                Height = 10,
+                Foreground = textMuted,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            }
+        };
+        chevron.Click += (_, e) =>
+        {
+            e.Handled = true;
+            _ = ToggleTreeNodeAsync(fullPath);
+        };
+        row.Children.Add(chevron);
+
+        var icon = new PathIcon
+        {
+            Data = Geometry.Parse(iconData),
+            Width = 14,
+            Height = 14,
+            Foreground = new SolidColorBrush(Color.Parse(iconColorHex)),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(icon, 1);
+        row.Children.Add(icon);
+
+        var nameText = new TextBlock
+        {
+            Text = label,
+            FontSize = 12,
+            FontWeight = isActive ? FontWeight.SemiBold : FontWeight.Normal,
+            Foreground = textPrimary,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        Grid.SetColumn(nameText, 3);
+        row.Children.Add(nameText);
+
+        if (!string.IsNullOrEmpty(rightText))
+        {
+            var spaceText = new TextBlock
+            {
+                Text = rightText,
+                FontSize = 9.5,
+                Foreground = textMuted,
+                Margin = new Thickness(6, 0, 0, 0),
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(spaceText, 4);
+            row.Children.Add(spaceText);
+        }
+
+        var btn = new Button
+        {
+            Content = row,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(2, 3, 6, 3),
+            CornerRadius = new CornerRadius(5),
+            BorderThickness = new Thickness(0),
+            Background = isActive ? activeBg : Brushes.Transparent,
+        };
+        ToolTip.SetTip(btn, fullPath);
+        btn.Click += (_, _) => _ = NavigateToAsync(fullPath, pushHistory: true);
+        AttachSidebarContextMenu(btn, fullPath);
+        DrivesHost.Children.Add(btn);
+
+        if (!expanded) return;
+
+        if (_treeLoadingPaths.Contains(key))
+        {
+            DrivesHost.Children.Add(new TextBlock
+            {
+                Text = "Loading…",
+                FontSize = 11,
+                Foreground = textMuted,
+                Margin = new Thickness((depth + 1) * 14 + 24, 2, 0, 2)
+            });
+            return;
+        }
+
+        if (_treeChildrenCache.TryGetValue(key, out var children))
+        {
+            string folderHex = _isDark ? "#F5B942" : "#D98A16";
+            const string folderPath = "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z";
+            foreach (var (childName, childPath) in children)
+                AddFolderTreeNode(childName, childPath, null, folderPath, folderHex, depth + 1);
+        }
+    }
+
+    private async Task ToggleTreeNodeAsync(string path)
+    {
+        string key = NormalizeTreeKey(path);
+        if (_expandedTreePaths.Contains(key))
+        {
+            _expandedTreePaths.Remove(key);
+            RenderDrives();
+            return;
+        }
+
+        _expandedTreePaths.Add(key);
+        if (_treeChildrenCache.ContainsKey(key))
+        {
+            RenderDrives();
+            return;
+        }
+
+        _treeLoadingPaths.Add(key);
+        RenderDrives();
+
+        var dirs = new List<(string Name, string FullPath)>();
+        try
+        {
+            var found = new List<string>();
+            bool showHidden = _settings.ShowHidden;
+            bool showSystem = _settings.ShowSystemFiles;
+            await _platform.FileEnumerator.EnumerateDirectoryAsync(path, batch =>
+            {
+                for (int i = 0; i < batch.Count; i++)
+                {
+                    var item = batch[i];
+                    if ((item.Flags & EntryFlags.Directory) == 0) continue;
+                    if (!showHidden && (item.Flags & EntryFlags.Hidden) != 0) continue;
+                    if (!showSystem && (item.Flags & EntryFlags.System) != 0) continue;
+                    lock (found) found.Add(item.Name);
+                }
+            }, CancellationToken.None).ConfigureAwait(false);
+
+            found.Sort(StringComparer.OrdinalIgnoreCase);
+            foreach (var name in found.Take(120))
+                dirs.Add((name, Path.Combine(path, name)));
+        }
+        catch
+        {
+            // Keep empty list on inaccessible folders
+        }
+
+        await Dispatcher.UIThread.InvokeAsync(() =>
+        {
+            _treeLoadingPaths.Remove(key);
+            _treeChildrenCache[key] = dirs;
+            RenderDrives();
+        });
     }
 
     private (string BgHex, string FgHex, string BarHex, string PathData, string KindTag) GetDriveStyle(DriveModel d)
@@ -1181,6 +1419,7 @@ public sealed partial class MainWindow : Window
             BorderBrush = new SolidColorBrush(_isDark ? Color.Parse("#2B3544") : Color.Parse("#D5DCE6")),
         };
         btn.Click += (_, _) => _ = NavigateToAsync(d.RootPath, pushHistory: true);
+        AttachSidebarContextMenu(btn, d.RootPath);
         DrivesHost.Children.Add(btn);
     }
 
@@ -1253,6 +1492,7 @@ public sealed partial class MainWindow : Window
             AttachWatcher(normalized);
             UpdateStatusBar();
             UpdateToolbarIcons();
+            if (_settings.SidebarFolderTree) RenderDrives();
             if (!_demoMode)
                 _ = RefreshGitBadgesAsync(normalized);
         });
@@ -1528,9 +1768,10 @@ public sealed partial class MainWindow : Window
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
     }
 
-    private void OnItemActivated(int visibleIndex)
+    private void OnItemActivated(int visibleIndex) => ActivateItem(ActiveTab, isSecondary: false, visibleIndex);
+
+    private void ActivateItem(TabState tab, bool isSecondary, int visibleIndex)
     {
-        var tab = ActiveTab;
         if (visibleIndex < 0 || visibleIndex >= tab.Catalog.VisibleCount) return;
 
         ref readonly var entry = ref tab.Catalog.GetVisibleEntry(visibleIndex);
@@ -1538,9 +1779,13 @@ public sealed partial class MainWindow : Window
         string full = Path.Combine(tab.Path, name);
 
         if (entry.IsDirectory)
-            _ = NavigateToAsync(full, pushHistory: true);
-        else if (ArchiveBrowser.IsArchivePath(full) && !ArchiveBrowser.ShouldExecuteInsteadOfBrowse(full))
+        {
+            _ = isSecondary ? LoadSecondaryAsync(full) : NavigateToAsync(full, pushHistory: true);
+        }
+        else if (!isSecondary && ArchiveBrowser.IsArchivePath(full) && !ArchiveBrowser.ShouldExecuteInsteadOfBrowse(full))
+        {
             BrowseArchive(full);
+        }
         else
         {
             _platform.Launcher.OpenWithDefaultApp(full, out string? err);
@@ -1749,8 +1994,13 @@ public sealed partial class MainWindow : Window
             QuickPreviewPanel.IsVisible = false;
             return;
         }
-        if (!Canvas.TryGetSelectedEntry(out var entry, out string name)) return;
-        string full = Path.Combine(ActiveTab.Path, name);
+        ShowQuickPreviewForCanvas(Canvas, ActiveTab);
+    }
+
+    private void ShowQuickPreviewForCanvas(FileCanvas targetCanvas, TabState tab)
+    {
+        if (!targetCanvas.TryGetSelectedEntry(out var entry, out string name)) return;
+        string full = Path.Combine(tab.Path, name);
         QuickPreviewTitle.Text = name;
         QuickPreviewMeta.Text = entry.IsDirectory
             ? "Folder"
@@ -1773,6 +2023,383 @@ public sealed partial class MainWindow : Window
             }
         }
         QuickPreviewPanel.IsVisible = true;
+    }
+
+    private void TogglePinPath(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        if (_pins.IsPinned(folderPath))
+        {
+            _pins.RemovePin(folderPath);
+            StatusMessage.Text = $"Unpinned: {GetTabTitle(folderPath)}";
+        }
+        else
+        {
+            _pins.AddPin(folderPath);
+            StatusMessage.Text = $"Pinned: {GetTabTitle(folderPath)}";
+        }
+        _settings.PinnedFolders = _pins.Pins.Select(p => p.Path).ToList();
+        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+        RenderPins();
+    }
+
+    private void OpenInOtherPane(string folderPath, bool fromSecondary)
+    {
+        if (!_dualPaneOpen)
+            ToggleDualPane();
+        _ = fromSecondary ? NavigateToAsync(folderPath, pushHistory: true) : LoadSecondaryAsync(folderPath);
+    }
+
+    private async Task CopyPathToClipboardAsync(string path)
+    {
+        try
+        {
+            var clipboard = TopLevel.GetTopLevel(this)?.Clipboard;
+            if (clipboard is not null)
+                await clipboard.SetTextAsync(path);
+            StatusMessage.Text = $"Copied path: {path}";
+        }
+        catch (Exception ex)
+        {
+            StatusMessage.Text = $"Could not copy path: {ex.Message}";
+        }
+    }
+
+    private async Task ShowItemPropertiesAsync(string path)
+    {
+        nint hwnd = TryGetPlatformHandle()?.Handle ?? nint.Zero;
+        if (_platform.Launcher.ShowProperties(path, hwnd, out _))
+            return;
+        await AppDialogs.ShowPropertiesDialogAsync(this, path);
+    }
+
+    private async Task CreateNewItemAsync(TabState tab, bool isSecondary, bool isDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(tab.Path)) return;
+        string title = isDirectory ? "New Folder" : "New Text File";
+        string prompt = isDirectory ? "Enter a name for the new folder:" : "Enter a name for the new file:";
+        string defaultName = isDirectory ? "New Folder" : "New Text Document.txt";
+        string okText = isDirectory ? "Create Folder" : "Create File";
+
+        string? name = await AppDialogs.PromptNameAsync(this, title, prompt, defaultName, okText);
+        if (string.IsNullOrWhiteSpace(name)) return;
+
+        string? validation = BulkRenamePlanner.ValidateFileName(name);
+        if (validation is not null)
+        {
+            await AppDialogs.ShowNoticeAsync(this, "Invalid Name", validation);
+            return;
+        }
+
+        string dst = Path.Combine(tab.Path, name);
+        if (File.Exists(dst) || Directory.Exists(dst))
+        {
+            await AppDialogs.ShowNoticeAsync(this, title, $"An item named '{name}' already exists.");
+            return;
+        }
+
+        try
+        {
+            await Task.Run(() =>
+            {
+                if (isDirectory) Directory.CreateDirectory(dst);
+                else File.WriteAllText(dst, "");
+            });
+            StatusMessage.Text = $"Created {(isDirectory ? "folder" : "file")} '{name}'.";
+            _ = RefreshPaneAsync(tab, isSecondary);
+        }
+        catch (Exception ex)
+        {
+            await AppDialogs.ShowNoticeAsync(this, $"{title} Failed", ex.Message);
+        }
+    }
+
+    private MenuItem BuildMenuItem(string header, Action onClick, string? iconPath = null, KeyGesture? gesture = null, bool isDefault = false, bool isDanger = false, bool isEnabled = true)
+    {
+        var iconFg = isDanger
+            ? new SolidColorBrush(Color.Parse(_isDark ? "#F87171" : "#DC2626"))
+            : new SolidColorBrush(Color.Parse(_isDark ? "#CBD5E1" : "#475569"));
+        var textFg = isDanger
+            ? new SolidColorBrush(Color.Parse(_isDark ? "#F87171" : "#DC2626"))
+            : new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+
+        var item = new MenuItem
+        {
+            Header = header,
+            FontWeight = isDefault ? FontWeight.SemiBold : FontWeight.Normal,
+            Foreground = textFg,
+            InputGesture = gesture,
+            IsEnabled = isEnabled,
+        };
+        if (!string.IsNullOrEmpty(iconPath))
+        {
+            item.Icon = new PathIcon
+            {
+                Data = Geometry.Parse(iconPath),
+                Width = 14,
+                Height = 14,
+                Foreground = iconFg,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+        }
+        item.Click += (_, _) => onClick();
+        return item;
+    }
+
+    private void AttachSidebarContextMenu(Control anchor, string fullPath)
+    {
+        anchor.PointerReleased += (_, e) =>
+        {
+            if (e.InitialPressMouseButton == MouseButton.Right)
+            {
+                ShowSidebarContextMenu(anchor, fullPath);
+                e.Handled = true;
+            }
+        };
+    }
+
+    private void OpenTreeSizeAnalyzer(string folderPath)
+    {
+        if (string.IsNullOrWhiteSpace(folderPath)) return;
+        var win = new TreeSizeWindow(
+            folderPath,
+            _platform,
+            _isDark,
+            openInMainWindow: p => _ = NavigateToAsync(p, pushHistory: true),
+            openInNewTab: p => AddTab(p, navigate: true));
+        win.Show(this);
+    }
+
+    private void ShowSidebarContextMenu(Control anchor, string fullPath)
+    {
+        _activeContextMenu?.Close();
+        bool pinned = _pins.IsPinned(fullPath);
+
+        var menu = new ContextMenu { Placement = PlacementMode.Pointer };
+        menu.Items.Add(BuildMenuItem("Open", () => _ = NavigateToAsync(fullPath, pushHistory: true),
+            "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z", isDefault: true));
+        menu.Items.Add(BuildMenuItem("Open in New Tab", () => AddTab(fullPath, navigate: true),
+            "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"));
+        menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, fromSecondary: false),
+            "M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"));
+        menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(fullPath),
+            "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
+        menu.Items.Add(BuildMenuItem(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", () => TogglePinPath(fullPath),
+            "M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(BuildMenuItem("Copy Path", () => _ = CopyPathToClipboardAsync(fullPath),
+            "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z"));
+        menu.Items.Add(BuildMenuItem("Open Terminal Here", () =>
+        {
+            if (!_platform.Launcher.OpenTerminal(fullPath, out var err) && err is not null)
+                StatusMessage.Text = err;
+        }, "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zM6.5 17l-1.4-1.4L8.7 12 5.1 8.4 6.5 7l5 5-5 5zm6.5-1h5v2h-5v-2z"));
+        menu.Items.Add(BuildMenuItem("Open in Explorer", () =>
+        {
+            if (!_platform.Launcher.RevealInFileManager(fullPath, out var err) && err is not null)
+                StatusMessage.Text = err;
+        }, "M14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"));
+        menu.Items.Add(BuildMenuItem("Properties", () => _ = ShowItemPropertiesAsync(fullPath),
+            "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"));
+
+        menu.Closed += (_, _) => { if (ReferenceEquals(_activeContextMenu, menu)) _activeContextMenu = null; };
+        _activeContextMenu = menu;
+        menu.Open(anchor);
+    }
+
+    private void ShowCanvasContextMenu(FileCanvas targetCanvas, TabState tab, bool isSecondary, int index, Point pt)
+    {
+        _activeContextMenu?.Close();
+        var menu = new ContextMenu
+        {
+            Placement = pt.X >= 0 ? PlacementMode.Pointer : PlacementMode.Center
+        };
+
+        if (index >= 0 && index < tab.Catalog.VisibleCount)
+        {
+            // File / Folder item context menu
+            ref readonly var entry = ref tab.Catalog.GetVisibleEntry(index);
+            string name = tab.Catalog.GetNameString(in entry);
+            bool isDir = entry.IsDirectory;
+            string fullPath = Path.Combine(tab.Path, name);
+
+            menu.Items.Add(BuildMenuItem("Open", () => ActivateItem(tab, isSecondary, index),
+                isDir
+                    ? "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
+                    : "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z",
+                new KeyGesture(Key.Enter), isDefault: true));
+
+            if (isDir)
+            {
+                menu.Items.Add(BuildMenuItem("Open in New Tab", () => AddTab(fullPath, navigate: true),
+                    "M19 13h-6v6h-2v-6H5v-2h6V5h2v6h6v2z"));
+                menu.Items.Add(BuildMenuItem("Open in Other Pane", () => OpenInOtherPane(fullPath, isSecondary),
+                    "M3 5c0-1.1.9-2 2-2h14c1.1 0 2 .9 2 2v14c0 1.1-.9 2-2 2H5c-1.1 0-2-.9-2-2V5zm2 0v14h6V5H5zm8 0v14h6V5h-6z"));
+                menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(fullPath),
+                    "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
+                bool pinned = _pins.IsPinned(fullPath);
+                menu.Items.Add(BuildMenuItem(pinned ? "Unpin from Sidebar" : "Pin to Sidebar", () => TogglePinPath(fullPath),
+                    "M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"));
+            }
+            else
+            {
+                menu.Items.Add(BuildMenuItem("Quick Preview", () => ShowQuickPreviewForCanvas(targetCanvas, tab),
+                    "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z",
+                    new KeyGesture(Key.Space)));
+            }
+
+            menu.Items.Add(new Separator());
+            menu.Items.Add(BuildMenuItem("Cut", () =>
+            {
+                _clipboard = ([fullPath], true);
+                StatusMessage.Text = $"Cut {name}";
+            }, "M9.64 7.64c.23-.5.36-1.05.36-1.64 0-2.21-1.79-4-4-4S2 3.79 2 6s1.79 4 4 4c.59 0 1.14-.13 1.64-.36L10 12l-2.36 2.36C7.14 14.13 6.59 14 6 14c-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4c0-.59-.13-1.14-.36-1.64L12 14l7 7h3v-1L9.64 7.64zM6 8c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2zm0 12c-1.1 0-2-.89-2-2s.9-2 2-2 2 .89 2 2-.9 2-2 2z",
+                new KeyGesture(Key.X, KeyModifiers.Control)));
+            menu.Items.Add(BuildMenuItem("Copy", () =>
+            {
+                _clipboard = ([fullPath], false);
+                StatusMessage.Text = $"Copied {name}";
+            }, "M16 1H4c-1.1 0-2 .9-2 2v14h2V3h12V1zm3 4H8c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h11c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2zm0 16H8V7h11v14z",
+                new KeyGesture(Key.C, KeyModifiers.Control)));
+
+            if (isDir)
+            {
+                menu.Items.Add(BuildMenuItem("Paste into Folder", () =>
+                {
+                    if (_clipboard is { } clip)
+                    {
+                        var kind = clip.IsCut ? TransferKind.Move : TransferKind.Copy;
+                        _ = StartTransferAsync(kind, clip.Paths, fullPath);
+                        if (clip.IsCut) _clipboard = null;
+                    }
+                }, "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z",
+                    isEnabled: _clipboard is not null));
+            }
+
+            menu.Items.Add(BuildMenuItem("Copy Full Path", () => _ = CopyPathToClipboardAsync(fullPath),
+                "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"));
+
+            menu.Items.Add(new Separator());
+            menu.Items.Add(BuildMenuItem("Rename", () => _ = RenameItemAsync(targetCanvas, tab, isSecondary),
+                "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a1.003 1.003 0 0 0 0-1.42l-2.34-2.34a1.003 1.003 0 0 0-1.42 0l-1.83 1.83 3.75 3.75 1.84-1.82z",
+                new KeyGesture(Key.F2)));
+            menu.Items.Add(BuildMenuItem("Bulk Rename Folder…", () => _ = OpenBulkRenameForTabAsync(tab, isSecondary),
+                "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM14 3h7v2h-7V3zm0 4h7v2h-7V7z",
+                new KeyGesture(Key.R, KeyModifiers.Control | KeyModifiers.Shift)));
+            menu.Items.Add(BuildMenuItem("Delete", () => QueueDeleteItem(targetCanvas, tab, isSecondary),
+                "M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z",
+                new KeyGesture(Key.Delete), isDanger: true));
+
+            menu.Items.Add(new Separator());
+            if (!isDir)
+            {
+                menu.Items.Add(BuildMenuItem("Compute Checksums…", () => _ = AppDialogs.ShowChecksumsDialogAsync(this, fullPath),
+                    "M12 1L3 5v6c0 5.55 3.84 10.74 9 12 5.16-1.26 9-6.45 9-12V5l-9-4zm0 10.99h7c-.53 4.12-3.28 7.79-7 8.94V12H5V6.3l7-3.11v8.8z",
+                    new KeyGesture(Key.H, KeyModifiers.Control | KeyModifiers.Shift)));
+            }
+            else
+            {
+                menu.Items.Add(BuildMenuItem("Open Terminal Here", () =>
+                {
+                    if (!_platform.Launcher.OpenTerminal(fullPath, out var err) && err is not null)
+                        StatusMessage.Text = err;
+                }, "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zM6.5 17l-1.4-1.4L8.7 12 5.1 8.4 6.5 7l5 5-5 5zm6.5-1h5v2h-5v-2z"));
+            }
+            menu.Items.Add(BuildMenuItem("Reveal in Explorer", () =>
+            {
+                if (!_platform.Launcher.RevealInFileManager(fullPath, out var err) && err is not null)
+                    StatusMessage.Text = err;
+            }, "M14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"));
+            menu.Items.Add(BuildMenuItem("Properties", () => _ = ShowItemPropertiesAsync(fullPath),
+                "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"));
+        }
+        else
+        {
+            // Empty folder background context menu
+            string dirPath = tab.Path;
+            menu.Items.Add(BuildMenuItem("New Folder…", () => _ = CreateNewItemAsync(tab, isSecondary, isDirectory: true),
+                "M20 6h-8l-2-2H4c-1.11 0-1.99.89-1.99 2L2 18c0 1.11.89 2 2 2h16c1.11 0 2-.89 2-2V8c0-1.11-.89-2-2-2zm-1 8h-3v3h-2v-3h-3v-2h3V9h2v3h3v2z"));
+            menu.Items.Add(BuildMenuItem("New Text File…", () => _ = CreateNewItemAsync(tab, isSecondary, isDirectory: false),
+                "M14 2H6c-1.1 0-1.99.9-1.99 2L4 20c0 1.1.89 2 1.99 2H18c1.1 0 2-.9 2-2V8l-6-6zm2 14h-3v3h-2v-3H8v-2h3v-3h2v3h3v2zm-3-7V3.5L18.5 9H13z"));
+
+            menu.Items.Add(new Separator());
+            menu.Items.Add(BuildMenuItem("Paste", () =>
+            {
+                if (_clipboard is { } clip)
+                {
+                    var kind = clip.IsCut ? TransferKind.Move : TransferKind.Copy;
+                    _ = StartTransferAsync(kind, clip.Paths, dirPath);
+                    if (clip.IsCut) _clipboard = null;
+                }
+            }, "M19 2h-4.18C14.4.84 13.3 0 12 0c-1.3 0-2.4.84-2.82 2H5c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2V4c0-1.1-.9-2-2-2zm-7 0c.55 0 1 .45 1 1s-.45 1-1 1-1-.45-1-1 .45-1 1-1zm7 18H5V4h2v3h10V4h2v16z",
+                new KeyGesture(Key.V, KeyModifiers.Control), isEnabled: _clipboard is not null));
+            menu.Items.Add(BuildMenuItem("Refresh", () => _ = RefreshPaneAsync(tab, isSecondary),
+                "M17.65 6.35A7.958 7.958 0 0 0 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08A5.99 5.99 0 0 1 12 18c-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z",
+                new KeyGesture(Key.F5)));
+
+            menu.Items.Add(new Separator());
+
+            var viewSub = new MenuItem { Header = "View", Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B")) };
+            viewSub.Items.Add(BuildMenuItem("Details", () => SetViewSelection(ViewMode.Details), gesture: new KeyGesture(Key.D1, KeyModifiers.Control)));
+            viewSub.Items.Add(BuildMenuItem("List", () => SetViewSelection(ViewMode.GridList), gesture: new KeyGesture(Key.D2, KeyModifiers.Control)));
+            viewSub.Items.Add(BuildMenuItem("Small Icons", () => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Small), gesture: new KeyGesture(Key.D3, KeyModifiers.Control)));
+            viewSub.Items.Add(BuildMenuItem("Medium Icons", () => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Medium), gesture: new KeyGesture(Key.D4, KeyModifiers.Control)));
+            viewSub.Items.Add(BuildMenuItem("Large Icons", () => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Large), gesture: new KeyGesture(Key.D5, KeyModifiers.Control)));
+            menu.Items.Add(viewSub);
+
+            void SortTabBy(SortKey key)
+            {
+                if (tab.SortSpec.Primary.Key == key)
+                    tab.SortSpec.SetPrimary(key, !tab.SortSpec.Primary.Descending);
+                else
+                    tab.SortSpec.SetPrimary(key, false);
+                tab.Catalog.Sort(tab.SortSpec);
+                tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+                targetCanvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+            }
+            var sortSub = new MenuItem { Header = "Sort by", Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B")) };
+            sortSub.Items.Add(BuildMenuItem("Name", () => SortTabBy(SortKey.Name)));
+            sortSub.Items.Add(BuildMenuItem("Type", () => SortTabBy(SortKey.Type)));
+            sortSub.Items.Add(BuildMenuItem("Size", () => SortTabBy(SortKey.Size)));
+            sortSub.Items.Add(BuildMenuItem("Modified", () => SortTabBy(SortKey.Modified)));
+            menu.Items.Add(sortSub);
+
+            menu.Items.Add(new Separator());
+            bool curPinned = _pins.IsPinned(dirPath);
+            menu.Items.Add(BuildMenuItem(curPinned ? "Unpin Current Folder" : "Pin Current Folder", () => TogglePinPath(dirPath),
+                "M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z",
+                new KeyGesture(Key.D, KeyModifiers.Control)));
+            menu.Items.Add(BuildMenuItem("Bulk Rename Folder…", () => _ = OpenBulkRenameForTabAsync(tab, isSecondary),
+                "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM14 3h7v2h-7V3zm0 4h7v2h-7V7z",
+                new KeyGesture(Key.R, KeyModifiers.Control | KeyModifiers.Shift)));
+            menu.Items.Add(BuildMenuItem("Analyze Folder Size (TreeSize)…", () => OpenTreeSizeAnalyzer(dirPath),
+                "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
+            menu.Items.Add(BuildMenuItem("Compare with Other Pane…", () =>
+            {
+                if (_dualPaneOpen && Directory.Exists(ActiveTab.Path) && Directory.Exists(_secondaryTab.Path))
+                    _ = AppDialogs.ShowFolderCompareDialogAsync(this, ActiveTab.Path, _secondaryTab.Path);
+            }, "M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z",
+                new KeyGesture(Key.D, KeyModifiers.Control | KeyModifiers.Shift), isEnabled: _dualPaneOpen));
+            menu.Items.Add(BuildMenuItem("Copy Folder Path", () => _ = CopyPathToClipboardAsync(dirPath),
+                "M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"));
+            menu.Items.Add(BuildMenuItem("Open Terminal Here", () =>
+            {
+                if (!_platform.Launcher.OpenTerminal(dirPath, out var err) && err is not null)
+                    StatusMessage.Text = err;
+            }, "M20 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V6c0-1.1-.9-2-2-2zm0 14H4V8h16v10zM6.5 17l-1.4-1.4L8.7 12 5.1 8.4 6.5 7l5 5-5 5zm6.5-1h5v2h-5v-2z"));
+            menu.Items.Add(BuildMenuItem("Open in Explorer", () =>
+            {
+                if (!_platform.Launcher.OpenWithDefaultApp(dirPath, out var err) && err is not null)
+                    StatusMessage.Text = err;
+            }, "M14 3v2h3.59l-9.83 9.83 1.41 1.41L19 6.41V10h2V3h-7z"));
+            menu.Items.Add(BuildMenuItem("Properties", () => _ = ShowItemPropertiesAsync(dirPath),
+                "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm1 15h-2v-6h2v6zm0-8h-2V7h2v2z"));
+        }
+
+        menu.Closed += (_, _) => { if (ReferenceEquals(_activeContextMenu, menu)) _activeContextMenu = null; };
+        _activeContextMenu = menu;
+        menu.Open(targetCanvas);
     }
 
     private void OnCanvasScrollChanged(double offset, double viewport, double extent)
@@ -1845,8 +2472,15 @@ public sealed partial class MainWindow : Window
             new DriveModel('C', @"C:\", "Windows", "NTFS", 931UL * 1_073_741_824, 384UL * 1_073_741_824, DriveKind.Fixed),
             new DriveModel('D', @"D:\", "1TB_SSD", "NTFS", 931UL * 1_073_741_824, 15UL * 1_073_741_824, DriveKind.Fixed),
             new DriveModel('E', @"E:\", "Archive", "NTFS", 3726UL * 1_073_741_824, 1412UL * 1_073_741_824, DriveKind.External),
-            new DriveModel('Z', @"Z:\", "NAS", "SMB", 12288UL * 1_073_741_824, 6144UL * 1_073_741_824, DriveKind.Network),
+            new DriveModel('Z', @"Z:\", @"software (\\nas.protek.dk)", "SMB", 12288UL * 1_073_741_824, 6144UL * 1_073_741_824, DriveKind.Network),
         ];
+        _settings.SidebarFolderTree = true;
+        _expandedTreePaths.Clear();
+        _treeChildrenCache.Clear();
+        _expandedTreePaths.Add(NormalizeTreeKey(@"D:\"));
+        _treeChildrenCache[NormalizeTreeKey(@"D:\")] = [("Projects", @"D:\Projects"), ("Archive", @"D:\Archive")];
+        _expandedTreePaths.Add(NormalizeTreeKey(@"D:\Projects"));
+        _treeChildrenCache[NormalizeTreeKey(@"D:\Projects")] = [("SharpExplorer", @"D:\Projects\SharpExplorer")];
 
         _queue.Enqueue(OpKind.Copy, "MediaPack (1.4 GB)", [@"C:\Incoming\MediaPack.iso"], tab.Path);
         _queue.Enqueue(OpKind.Copy, "VideoClips.mp4", [@"C:\Incoming\VideoClips.mp4"], tab.Path);
@@ -1875,11 +2509,19 @@ public sealed partial class MainWindow : Window
         SyncThemeVisuals();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-dark.png"));
 
-        // 2. Light Details capture
+        // 2. Light Details capture (Folder Tree mode)
         _isDark = false;
         App.ApplyTheme(ThemePreference.Light);
         SyncThemeVisuals();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-light.png"));
+
+        // 2b. Dark Drive Cards sidebar capture (toggle off Folder Tree mode)
+        _isDark = true;
+        _settings.SidebarFolderTree = false;
+        App.ApplyTheme(ThemePreference.Dark);
+        SyncThemeVisuals();
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-drive-cards.png"));
+        _settings.SidebarFolderTree = true;
 
         // 3. Dark Address Bar Suggestions capture
         _isDark = true;
@@ -1988,6 +2630,16 @@ public sealed partial class MainWindow : Window
 
         Canvas.SetGitStatuses(null);
         StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
+
+        // 13. TreeSize-style Folder Size Analyzer capture
+        var treeVisual = TreeSizeWindow.CreateDemoCaptureVisual(isDark: true);
+        var treeSize = new Size(1160, 560);
+        treeVisual.Measure(treeSize);
+        treeVisual.Arrange(new Rect(treeSize));
+        treeVisual.UpdateLayout();
+        using var treeRtb = new RenderTargetBitmap(new PixelSize(1160, 560), new Vector(96, 96));
+        treeRtb.Render(treeVisual);
+        treeRtb.Save(Path.Combine(outputDir, "m5-treesize-analyzer.png"));
     }
 
     private async Task PumpAndCaptureAsync(string filePath)

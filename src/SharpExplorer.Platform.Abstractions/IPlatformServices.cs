@@ -49,6 +49,9 @@ public interface IShellLauncher
 {
     bool OpenWithDefaultApp(string path, out string? error);
     bool RunCommand(string fileName, string arguments, string workingDirectory, out string? error);
+    bool ShowProperties(string path, nint ownerHwnd, out string? error);
+    bool RevealInFileManager(string path, out string? error);
+    bool OpenTerminal(string directoryPath, out string? error);
 }
 
 public interface IPlatformServices

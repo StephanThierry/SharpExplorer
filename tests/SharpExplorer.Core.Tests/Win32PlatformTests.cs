@@ -38,4 +38,27 @@ public sealed class Win32PlatformTests
             Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void Win32DriveProvider_FormatsNetworkShareLabels()
+    {
+        Assert.Equal(@"software (\\nas.protek.dk)", Win32DriveProvider.FormatNetworkShareLabel(@"\\nas.protek.dk\software"));
+        Assert.Equal(@"Archive (\\nas.protek.dk)", Win32DriveProvider.FormatNetworkShareLabel(@"\\nas.protek.dk\Archive\"));
+        Assert.Equal(@"\\nas.protek.dk", Win32DriveProvider.FormatNetworkShareLabel(@"\\nas.protek.dk"));
+    }
+
+    [Fact]
+    public void ShellLaunchers_ExposePropertiesFallbackAndValidateNewItemNames()
+    {
+        IShellLauncher win = new Win32ShellLauncher();
+        IShellLauncher posix = new SharpExplorer.Platform.Posix.PosixShellLauncher();
+        Assert.NotNull(win);
+        Assert.False(posix.ShowProperties("/tmp", nint.Zero, out string? posixErr));
+        Assert.False(string.IsNullOrWhiteSpace(posixErr));
+
+        Assert.Null(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("New Folder"));
+        Assert.Null(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("notes.txt"));
+        Assert.NotNull(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("bad:name.txt"));
+        Assert.NotNull(SharpExplorer.Core.Rename.BulkRenamePlanner.ValidateFileName("CON"));
+    }
 }

@@ -2,6 +2,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using SharpExplorer.Core.Model;
 using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Rename;
 using SharpExplorer.Core.Settings;
@@ -165,27 +166,42 @@ public static class AppDialogs
         return (proceed, choices);
     }
 
-    public static async Task<string?> PromptRenameAsync(Window owner, string currentName)
+    public static async Task<string?> PromptNameAsync(Window owner, string title, string prompt, string initialValue, string okButtonText)
     {
         string? result = null;
-        var box = new TextBox { Text = currentName, FontSize = 13 };
+        var box = new TextBox { Text = initialValue, FontSize = 13 };
         var root = new StackPanel { Spacing = 12 };
-        root.Children.Add(new TextBlock { Text = "Enter a new name:", FontSize = 13.5, FontWeight = FontWeight.SemiBold });
+        root.Children.Add(new TextBlock { Text = prompt, FontSize = 13.5, FontWeight = FontWeight.SemiBold });
         root.Children.Add(box);
 
-        var dlg = CreateStyledDialog("Rename Item", 420, 165, root);
+        var dlg = CreateStyledDialog(title, 420, 165, root);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8 };
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
         var ok = new Button
         {
-            Content = "Rename",
+            Content = okButtonText,
             Padding = new Thickness(14, 6),
             CornerRadius = new CornerRadius(6),
             Background = (IBrush?)Application.Current?.Resources["SeAccent"],
             Foreground = Brushes.White
         };
+        void Submit()
+        {
+            result = box.Text?.Trim();
+            dlg.Close();
+        }
         cancel.Click += (_, _) => dlg.Close();
-        ok.Click += (_, _) => { result = box.Text?.Trim(); dlg.Close(); };
+        ok.Click += (_, _) => Submit();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Avalonia.Input.Key.Enter) { Submit(); e.Handled = true; }
+            else if (e.Key == Avalonia.Input.Key.Escape) { dlg.Close(); e.Handled = true; }
+        };
+        dlg.Opened += (_, _) =>
+        {
+            box.Focus();
+            box.SelectAll();
+        };
         buttons.Children.Add(cancel);
         buttons.Children.Add(ok);
         root.Children.Add(buttons);
@@ -194,10 +210,111 @@ public static class AppDialogs
         return result;
     }
 
+    public static Task<string?> PromptRenameAsync(Window owner, string currentName)
+        => PromptNameAsync(owner, "Rename Item", "Enter a new name:", currentName, "Rename");
+
+    public static async Task ShowPropertiesDialogAsync(Window owner, string path)
+    {
+        string name = Path.GetFileName(path.TrimEnd('\\', '/'));
+        if (string.IsNullOrEmpty(name)) name = path;
+
+        string kind = "Unknown";
+        string sizeText = "—";
+        string createdText = "—";
+        string modifiedText = "—";
+        string attrsText = "—";
+
+        try
+        {
+            if (Directory.Exists(path))
+            {
+                var di = new DirectoryInfo(path);
+                kind = "Folder";
+                createdText = di.CreationTime.ToString("yyyy-MM-dd HH:mm:ss");
+                modifiedText = di.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+                attrsText = di.Attributes.ToString();
+                try
+                {
+                    int count = di.EnumerateFileSystemInfos().Take(10000).Count();
+                    sizeText = count >= 10000 ? "10,000+ direct items" : $"{count} direct item(s)";
+                }
+                catch
+                {
+                    sizeText = "Inaccessible";
+                }
+            }
+            else if (File.Exists(path))
+            {
+                var fi = new FileInfo(path);
+                kind = string.IsNullOrEmpty(fi.Extension) ? "File" : $"{fi.Extension.TrimStart('.').ToUpperInvariant()} File";
+                sizeText = $"{DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fi.Length))} ({fi.Length:N0} bytes)";
+                createdText = fi.CreationTime.ToString("yyyy-MM-dd HH:mm:ss");
+                modifiedText = fi.LastWriteTime.ToString("yyyy-MM-dd HH:mm:ss");
+                attrsText = fi.Attributes.ToString();
+            }
+        }
+        catch (Exception ex)
+        {
+            attrsText = $"Error: {ex.Message}";
+        }
+
+        var grid = new Grid
+        {
+            ColumnDefinitions = new ColumnDefinitions("100,*"),
+            RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto,Auto,Auto,Auto")
+        };
+
+        void AddRow(int r, string label, string value, bool mono = false)
+        {
+            var margin = r < 6 ? new Thickness(0, 0, 0, 8) : new Thickness(0);
+            var lbl = new TextBlock { Text = label, FontSize = 12, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Top, Margin = margin };
+            Grid.SetRow(lbl, r);
+            grid.Children.Add(lbl);
+
+            var val = new TextBlock
+            {
+                Text = value,
+                FontSize = 12,
+                FontFamily = mono ? new FontFamily("Consolas") : FontFamily.Default,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = margin
+            };
+            Grid.SetRow(val, r);
+            Grid.SetColumn(val, 1);
+            grid.Children.Add(val);
+        }
+
+        AddRow(0, "Name", name);
+        AddRow(1, "Kind", kind);
+        AddRow(2, "Location", path, mono: true);
+        AddRow(3, "Size", sizeText, mono: true);
+        AddRow(4, "Created", createdText, mono: true);
+        AddRow(5, "Modified", modifiedText, mono: true);
+        AddRow(6, "Attributes", attrsText, mono: true);
+
+        var root = new StackPanel { Spacing = 14 };
+        root.Children.Add(new TextBlock { Text = $"Properties — {name}", FontSize = 15, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        root.Children.Add(new Border
+        {
+            Background = (IBrush?)Application.Current?.Resources["SeSurface2"],
+            BorderBrush = (IBrush?)Application.Current?.Resources["SeBorder"],
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(14),
+            Child = grid
+        });
+        var dlg = CreateStyledDialog("Properties", 500, 320, root);
+        var closeBtn = new Button { Content = "Close", HorizontalAlignment = HorizontalAlignment.Right, Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
+        closeBtn.Click += (_, _) => dlg.Close();
+        root.Children.Add(closeBtn);
+        await dlg.ShowDialog(owner);
+    }
+
     public static async Task<bool> ShowSettingsDialogAsync(Window owner, AppSettings settings)
     {
         bool saved = false;
         var chkQueue = new CheckBox { Content = "Run file operations one at a time (serial queue)", IsChecked = settings.QueueFileOps };
+        var chkTree = new CheckBox { Content = "Show expandable folder tree in sidebar (Folder mode)", IsChecked = settings.SidebarFolderTree };
         var chkSpace = new CheckBox { Content = "Show drive space in sidebar tree", IsChecked = settings.SidebarDriveSpace };
         var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree };
         var chkCmd = new CheckBox { Content = "Allow address bar commands (fixed EXEC_EXTS)", IsChecked = settings.AddressCommands };
@@ -215,6 +332,7 @@ public static class AppDialogs
         var root = new StackPanel { Spacing = 10 };
         root.Children.Add(new TextBlock { Text = "SharpExplorer Settings", FontSize = 16, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 0, 0, 4) });
         root.Children.Add(chkQueue);
+        root.Children.Add(chkTree);
         root.Children.Add(chkSpace);
         root.Children.Add(chkFree);
         root.Children.Add(chkCmd);
@@ -230,7 +348,7 @@ public static class AppDialogs
             Children = { new TextBlock { Text = "Copy verification:", VerticalAlignment = VerticalAlignment.Center }, verifyCombo }
         });
 
-        var dlg = CreateStyledDialog("Settings", 490, 430, root);
+        var dlg = CreateStyledDialog("Settings", 490, 465, root);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Spacing = 8, Margin = new Thickness(0, 14, 0, 0) };
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
         var save = new Button
@@ -245,6 +363,7 @@ public static class AppDialogs
         save.Click += (_, _) =>
         {
             settings.QueueFileOps = chkQueue.IsChecked == true;
+            settings.SidebarFolderTree = chkTree.IsChecked == true;
             settings.SidebarDriveSpace = chkSpace.IsChecked == true;
             settings.SidebarDriveFree = chkFree.IsChecked == true;
             settings.AddressCommands = chkCmd.IsChecked == true;

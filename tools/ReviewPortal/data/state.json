@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "Seamless integrated titlebar & wide tabs, vector toolbar icons, persistent PINNED sidebar section, and draggable column/pane dividers (32/32 tests, 15 PNGs, NativeAOT verified)",
-  "lastUpdatedUtc": "2026-12-25T17:02:30+00:00",
+  "currentTask": "Folder Tree mode w/ UNC share labels, full Right-Click Context Menu, and TreeSize-style Folder Size Analyzer (36/36 tests, 17 PNGs, NativeAOT 18.84 MB verified)",
+  "lastUpdatedUtc": "2026-12-25T17:16:30+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -48,7 +48,7 @@
     },
     "tests": {
       "status": "pass",
-      "detail": "32 / 32 passed in 356 ms (SharpExplorer.Core.Tests, incl. IsPinned/RemovePin)"
+      "detail": "36 / 36 passed in 131 ms (SharpExplorer.Core.Tests, incl. UNC labels, shell launcher contract, FolderSizeScanner)"
     },
     "allocBudget": {
       "status": "pass",
@@ -56,11 +56,11 @@
     },
     "uiCapture": {
       "status": "pass",
-      "detail": "15 desktop PNG captures generated (11 milestone incl. List view \u002B Grid S/M/L \u002B 4 q-accent-* comparisons)"
+      "detail": "17 desktop PNG captures generated (13 milestone incl. Folder Tree, Drive Cards, List view, Grid S/M/L, TreeSize analyzer \u002B 4 q-accent-*)"
     },
     "nativeAot": {
       "status": "pass",
-      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.64 MB exe, 112.37 MB incl. PDBs); smoke test ExitCode=0, 15 PNGs"
+      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.84 MB exe, 113.22 MB incl. PDBs); smoke test ExitCode=0, 17 PNGs"
     }
   },
   "commits": [
@@ -102,10 +102,18 @@
     {
       "id": "m1-details-light",
       "file": "m1-details-light.png",
-      "title": "Details View \u2014 Light Theme (28px)",
-      "caption": "Full Light theme with matching Drive Card icon badges, usage bars, high-contrast typography, and pending queue tinting.",
+      "title": "Details View \u2014 Light Theme (Folder Tree)",
+      "caption": "Full Light theme with expandable Folder Tree sidebar, mapped UNC share labels, high-contrast typography, and pending queue tinting.",
       "milestone": "M1",
-      "capturedAtUtc": "2026-12-25T16:22:13+00:00"
+      "capturedAtUtc": "2026-12-25T17:15:18+00:00"
+    },
+    {
+      "id": "m1-drive-cards",
+      "file": "m1-drive-cards.png",
+      "title": "Sidebar Drive Cards Mode",
+      "caption": "Toggle between Folder Tree and color-coded Drive Cards with usage bars, drive letter pills, and UNC labels.",
+      "milestone": "M1",
+      "capturedAtUtc": "2026-12-25T17:15:18+00:00"
     },
     {
       "id": "m1-address-suggestions",
@@ -177,7 +185,15 @@
       "title": "Milestone 5 Utilities \u2014 Git Status Badges",
       "caption": "Inline Git porcelain badges (M amber, A green, ? slate) rendered on the Skia FileCanvas with Ctrl\u002BShift\u002BH checksums and Ctrl\u002BShift\u002BD folder compare.",
       "milestone": "M5",
-      "capturedAtUtc": "2026-12-25T16:22:15+00:00"
+      "capturedAtUtc": "2026-12-25T17:15:18+00:00"
+    },
+    {
+      "id": "m5-treesize-analyzer",
+      "file": "m5-treesize-analyzer.png",
+      "title": "Folder Size Analyzer (TreeSize)",
+      "caption": "Right-click TreeSize-style analyzer with concurrent scanning, hourglass badges for active subfolders, access-denied warnings, warm-gold proportional bars, [N Files] groups, and % of Parent bars.",
+      "milestone": "M5",
+      "capturedAtUtc": "2026-12-25T17:15:18+00:00"
     }
   ],
   "benchmarks": [
@@ -213,12 +229,12 @@
     },
     {
       "metric": "NativeAOT Binary (win-x64)",
-      "result": "18.56 MB",
-      "detail": "SharpExplorer.App.exe w/ folder # icon (111.97 MB incl. PDBs; smoke test ExitCode=0, 15 PNGs)",
+      "result": "18.84 MB",
+      "detail": "SharpExplorer.App.exe w/ folder # icon (113.22 MB incl. PDBs; smoke test ExitCode=0, 17 PNGs)",
       "status": "pass"
     }
   ],
-  "verificationLog": "dotnet build SharpExplorer.slnx --no-restore -m:1 /nr:false\n  -\u003E Build succeeded (0 errors, 2 pre-existing NU1903 advisories on SharpExplorer.App)\n\ndotnet test SharpExplorer.slnx --no-restore -v minimal -m:1 /nr:false\n  -\u003E Passed! Failed: 0, Passed: 32, Skipped: 0, Total: 32, Duration: 347 ms\n\nSharpExplorer.Benchmarks.exe (Release net10.0)\n  -\u003E Load 100,000 entries: 95 ms (44,164 KB alloc)\n  -\u003E Natural Sort 100,000 entries: 54 ms (0 B alloc)\n  -\u003E Filter 100,000 entries (steady-state): 25 ms, 1,111 matches (0 B alloc)\n  -\u003E Filter ext:pdf 100,000 entries: 0 ms, 95,000 matches (0 B alloc)\n  -\u003E Process Working Set: 75.7 MB\n\ndotnet publish src\\SharpExplorer.App\\SharpExplorer.App.csproj -c Release -r win-x64 --no-restore\n  -\u003E Native code generated cleanly (0 AOT/trim warnings)\n  -\u003E SharpExplorer.App.exe: 18.41 MB (total publish dir incl. PDBs: 111.77 MB)\n  -\u003E Smoke test --demo-capture: ExitCode=0, PNGs=13 (pre-medium capture)\n\nDesktop captures regenerated\n  -\u003E 14 PNGs total (10 milestone incl. Grid Small/Medium/Large \u002B 4 q-accent-* comparisons)",
+  "verificationLog": "dotnet build SharpExplorer.slnx --no-restore -m:1 /nr:false\n  -\u003E Build succeeded (0 errors, 2 pre-existing NU1903 advisories on SharpExplorer.App)\n\ndotnet test SharpExplorer.slnx --no-restore -v minimal -m:1 /nr:false\n  -\u003E Passed! Failed: 0, Passed: 36, Skipped: 0, Total: 36, Duration: 131 ms\n\nSharpExplorer.Benchmarks.exe (Release net10.0)\n  -\u003E Load 100,000 entries: 95 ms (44,164 KB alloc)\n  -\u003E Natural Sort 100,000 entries: 54 ms (0 B alloc)\n  -\u003E Filter 100,000 entries (steady-state): 25 ms, 1,111 matches (0 B alloc)\n  -\u003E Filter ext:pdf 100,000 entries: 0 ms, 95,000 matches (0 B alloc)\n  -\u003E Process Working Set: 75.7 MB\n\ndotnet publish src\\SharpExplorer.App\\SharpExplorer.App.csproj -c Release -r win-x64 --no-restore\n  -\u003E Native code generated cleanly in 28s (0 AOT/trim warnings)\n  -\u003E SharpExplorer.App.exe: 18.84 MB (total publish dir incl. PDBs: 113.22 MB)\n  -\u003E Smoke test --demo-capture: ExitCode=0, PNGs=17\n\nDesktop captures regenerated\n  -\u003E 17 PNGs total (13 milestone incl. Folder Tree, Drive Cards, List, Grid S/M/L, TreeSize analyzer \u002B 4 q-accent-* comparisons)",
   "questions": [
     {
       "id": "q-theme-accent",
@@ -474,6 +490,11 @@
   ],
   "comments": [],
   "activity": [
+    {
+      "utc": "2026-12-25T17:16:30+00:00",
+      "kind": "agent",
+      "message": "Added expandable Folder Tree sidebar mode w/ UNC share labels, full Right-Click Context Menu (files, folders, background, sidebar, NativeAOT SHObjectProperties), and TreeSize-style Folder Size Analyzer w/ hourglass indicators for scanning subfolders (36/36 tests, 17 PNGs, NativeAOT 18.84 MB exe)."
+    },
     {
       "utc": "2026-12-25T17:02:30+00:00",
       "kind": "agent",

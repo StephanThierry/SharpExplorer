@@ -121,7 +121,7 @@
     <!-- Row 2: Main Workspace (Sidebar + Draggable Splitter + FileCanvas) -->
     <Grid Grid.Row="2">
       <Grid.ColumnDefinitions>
-        <ColumnDefinition Width="244" MinWidth="180" MaxWidth="420" />
+        <ColumnDefinition Width="264" MinWidth="190" MaxWidth="460" />
         <ColumnDefinition Width="5" />
         <ColumnDefinition Width="*" MinWidth="320" />
       </Grid.ColumnDefinitions>
@@ -143,8 +143,13 @@
               <StackPanel x:Name="PinnedHost" Spacing="2" />
             </StackPanel>
             <StackPanel Spacing="2">
-              <TextBlock Text="DRIVES" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SeMuted}" Margin="8,0,0,4" />
-              <StackPanel x:Name="DrivesHost" Spacing="6" />
+              <Grid ColumnDefinitions="*,Auto" Margin="8,0,2,2">
+                <TextBlock x:Name="DrivesSectionHeader" Text="FOLDERS" FontSize="10.5" FontWeight="SemiBold" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+                <Button Grid.Column="1" x:Name="SidebarModeToggleButton" Classes="icon-btn" Width="22" Height="22" ToolTip.Tip="Switch between Folder Tree and Drive Cards">
+                  <PathIcon x:Name="SidebarModeIcon" Data="M3 3h8v8H3V3zm10 0h8v8h-8V3zM3 13h8v8H3v-8zm10 0h8v8h-8v-8z" Width="12" Height="12" />
+                </Button>
+              </Grid>
+              <StackPanel x:Name="DrivesHost" Spacing="1" />
             </StackPanel>
           </StackPanel>
         </ScrollViewer>

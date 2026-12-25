@@ -94,9 +94,49 @@ public sealed partial class Win32NetworkShareEnumerator : INetworkShareEnumerato
 /// Parallel Windows drive discovery with a 400 ms per-drive timeout for network drives so
 /// offline mapped shares never block sidebar updates.
 /// </summary>
-public sealed class Win32DriveProvider : IDriveProvider
+public sealed partial class Win32DriveProvider : IDriveProvider
 {
     private const int NetworkDriveProbeTimeoutMs = 400;
+
+    /// <summary>Formats `\\server\share` as `share (\\server)` for readable sidebar labels.</summary>
+    public static string FormatNetworkShareLabel(string uncPath)
+    {
+        if (string.IsNullOrWhiteSpace(uncPath)) return "";
+        string trimmed = uncPath.Replace('/', '\\').TrimEnd('\\');
+        if (!trimmed.StartsWith(@"\\", StringComparison.Ordinal)) return trimmed;
+        string rest = trimmed[2..];
+        int sep = rest.IndexOf('\\');
+        if (sep <= 0 || sep >= rest.Length - 1) return trimmed;
+        string server = rest[..sep];
+        string share = rest[(sep + 1)..];
+        return $"{share} (\\\\{server})";
+    }
+
+    private static string? TryGetMappedNetworkShare(char letter)
+    {
+        if (!OperatingSystem.IsWindows()) return null;
+        try
+        {
+            string local = $"{char.ToUpperInvariant(letter)}:";
+            int len = 512;
+            char[] buf = new char[len];
+            uint rc = WNetGetConnectionW(local, buf, ref len);
+            if (rc == 0)
+            {
+                int nullIdx = Array.IndexOf(buf, '\0');
+                string raw = nullIdx >= 0 ? new string(buf, 0, nullIdx) : new string(buf);
+                return string.IsNullOrWhiteSpace(raw) ? null : raw.Trim();
+            }
+        }
+        catch
+        {
+            // Ignore when disconnected or unsupported
+        }
+        return null;
+    }
+
+    [LibraryImport("mpr.dll", EntryPoint = "WNetGetConnectionW", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial uint WNetGetConnectionW(string lpLocalName, [Out] char[] lpRemoteName, ref int lpnLength);
 
     public async Task<IReadOnlyList<DriveModel>> GetDrivesAsync(CancellationToken cancellationToken)
     {
@@ -125,14 +165,18 @@ public sealed class Win32DriveProvider : IDriveProvider
             _ => DriveKind.Unknown,
         };
 
+        string? networkLabel = kind == DriveKind.Network && TryGetMappedNetworkShare(letter) is { } unc
+            ? FormatNetworkShareLabel(unc)
+            : null;
+
         var probeTask = Task.Run(() =>
         {
             try
             {
                 if (!d.IsReady)
-                    return new DriveModel(letter, d.Name, "", "", 0, 0, kind, NoMedia: true);
+                    return new DriveModel(letter, d.Name, networkLabel ?? "", "", 0, 0, kind, NoMedia: true);
 
-                string label = d.VolumeLabel ?? "";
+                string label = !string.IsNullOrWhiteSpace(networkLabel) ? networkLabel : (d.VolumeLabel ?? "");
                 string fs = d.DriveFormat ?? "";
                 ulong total = (ulong)Math.Max(0, d.TotalSize);
                 ulong free = (ulong)Math.Max(0, d.AvailableFreeSpace);
@@ -140,7 +184,7 @@ public sealed class Win32DriveProvider : IDriveProvider
             }
             catch
             {
-                return new DriveModel(letter, d.Name, "", "", 0, 0, kind, NoMedia: true);
+                return new DriveModel(letter, d.Name, networkLabel ?? "", "", 0, 0, kind, NoMedia: true);
             }
         }, ct);
 
@@ -148,15 +192,25 @@ public sealed class Win32DriveProvider : IDriveProvider
         {
             var completed = await Task.WhenAny(probeTask, Task.Delay(NetworkDriveProbeTimeoutMs, ct)).ConfigureAwait(false);
             if (completed != probeTask)
-                return new DriveModel(letter, d.Name, "Network Drive", "", 0, 0, kind, NoMedia: true);
+                return new DriveModel(letter, d.Name, networkLabel ?? "Network Drive", "", 0, 0, kind, NoMedia: true);
         }
 
         return await probeTask.ConfigureAwait(false);
     }
 }
 
-public sealed class Win32ShellLauncher : IShellLauncher
+public sealed partial class Win32ShellLauncher : IShellLauncher
 {
+    private const uint SHOP_FILEPATH = 0x00000002u;
+
+    [LibraryImport("shell32.dll", EntryPoint = "SHObjectProperties", StringMarshalling = StringMarshalling.Utf16)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool SHObjectProperties(
+        nint hwnd,
+        uint shopObjectType,
+        string pszObjectName,
+        string? pszPropertyPage);
+
     public bool OpenWithDefaultApp(string path, out string? error)
     {
         try
@@ -194,6 +248,90 @@ public sealed class Win32ShellLauncher : IShellLauncher
         {
             error = ex.Message;
             return false;
+        }
+    }
+
+    public bool ShowProperties(string path, nint ownerHwnd, out string? error)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            error = "Native Windows properties dialog is not available on this platform.";
+            return false;
+        }
+        try
+        {
+            bool ok = SHObjectProperties(ownerHwnd, SHOP_FILEPATH, path, null);
+            error = ok ? null : "Windows could not open the properties dialog for this item.";
+            return ok;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool RevealInFileManager(string path, out string? error)
+    {
+        try
+        {
+            string trimmed = path.TrimEnd('\\', '/');
+            string? root = Path.GetPathRoot(path)?.TrimEnd('\\', '/');
+            bool isDriveRoot = !string.IsNullOrEmpty(root)
+                && string.Equals(trimmed, root, StringComparison.OrdinalIgnoreCase);
+
+            string args = !isDriveRoot && (File.Exists(path) || Directory.Exists(path))
+                ? $"/select,\"{path}\""
+                : $"\"{path}\"";
+
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "explorer.exe",
+                Arguments = args,
+                UseShellExecute = true,
+            });
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    public bool OpenTerminal(string directoryPath, out string? error)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = "wt.exe",
+                Arguments = $"-d \"{directoryPath}\"",
+                WorkingDirectory = directoryPath,
+                UseShellExecute = true,
+            });
+            error = null;
+            return true;
+        }
+        catch
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "powershell.exe",
+                    WorkingDirectory = directoryPath,
+                    UseShellExecute = true,
+                });
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
         }
     }
 }

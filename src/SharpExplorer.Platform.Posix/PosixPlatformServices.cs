@@ -153,6 +153,29 @@ public sealed class PosixShellLauncher : IShellLauncher
             return false;
         }
     }
+
+    public bool ShowProperties(string path, nint ownerHwnd, out string? error)
+    {
+        error = "Native OS properties sheet is not available on this platform.";
+        return false;
+    }
+
+    public bool RevealInFileManager(string path, out string? error)
+    {
+        if (OperatingSystem.IsMacOS())
+            return RunCommand("open", $"-R \"{path}\"", Path.GetDirectoryName(path) ?? "/", out error);
+
+        string dir = Directory.Exists(path) ? path : (Path.GetDirectoryName(path) ?? "/");
+        return RunCommand("xdg-open", $"\"{dir}\"", dir, out error);
+    }
+
+    public bool OpenTerminal(string directoryPath, out string? error)
+    {
+        if (OperatingSystem.IsMacOS())
+            return RunCommand("open", $"-a Terminal \"{directoryPath}\"", directoryPath, out error);
+
+        return RunCommand("x-terminal-emulator", "", directoryPath, out error);
+    }
 }
 
 public sealed class PosixPlatformServices : IPlatformServices

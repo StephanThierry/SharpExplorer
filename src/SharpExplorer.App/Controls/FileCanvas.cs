@@ -56,6 +56,8 @@ public sealed class FileCanvas : Control
     private double _resizeStartTypeW;
     private double _resizeStartSizeW;
     private double _resizeStartModW;
+    private bool _pendingRightClick;
+    private int _pendingRightClickIndex = -1;
     private readonly Cursor _resizeCursor = new(StandardCursorType.SizeWestEast);
 
     private readonly Typeface _typeface = new("Segoe UI");
@@ -64,6 +66,7 @@ public sealed class FileCanvas : Control
 
     public event Action<int>? SelectionChanged;
     public event Action<int>? ItemActivated;
+    public event Action<int, Point>? ContextMenuRequested;
     public event Action<SortKey, bool>? ColumnHeaderClicked;
     public event Action? NavigateUpRequested;
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
@@ -972,9 +975,29 @@ public sealed class FileCanvas : Control
         }
     }
 
+    private int HitTestItemIndex(Point pt)
+    {
+        if (IsGridMode) return HitTestGridIndex(pt);
+        if (IsListMode) return HitTestListIndex(pt);
+        if (pt.Y < HeaderHeight) return -1;
+        int idx = (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
+        return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
+    }
+
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
+        if (e.InitialPressMouseButton == MouseButton.Right && _pendingRightClick)
+        {
+            _pendingRightClick = false;
+            var pt = e.GetPosition(this);
+            int idx = HitTestItemIndex(pt);
+            if (idx != _pendingRightClickIndex)
+                SelectIndex(idx, ensureVisible: false);
+            ContextMenuRequested?.Invoke(idx, pt);
+            e.Handled = true;
+            return;
+        }
         if (_resizeDivider != 0)
         {
             _resizeDivider = 0;
@@ -1021,6 +1044,26 @@ public sealed class FileCanvas : Control
         base.OnPointerPressed(e);
         Focus();
         var pt = e.GetPosition(this);
+        var props = e.GetCurrentPoint(this).Properties;
+
+        if (props.IsRightButtonPressed)
+        {
+            if (!IsGridMode && !IsListMode && pt.Y < HeaderHeight)
+            {
+                _pendingRightClick = false;
+                e.Handled = true;
+                return;
+            }
+            int rIdx = HitTestItemIndex(pt);
+            SelectIndex(rIdx, ensureVisible: false);
+            _pendingRightClick = true;
+            _pendingRightClickIndex = rIdx;
+            e.Handled = true;
+            return;
+        }
+
+        if (!props.IsLeftButtonPressed)
+            return;
 
         if (IsGridMode || IsListMode)
         {
@@ -1136,6 +1179,11 @@ public sealed class FileCanvas : Control
         else if (e.Key == Key.Back)
         {
             NavigateUpRequested?.Invoke();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Apps || (e.Key == Key.F10 && e.KeyModifiers.HasFlag(KeyModifiers.Shift)))
+        {
+            ContextMenuRequested?.Invoke(_selectedIndex, new Point(-1, -1));
             e.Handled = true;
         }
     }
