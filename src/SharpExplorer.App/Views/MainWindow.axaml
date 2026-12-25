@@ -199,15 +199,19 @@
 
       <!-- Virtualized GPU-drawn FileCanvas + vertical scrollbar + optional Secondary Dual Pane -->
       <Grid x:Name="PanesHost" Grid.Column="2" ColumnDefinitions="*,0,0">
-        <Grid x:Name="PrimaryPaneBorder" Grid.Column="0" ColumnDefinitions="*,Auto">
-          <controls:FileCanvas x:Name="Canvas" Grid.Column="0" />
-          <ScrollBar x:Name="VerticalBar" Grid.Column="1" Orientation="Vertical" Minimum="0" Maximum="0" AllowAutoHide="False" />
-        </Grid>
+        <Border x:Name="PrimaryPaneBorder" Grid.Column="0" BorderThickness="0" BorderBrush="Transparent">
+          <Grid ColumnDefinitions="*,Auto">
+            <controls:FileCanvas x:Name="Canvas" Grid.Column="0" />
+            <ScrollBar x:Name="VerticalBar" Grid.Column="1" Orientation="Vertical" Minimum="0" Maximum="0" AllowAutoHide="False" />
+          </Grid>
+        </Border>
         <GridSplitter x:Name="DualPaneSplitter" Grid.Column="1" Classes="pane-splitter" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" IsVisible="False" />
-        <Grid x:Name="SecondaryPaneBorder" Grid.Column="2" ColumnDefinitions="*,Auto" IsVisible="False">
-          <controls:FileCanvas x:Name="SecondaryCanvas" Grid.Column="0" />
-          <ScrollBar x:Name="SecondaryVerticalBar" Grid.Column="1" Orientation="Vertical" Minimum="0" Maximum="0" AllowAutoHide="False" />
-        </Grid>
+        <Border x:Name="SecondaryPaneBorder" Grid.Column="2" BorderThickness="0" BorderBrush="Transparent" IsVisible="False">
+          <Grid ColumnDefinitions="*,Auto">
+            <controls:FileCanvas x:Name="SecondaryCanvas" Grid.Column="0" />
+            <ScrollBar x:Name="SecondaryVerticalBar" Grid.Column="1" Orientation="Vertical" Minimum="0" Maximum="0" AllowAutoHide="False" />
+          </Grid>
+        </Border>
       </Grid>
 
       <GridSplitter x:Name="PreviewPaneSplitter" Grid.Column="3" Classes="pane-splitter" ResizeDirection="Columns" ResizeBehavior="PreviousAndNext" IsVisible="False" />

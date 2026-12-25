@@ -260,8 +260,10 @@ public sealed partial class MainWindow : Window
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
-        Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
-        SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
+        Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateActivePaneOutline(); UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
+        SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateActivePaneOutline(); UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
+        Canvas.AddHandler(PointerPressedEvent, (_, _) => { if (_secondaryActive) { _secondaryActive = false; UpdateActivePaneOutline(); } }, RoutingStrategies.Tunnel);
+        SecondaryCanvas.AddHandler(PointerPressedEvent, (_, _) => { if (!_secondaryActive) { _secondaryActive = true; UpdateActivePaneOutline(); } }, RoutingStrategies.Tunnel);
         SecondaryCanvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(SecondaryCanvas, _secondaryTab, isSecondary: true, idx, pt);
         SecondaryCanvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(SecondaryCanvas, _secondaryTab, idx, pt);
         SecondaryCanvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
@@ -506,7 +508,30 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.IsDarkTheme = _isDark;
         if (_dualPaneOpen && string.IsNullOrEmpty(_secondaryTab.Path))
             _ = LoadSecondaryAsync(ActiveTab.Path);
+        if (!_dualPaneOpen)
+            _secondaryActive = false;
+        UpdateActivePaneOutline();
         UpdateToolbarIcons();
+    }
+
+    private void UpdateActivePaneOutline()
+    {
+        if (!_dualPaneOpen)
+        {
+            PrimaryPaneBorder.BorderThickness = new Thickness(0);
+            PrimaryPaneBorder.BorderBrush = Brushes.Transparent;
+            SecondaryPaneBorder.BorderThickness = new Thickness(0);
+            SecondaryPaneBorder.BorderBrush = Brushes.Transparent;
+            return;
+        }
+
+        var accent = AppDialogs.ResolveThemeBrush("SeAccent", this);
+        var inactive = AppDialogs.ResolveThemeBrush("SeBorder", this);
+
+        PrimaryPaneBorder.BorderThickness = _secondaryActive ? new Thickness(1) : new Thickness(2);
+        PrimaryPaneBorder.BorderBrush = _secondaryActive ? inactive : accent;
+        SecondaryPaneBorder.BorderThickness = _secondaryActive ? new Thickness(2) : new Thickness(1);
+        SecondaryPaneBorder.BorderBrush = _secondaryActive ? accent : inactive;
     }
 
     private async Task LoadSecondaryAsync(string path)
@@ -837,6 +862,7 @@ public sealed partial class MainWindow : Window
         if (_tabs.Count > 0) RenderBreadcrumbs(ActiveTab.Path);
         UpdateViewButtonsState();
         UpdateToolbarIcons();
+        UpdateActivePaneOutline();
     }
 
     private void PinCurrentFolder()
