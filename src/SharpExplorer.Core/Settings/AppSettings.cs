@@ -50,6 +50,7 @@ public sealed class AppSettings
     public bool SidebarDriveFree { get; set; } = false;
     public bool SidebarFolderTree { get; set; } = true;
     public bool ShowFolderSizeColumns { get; set; } = false;
+    public bool ShowPreviewPane { get; set; } = false;
     public bool AddressCommands { get; set; } = true;
     public bool OpenFoldersInNewTab { get; set; } = false;
     public bool TcKeys { get; set; } = false;
@@ -81,6 +82,7 @@ public sealed class AppSettings
         SidebarDriveFree = SidebarDriveFree,
         SidebarFolderTree = SidebarFolderTree,
         ShowFolderSizeColumns = ShowFolderSizeColumns,
+        ShowPreviewPane = ShowPreviewPane,
         AddressCommands = AddressCommands,
         OpenFoldersInNewTab = OpenFoldersInNewTab,
         TcKeys = TcKeys,

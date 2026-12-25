@@ -94,4 +94,13 @@ public sealed class Win32PlatformTests
         s.LargeThumbnailScale = 3.0;
         Assert.Equal(3.0, s.Clone().LargeThumbnailScale);
     }
+
+    [Fact]
+    public void AppSettings_ShowPreviewPaneDefaultsAndClones()
+    {
+        var s = new SharpExplorer.Core.Settings.AppSettings();
+        Assert.False(s.ShowPreviewPane);
+        s.ShowPreviewPane = true;
+        Assert.True(s.Clone().ShowPreviewPane);
+    }
 }

@@ -46,6 +46,9 @@ public sealed partial class MainWindow : Window
     private readonly TabState _secondaryTab = new() { Title = "Secondary" };
     private bool _dualPaneOpen;
     private bool _secondaryActive;
+    private bool _previewPaneOpen;
+    private CancellationTokenSource? _previewPaneCts;
+    private Bitmap? _previewPaneBitmap;
     private (List<string> Paths, bool IsCut)? _clipboard;
 
     private CancellationTokenSource? _listCts;
@@ -133,7 +136,11 @@ public sealed partial class MainWindow : Window
 
         AddTab(startDir, navigate: !demoMode);
         if (!demoMode)
+        {
             _ = RefreshDrivesAsync();
+            if (settings.ShowPreviewPane)
+                TogglePreviewPane(forceState: true);
+        }
     }
 
     private TabState ActiveTab => _tabs[_activeTabIndex];
@@ -170,6 +177,8 @@ public sealed partial class MainWindow : Window
         };
         FolderSizeToggleButton.Click += (_, _) => ToggleFolderSizeColumns();
         DualPaneButton.Click += (_, _) => ToggleDualPane();
+        PreviewPaneButton.Click += (_, _) => TogglePreviewPane();
+        ClosePreviewPaneButton.Click += (_, _) => TogglePreviewPane(forceState: false);
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
         PinCurrentButton.Click += (_, _) => PinCurrentFolder();
         SidebarModeToggleButton.Click += (_, _) =>
@@ -226,8 +235,8 @@ public sealed partial class MainWindow : Window
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
-        Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); };
-        SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); };
+        Canvas.SelectionChanged += _ => { _secondaryActive = false; UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
+        SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); };
         SecondaryCanvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(SecondaryCanvas, _secondaryTab, isSecondary: true, idx, pt);
         SecondaryCanvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(SecondaryCanvas, _secondaryTab, idx, pt);
         SecondaryCanvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
@@ -251,6 +260,8 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             HideHoverDetails();
+            CancelPreviewPaneLoad();
+            DisposePreviewPaneBitmap();
             StopIntegratedSizeScan();
             _thumbnails?.Dispose();
             _watcher?.Dispose();
@@ -870,10 +881,16 @@ public sealed partial class MainWindow : Window
         SetIconFg(SettingsButton, iconFg);
 
         FolderSizeToggleButton.Background = _settings.ShowFolderSizeColumns ? activeBg : Brushes.Transparent;
-        SetIconFg(FolderSizeToggleButton, _settings.ShowFolderSizeColumns ? activeFg : iconFg);
+        var fsFg = _settings.ShowFolderSizeColumns ? activeFg : iconFg;
+        FolderSizeBarIcon.Foreground = fsFg;
+        FolderSizePercentText.Foreground = fsFg;
 
         DualPaneButton.Background = _dualPaneOpen ? activeBg : Brushes.Transparent;
         SetIconFg(DualPaneButton, _dualPaneOpen ? activeFg : iconFg);
+
+        PreviewPaneButton.Background = _previewPaneOpen ? activeBg : Brushes.Transparent;
+        SetIconFg(PreviewPaneButton, _previewPaneOpen ? activeFg : iconFg);
+        SetIconFg(ClosePreviewPaneButton, iconFg);
 
         ThemeIcon.Data = Geometry.Parse(_isDark
             ? "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
@@ -1636,6 +1653,7 @@ public sealed partial class MainWindow : Window
             AttachWatcher(normalized);
             UpdateStatusBar();
             UpdateToolbarIcons();
+            if (_previewPaneOpen) UpdatePreviewPane();
             if (_settings.SidebarFolderTree) RenderDrives();
             StartIntegratedSizeScan(normalized);
             if (!_demoMode)
@@ -2223,6 +2241,11 @@ public sealed partial class MainWindow : Window
             ToggleDualPane();
             e.Handled = true;
         }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Alt) && e.Key == Key.P)
+        {
+            TogglePreviewPane();
+            e.Handled = true;
+        }
         else if (e.Key == Key.Escape && SuggestPanel.IsVisible)
         {
             DismissSuggestions();
@@ -2475,6 +2498,8 @@ public sealed partial class MainWindow : Window
         _settings.ShowFolderSizeColumns = !_settings.ShowFolderSizeColumns;
         Canvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
         SecondaryCanvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
+        if (_settings.ShowFolderSizeColumns && Canvas.ViewMode != ViewMode.Details)
+            SetViewSelection(ViewMode.Details);
         if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
         UpdateToolbarIcons();
         if (_settings.ShowFolderSizeColumns)
@@ -2487,6 +2512,318 @@ public sealed partial class MainWindow : Window
             Canvas.SetFolderSizes(null, 0);
             StatusMessage.Text = "Folder size columns hidden.";
         }
+    }
+
+    private void CancelPreviewPaneLoad()
+    {
+        _previewPaneCts?.Cancel();
+        _previewPaneCts?.Dispose();
+        _previewPaneCts = null;
+    }
+
+    private void DisposePreviewPaneBitmap()
+    {
+        PreviewPaneImage.Source = null;
+        _previewPaneBitmap?.Dispose();
+        _previewPaneBitmap = null;
+    }
+
+    private void TogglePreviewPane(bool? forceState = null)
+    {
+        bool next = forceState ?? !_previewPaneOpen;
+        if (_previewPaneOpen == next && forceState is not null && PreviewPaneBorder.IsVisible == next)
+            return;
+
+        _previewPaneOpen = next;
+        _settings.ShowPreviewPane = next;
+        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+
+        PreviewPaneSplitter.IsVisible = next;
+        PreviewPaneBorder.IsVisible = next;
+        var col3 = WorkspaceGrid.ColumnDefinitions[3];
+        var col4 = WorkspaceGrid.ColumnDefinitions[4];
+        if (next)
+        {
+            col3.Width = new GridLength(5, GridUnitType.Pixel);
+            col4.MinWidth = 220;
+            col4.MaxWidth = 640;
+            col4.Width = new GridLength(340, GridUnitType.Pixel);
+            UpdatePreviewPane();
+        }
+        else
+        {
+            CancelPreviewPaneLoad();
+            DisposePreviewPaneBitmap();
+            col3.Width = new GridLength(0, GridUnitType.Pixel);
+            col4.MinWidth = 0;
+            col4.MaxWidth = double.PositiveInfinity;
+            col4.Width = new GridLength(0, GridUnitType.Pixel);
+        }
+        UpdateToolbarIcons();
+    }
+
+    private void SetPreviewPaneMeta(IEnumerable<(string Label, string Value, bool Mono)> rows)
+    {
+        PreviewPaneMetaHost.Children.Clear();
+        var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
+        var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
+        foreach (var (label, value, mono) in rows)
+        {
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("70,*") };
+            row.Children.Add(new TextBlock
+            {
+                Text = label,
+                FontSize = 10.8,
+                Foreground = mutedBrush,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+            var val = new TextBlock
+            {
+                Text = value,
+                FontSize = 10.8,
+                FontFamily = mono ? new FontFamily("Consolas") : FontFamily.Default,
+                Foreground = textBrush,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            ToolTip.SetTip(val, value);
+            Grid.SetColumn(val, 1);
+            row.Children.Add(val);
+            PreviewPaneMetaHost.Children.Add(row);
+        }
+    }
+
+    private void ShowPreviewPlaceholder(string title, string subtitle, string message, bool isDirectory = false, IEnumerable<(string Label, string Value, bool Mono)>? meta = null)
+    {
+        DisposePreviewPaneBitmap();
+        PreviewPaneImage.IsVisible = false;
+        PreviewPaneTextScroll.IsVisible = false;
+        PreviewPanePlaceholder.Text = message;
+        PreviewPanePlaceholder.IsVisible = true;
+        PreviewPaneTitle.Text = title;
+        PreviewPaneSubtitle.Text = subtitle;
+        PreviewPaneIcon.Data = Geometry.Parse(isDirectory
+            ? "M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"
+            : "M14 2H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h12c1.1 0 2-.9 2-2V8l-6-6zm-1 7V3.5L18.5 9H13z");
+        PreviewPaneIcon.Foreground = new SolidColorBrush(Color.Parse(isDirectory
+            ? (_isDark ? "#F5B942" : "#D98A16")
+            : (_isDark ? "#7CA5D6" : "#4A6FA5")));
+        if (meta is not null)
+            SetPreviewPaneMeta(meta);
+        else
+            PreviewPaneMetaHost.Children.Clear();
+    }
+
+    private void UpdatePreviewPane()
+    {
+        if (!_previewPaneOpen) return;
+        CancelPreviewPaneLoad();
+
+        var targetCanvas = _secondaryActive && _dualPaneOpen ? SecondaryCanvas : Canvas;
+        var tab = _secondaryActive && _dualPaneOpen ? _secondaryTab : ActiveTab;
+
+        if (!targetCanvas.TryGetSelectedEntry(out var entry, out string name))
+        {
+            ShowPreviewPlaceholder("Preview", "No item selected", "Select a file or folder to inspect its contents and details.");
+            return;
+        }
+
+        string fullPath = Path.Combine(tab.Path, name);
+        string ext = entry.ExtensionId == 0 ? "" : tab.Catalog.Extensions.GetExtension(entry.ExtensionId);
+        bool isDir = entry.IsDirectory;
+        string subtitle = isDir
+            ? "Folder"
+            : (string.IsNullOrEmpty(ext) ? "File" : $"{ext.ToUpperInvariant()} File");
+
+        var meta = new List<(string, string, bool)>();
+        if (!isDir)
+        {
+            ulong bytes = (ulong)Math.Max(0, entry.Size);
+            ulong alloc = (ulong)Math.Max(0, FolderSizeNode.ComputeAllocatedBytes(entry.Size));
+            meta.Add(("Size", $"{DriveSpaceFormatter.FormatCompactBytes(bytes)} ({bytes:N0} B)", true));
+            meta.Add(("Allocated", DriveSpaceFormatter.FormatCompactBytes(alloc), true));
+        }
+        else if (targetCanvas.TryGetFolderSizeOverlay(name, out var fs))
+        {
+            string sz = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.LogicalBytes));
+            meta.Add(("Size", fs.IsScanning ? $"{sz} (scanning…)" : (fs.AccessDenied ? "Access denied" : sz), true));
+            if (!fs.AccessDenied)
+                meta.Add(("Allocated", DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, fs.AllocatedBytes)), true));
+        }
+        if (entry.ModifiedUtcTicks > 0)
+            meta.Add(("Modified", new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture), true));
+        meta.Add(("Path", fullPath, true));
+
+        ShowPreviewPlaceholder(name, subtitle, "Loading preview…", isDir, meta);
+
+        _previewPaneCts = new CancellationTokenSource();
+        var ct = _previewPaneCts.Token;
+
+        if (isDir)
+        {
+            _ = Task.Run(() =>
+            {
+                string body;
+                try
+                {
+                    var items = new List<string>(24);
+                    int count = 0;
+                    foreach (var info in new DirectoryInfo(fullPath).EnumerateFileSystemInfos())
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        count++;
+                        if (items.Count < 24)
+                        {
+                            bool subDir = (info.Attributes & FileAttributes.Directory) != 0;
+                            items.Add(subDir ? $"[DIR]  {info.Name}" : $"       {info.Name}");
+                        }
+                        if (count >= 200) break;
+                    }
+                    body = items.Count == 0
+                        ? "This folder is empty."
+                        : string.Join(Environment.NewLine, items) + (count > 24 ? $"{Environment.NewLine}… ({(count >= 200 ? "200+" : count.ToString(System.Globalization.CultureInfo.InvariantCulture))} items)" : "");
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    body = "Access denied.";
+                }
+                catch (Exception ex)
+                {
+                    body = $"Could not read folder: {ex.Message}";
+                }
+
+                if (ct.IsCancellationRequested) return;
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_previewPaneOpen) return;
+                    DisposePreviewPaneBitmap();
+                    PreviewPaneImage.IsVisible = false;
+                    PreviewPanePlaceholder.IsVisible = false;
+                    PreviewPaneText.Text = body;
+                    PreviewPaneTextScroll.IsVisible = true;
+                });
+            }, ct);
+            return;
+        }
+
+        if (SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(ext))
+        {
+            _ = Task.Run(() =>
+            {
+                Bitmap? bmp = null;
+                string? err = null;
+                try
+                {
+                    var fi = new FileInfo(fullPath);
+                    if (!fi.Exists)
+                        err = "File not available on disk.";
+                    else if (fi.Length > 64L * 1024 * 1024)
+                        err = "Image is too large for inline preview (> 64 MB).";
+                    else
+                    {
+                        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        bmp = Bitmap.DecodeToWidth(fs, 960, BitmapInterpolationMode.HighQuality);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = $"Image preview unavailable: {ex.Message}";
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    bmp?.Dispose();
+                    return;
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_previewPaneOpen)
+                    {
+                        bmp?.Dispose();
+                        return;
+                    }
+                    if (bmp is not null)
+                    {
+                        DisposePreviewPaneBitmap();
+                        _previewPaneBitmap = bmp;
+                        PreviewPaneImage.Source = bmp;
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneImage.IsVisible = true;
+                    }
+                    else
+                    {
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPanePlaceholder.Text = err ?? "Preview unavailable.";
+                        PreviewPanePlaceholder.IsVisible = true;
+                    }
+                });
+            }, ct);
+            return;
+        }
+
+        // Text / code preview (up to 16 KB if no NUL bytes in first 2 KB), else binary fallback
+        _ = Task.Run(() =>
+        {
+            string? text = null;
+            string? fallback = null;
+            try
+            {
+                if (!File.Exists(fullPath))
+                {
+                    fallback = "File not available on disk.";
+                }
+                else
+                {
+                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    const int maxBytes = 16 * 1024;
+                    byte[] buf = new byte[Math.Min(maxBytes, (int)Math.Min(fs.Length, maxBytes))];
+                    int read = fs.Read(buf, 0, buf.Length);
+                    int probeLen = Math.Min(read, 2048);
+                    bool hasNul = false;
+                    for (int i = 0; i < probeLen; i++)
+                    {
+                        if (buf[i] == 0) { hasNul = true; break; }
+                    }
+                    if (hasNul)
+                    {
+                        fallback = "Binary file — press Enter to open with default app.";
+                    }
+                    else
+                    {
+                        text = System.Text.Encoding.UTF8.GetString(buf, 0, read);
+                        if (fs.Length > maxBytes)
+                            text += $"{Environment.NewLine}{Environment.NewLine}… (truncated at 16 KB)";
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                fallback = $"Preview unavailable: {ex.Message}";
+            }
+
+            if (ct.IsCancellationRequested) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ct.IsCancellationRequested || !_previewPaneOpen) return;
+                if (text is not null)
+                {
+                    DisposePreviewPaneBitmap();
+                    PreviewPaneImage.IsVisible = false;
+                    PreviewPanePlaceholder.IsVisible = false;
+                    PreviewPaneText.Text = text;
+                    PreviewPaneTextScroll.IsVisible = true;
+                }
+                else
+                {
+                    PreviewPaneImage.IsVisible = false;
+                    PreviewPaneTextScroll.IsVisible = false;
+                    PreviewPanePlaceholder.Text = fallback ?? "Preview unavailable.";
+                    PreviewPanePlaceholder.IsVisible = true;
+                }
+            });
+        }, ct);
     }
 
     private void StopIntegratedSizeScan()
@@ -2751,8 +3088,10 @@ public sealed partial class MainWindow : Window
         var translated = canvas.TranslatePoint(canvas.LastHoverPoint, WorkspaceGrid) ?? new Point(280, 120);
         double maxW = Math.Max(220, WorkspaceGrid.Bounds.Width);
         double maxH = Math.Max(160, WorkspaceGrid.Bounds.Height);
-        double popW = 340;
-        double popH = 180;
+        HoverDetailsPopup.IsVisible = true;
+        HoverDetailsPopup.Measure(new Size(360, maxH));
+        double popW = Math.Clamp(HoverDetailsPopup.DesiredSize.Width, 240, 360);
+        double popH = Math.Clamp(HoverDetailsPopup.DesiredSize.Height, 140, maxH - 16);
 
         double left = translated.X + 16;
         double top = translated.Y + 18;
@@ -2760,7 +3099,6 @@ public sealed partial class MainWindow : Window
         if (top + popH > maxH - 8) top = Math.Max(8, translated.Y - popH - 12);
 
         HoverDetailsPopup.Margin = new Thickness(left, top, 0, 0);
-        HoverDetailsPopup.IsVisible = true;
     }
 
     private void OpenFolderSizeAnalyzer(string folderPath)
@@ -3298,7 +3636,7 @@ public sealed partial class MainWindow : Window
         StatusMessage.Text = "Analyzing folder sizes…  ·  4,821 files  ·  312 folders";
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-integrated-sizes.png"));
 
-        // Reset demo state
+        // Reset integrated sizes demo state
         _settings.ShowFolderSizeColumns = false;
         Canvas.ShowFolderSizeColumns = false;
         Canvas.SetFolderSizes(null, 0);
@@ -3306,6 +3644,32 @@ public sealed partial class MainWindow : Window
         tab.Catalog.Sort(tab.SortSpec);
         tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
         UpdateToolbarIcons();
+
+        // 16. Docked Preview Pane capture (Dark theme, PLAN.md preview + metadata + distinct toolbar icons)
+        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        Canvas.SelectIndex(7, ensureVisible: false);
+        TogglePreviewPane(forceState: true);
+        CancelPreviewPaneLoad();
+        ShowPreviewPlaceholder(
+            "PLAN.md",
+            "MD File",
+            "",
+            isDirectory: false,
+            meta:
+            [
+                ("Size", "30.7 KB (31,420 B)", true),
+                ("Allocated", "32.0 KB", true),
+                ("Modified", "2026-12-25 15:12", true),
+                ("Path", @"D:\Projects\SharpExplorer\PLAN.md", true),
+            ]);
+        PreviewPanePlaceholder.IsVisible = false;
+        PreviewPaneTextScroll.IsVisible = true;
+        PreviewPaneText.Text = "# SharpExplorer — Architecture\n\n## Highlights\n- Virtualized Skia FileCanvas with steady-state zero-GC sorting & filtering\n- Win32 FindFirstFileExW + non-prompting NetShareEnum UNC shares\n- Default-on FIFO operation queue with Run now & Cancel\n- Integrated Folder Size Analyzer columns (Size, Allocated, % of Parent)\n- Two-tier progressive image thumbnails (240px / 720px)\n- Large Grid thumbnail slider (1.0x – 3.5x)\n- Docked, resizable Preview Pane (Alt+P) for images, text, and folders\n\n## Shortcuts\n- Alt+P        Toggle Preview Pane\n- F3           Toggle Dual Pane\n- Space        Quick Preview overlay\n- Ctrl+1..5    Details / List / Grid sizes\n- Ctrl+Shift+R Bulk Rename";
+        StatusMessage.Text = "Preview Pane (Alt+P) · % Folder Size Columns · Distinct Dual Pane & Preview icons";
+        await PumpAndCaptureAsync(Path.Combine(outputDir, "m5-preview-pane.png"));
+        TogglePreviewPane(forceState: false);
+        _settings.ShowPreviewPane = false;
+        StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
     }
 
     private async Task PumpAndCaptureAsync(string filePath)

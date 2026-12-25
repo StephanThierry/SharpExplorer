@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "Integrated Folder Size Analyzer columns (Size, Allocated, % of Parent, hourglass overlays) in normal Details view + renamed all references to Folder Size Analyzer (37/37 tests, 19 PNGs, NativeAOT 18.89 MB verified)",
-  "lastUpdatedUtc": "2026-12-25T17:37:00+00:00",
+  "currentTask": "Docked resizable Preview Pane (Alt+P), % Folder Size Columns icon (auto-switches to Details), distinct Dual Pane & Preview icons, and wrapped filenames in hover details popup (45/45 tests, 20 PNGs, NativeAOT 19.10 MB verified)",
+  "lastUpdatedUtc": "2026-12-25T18:41:30+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -48,7 +48,7 @@
     },
     "tests": {
       "status": "pass",
-      "detail": "37 / 37 passed in 304 ms (SharpExplorer.Core.Tests, incl. ApplyFolderSizes & Allocated/Percent sort)"
+      "detail": "45 / 45 passed in 148 ms (SharpExplorer.Core.Tests, incl. ShowPreviewPane, LargeThumbnailScale, Win32 errors)"
     },
     "allocBudget": {
       "status": "pass",
@@ -56,11 +56,11 @@
     },
     "uiCapture": {
       "status": "pass",
-      "detail": "19 desktop PNG captures generated (15 milestone incl. Integrated Folder Size columns, Folder Size Analyzer, Light Settings window \u002B 4 q-accent-*)"
+      "detail": "20 desktop PNG captures generated (16 milestone incl. Preview Pane, Integrated Folder Size columns, Folder Size Analyzer, Light Settings window \u002B 4 q-accent-*)"
     },
     "nativeAot": {
       "status": "pass",
-      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.89 MB exe, 113.46 MB incl. PDBs); smoke test ExitCode=0, 19 PNGs"
+      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (19.10 MB exe, 114.56 MB incl. PDBs); smoke test ExitCode=0, 20 PNGs"
     }
   },
   "commits": [
@@ -222,9 +222,17 @@
       "id": "m5-integrated-sizes",
       "file": "m5-integrated-sizes.png",
       "title": "Integrated Folder Size Columns (Details View)",
-      "caption": "Live Size, Allocated, and % of Parent columns with warm-gold proportional bars, hourglass badges on active subfolders, toolbar toggle, and sortable column headers.",
+      "caption": "Live Size, Allocated, and % of Parent columns with warm-gold proportional bars, hourglass badges on active subfolders, bars\u002B% toolbar toggle (auto-switches to Details), and sortable column headers.",
       "milestone": "M5",
-      "capturedAtUtc": "2026-12-25T17:36:05+00:00"
+      "capturedAtUtc": "2026-12-25T18:40:10+00:00"
+    },
+    {
+      "id": "m5-preview-pane",
+      "file": "m5-preview-pane.png",
+      "title": "Docked Preview Pane (Alt+P) \u0026 Distinct Toolbar Icons",
+      "caption": "Resizable right-docked Preview Pane with live off-thread image, text (wrapped), folder peek, and metadata previews, plus upgraded % Size, twin-list Dual Pane, and eye Preview Pane icons.",
+      "milestone": "M5",
+      "capturedAtUtc": "2026-12-25T18:40:37+00:00"
     }
   ],
   "benchmarks": [
@@ -260,8 +268,8 @@
     },
     {
       "metric": "NativeAOT Binary (win-x64)",
-      "result": "18.89 MB",
-      "detail": "SharpExplorer.App.exe w/ folder # icon (113.46 MB incl. PDBs; smoke test ExitCode=0, 19 PNGs)",
+      "result": "19.10 MB",
+      "detail": "SharpExplorer.App.exe w/ folder # icon (114.56 MB incl. PDBs; smoke test ExitCode=0, 20 PNGs)",
       "status": "pass"
     }
   ],
@@ -521,6 +529,11 @@
   ],
   "comments": [],
   "activity": [
+    {
+      "utc": "2026-12-25T18:41:30+00:00",
+      "kind": "agent",
+      "message": "Added docked resizable Preview Pane (Alt+P) for images, wrapped text, and folder peeks; upgraded Folder Size Columns icon (bars + % + auto-switch to Details); made Dual Pane & Preview Pane icons distinct; wrapped full filenames in hover details popup (45/45 tests, 20 PNGs, NativeAOT 19.10 MB exe)."
+    },
     {
       "utc": "2026-12-25T17:37:00+00:00",
       "kind": "agent",
