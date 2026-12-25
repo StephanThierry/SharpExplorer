@@ -274,15 +274,13 @@
                             HorizontalScrollBarVisibility="Disabled"
                             VerticalScrollBarVisibility="Auto"
                             Padding="10">
-                <StackPanel x:Name="PreviewPaneVideoHost" Spacing="10" />
+                <Grid x:Name="PreviewPaneVideoHost" />
               </ScrollViewer>
-              <ScrollViewer x:Name="PreviewPaneFolderScroll"
-                            IsVisible="False"
-                            HorizontalScrollBarVisibility="Disabled"
-                            VerticalScrollBarVisibility="Auto"
-                            Padding="14,12">
+              <Border x:Name="PreviewPaneFolderScroll"
+                      IsVisible="False"
+                      Padding="14,12">
                 <StackPanel x:Name="PreviewPaneFolderInfoHost" Spacing="8" />
-              </ScrollViewer>
+              </Border>
             </Grid>
           </Border>
         </DockPanel>

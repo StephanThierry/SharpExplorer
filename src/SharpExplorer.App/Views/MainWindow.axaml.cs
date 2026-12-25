@@ -2904,9 +2904,37 @@ public sealed partial class MainWindow : Window
             PreviewPaneIcon.Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#A78BFA" : "#7C3AED"));
 
             var percents = SharpExplorer.Core.Cache.VideoPreviewHelper.DefaultSamplePercents;
+            var cards = new Border[percents.Length];
             var cardImages = new Image[percents.Length];
             var cardStatuses = new TextBlock[percents.Length];
             var cardBadges = new TextBlock[percents.Length];
+            bool isTwoCol = false;
+
+            void ApplyVideoGridLayout(bool twoColumns)
+            {
+                if (twoColumns)
+                {
+                    PreviewPaneVideoHost.ColumnDefinitions = new ColumnDefinitions("*,8,*");
+                    PreviewPaneVideoHost.RowDefinitions = new RowDefinitions("Auto,Auto");
+                    for (int idx = 0; idx < cards.Length; idx++)
+                    {
+                        Grid.SetRow(cards[idx], idx / 2);
+                        Grid.SetColumn(cards[idx], (idx % 2) * 2);
+                        cards[idx].Margin = idx < 2 ? new Thickness(0, 0, 0, 8) : default;
+                    }
+                }
+                else
+                {
+                    PreviewPaneVideoHost.ColumnDefinitions = new ColumnDefinitions("*");
+                    PreviewPaneVideoHost.RowDefinitions = new RowDefinitions("Auto,Auto,Auto,Auto");
+                    for (int idx = 0; idx < cards.Length; idx++)
+                    {
+                        Grid.SetRow(cards[idx], idx);
+                        Grid.SetColumn(cards[idx], 0);
+                        cards[idx].Margin = idx < cards.Length - 1 ? new Thickness(0, 0, 0, 10) : default;
+                    }
+                }
+            }
 
             var surfaceBrush = AppDialogs.ResolveThemeBrush("SeSurface", this);
             var borderBrush = AppDialogs.ResolveThemeBrush("SeBorder", this);
@@ -2972,6 +3000,7 @@ public sealed partial class MainWindow : Window
                     Child = cardGrid
                 };
 
+                cards[i] = card;
                 cardImages[i] = img;
                 cardStatuses[i] = status;
                 cardBadges[i] = badgeText;
@@ -2979,6 +3008,7 @@ public sealed partial class MainWindow : Window
                 PreviewPaneVideoHost.Children.Add(card);
             }
 
+            ApplyVideoGridLayout(twoColumns: false);
             PreviewPaneVideoScroll.IsVisible = true;
             long modTicks = entry.ModifiedUtcTicks;
             var baseMeta = meta.ToList();
@@ -3008,6 +3038,11 @@ public sealed partial class MainWindow : Window
                         }
                         enriched.AddRange(baseMeta);
                         SetPreviewPaneMeta(enriched);
+                        if (vm.Height > vm.Width && !isTwoCol)
+                        {
+                            isTwoCol = true;
+                            ApplyVideoGridLayout(twoColumns: true);
+                        }
                     }
 
                     if (duration > 0)
@@ -3064,6 +3099,11 @@ public sealed partial class MainWindow : Window
                             if (bmp is not null)
                             {
                                 _previewPaneVideoBitmaps.Add(bmp);
+                                if (bmp.PixelSize.Height > bmp.PixelSize.Width && !isTwoCol)
+                                {
+                                    isTwoCol = true;
+                                    ApplyVideoGridLayout(twoColumns: true);
+                                }
                                 cardImages[slot].Source = bmp;
                                 cardImages[slot].IsVisible = true;
                                 cardStatuses[slot].IsVisible = false;
