@@ -55,6 +55,8 @@ public sealed partial class MainWindow : Window
     private (List<string> Paths, bool IsCut)? _clipboard;
 
     private CancellationTokenSource? _listCts;
+    private CancellationTokenSource? _searchCts;
+    private bool _recursiveSearchActive;
     private CancellationTokenSource? _suggestCts;
     private IncrementalWatcher? _watcher;
     private string? _suppressedAddressText;
@@ -231,6 +233,8 @@ public sealed partial class MainWindow : Window
         });
         AddressBox.AddHandler(PointerPressedEvent, OnAddressPointerPressedTunnel, RoutingStrategies.Tunnel);
         FilterBox.TextChanged += (_, _) => ApplyFilter();
+        FilterBox.AddHandler(KeyDownEvent, OnFilterKeyDown, RoutingStrategies.Tunnel);
+        SearchButton.Click += (_, _) => StartRecursiveSearch();
 
         Canvas.ItemActivated += OnItemActivated;
         Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
@@ -264,6 +268,7 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             HideHoverDetails();
+            CancelRecursiveSearch();
             CancelPreviewPaneLoad();
             DisposePreviewPaneBitmap();
             _videoPreview.Dispose();
@@ -897,6 +902,9 @@ public sealed partial class MainWindow : Window
         SetIconFg(PreviewPaneButton, _previewPaneOpen ? activeFg : iconFg);
         SetIconFg(ClosePreviewPaneButton, iconFg);
         SetIconFg(CloseStatusCenterButton, iconFg);
+
+        SearchButton.Background = _recursiveSearchActive ? activeBg : Brushes.Transparent;
+        SetIconFg(SearchButton, _recursiveSearchActive ? activeFg : iconFg);
 
         ThemeIcon.Data = Geometry.Parse(_isDark
             ? "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
@@ -1577,6 +1585,7 @@ public sealed partial class MainWindow : Window
     private async Task NavigateToAsync(string path, bool pushHistory, string? selectFileName = null)
     {
         HideHoverDetails();
+        CancelRecursiveSearch();
         Canvas.ResetTypeAhead();
         _thumbnails?.CancelPending();
         if (string.IsNullOrWhiteSpace(path)) return;
@@ -2080,12 +2089,307 @@ public sealed partial class MainWindow : Window
     private void ApplyFilter()
     {
         var tab = ActiveTab;
-        tab.Filter.Query = FilterBox.Text ?? "";
+        string q = FilterBox.Text ?? "";
+        if (_recursiveSearchActive && string.IsNullOrWhiteSpace(q))
+        {
+            CancelRecursiveSearch();
+            tab.Filter.Query = "";
+            _ = NavigateToAsync(tab.Path, pushHistory: false);
+            return;
+        }
+        tab.Filter.Query = q;
         tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
         UpdateToolbarIcons();
         StartIntegratedSizeScan(tab.Path);
+    }
+
+    private void OnFilterKeyDown(object? sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Enter)
+        {
+            StartRecursiveSearch();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Escape && (_recursiveSearchActive || !string.IsNullOrEmpty(FilterBox.Text)))
+        {
+            FilterBox.Text = "";
+            if (!_recursiveSearchActive)
+                Canvas.Focus();
+            e.Handled = true;
+        }
+    }
+
+    private void CancelRecursiveSearch()
+    {
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = null;
+        if (_recursiveSearchActive)
+        {
+            _recursiveSearchActive = false;
+            UpdateToolbarIcons();
+        }
+    }
+
+    private void StartRecursiveSearch()
+    {
+        string query = (FilterBox.Text ?? "").Trim();
+        var tab = ActiveTab;
+        if (string.IsNullOrEmpty(query))
+        {
+            CancelRecursiveSearch();
+            _ = NavigateToAsync(tab.Path, pushHistory: false);
+            return;
+        }
+
+        string searchRoot = tab.Path;
+        if (string.IsNullOrWhiteSpace(searchRoot) || !Directory.Exists(searchRoot))
+        {
+            StatusMessage.Text = "Cannot search: folder does not exist.";
+            return;
+        }
+
+        CancelRecursiveSearch();
+        _listCts?.Cancel();
+        StopIntegratedSizeScan();
+
+        _recursiveSearchActive = true;
+        _searchCts = new CancellationTokenSource();
+        var ct = _searchCts.Token;
+
+        tab.Filter.Query = query;
+        tab.Catalog.Clear();
+        tab.IsLoading = true;
+        tab.ErrorMessage = null;
+        Canvas.IsLoading = true;
+        Canvas.ErrorMessage = null;
+        Canvas.Bind(tab.Catalog, tab.SortSpec, null);
+        StatusMessage.Text = $"Searching '{query}'…";
+        UpdateStatusBar();
+        UpdateToolbarIcons();
+
+        bool showHidden = _settings.ShowHidden;
+        bool showSystem = _settings.ShowSystemFiles;
+        bool showDotFiles = _settings.ShowDotFiles;
+        var matcher = BuildRecursiveSearchMatcher(query);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+
+        const int maxResults = 5000;
+
+        _ = Task.Run(() =>
+        {
+            var pending = new List<DirectoryEntryData>(128);
+            var queue = new Queue<string>();
+            queue.Enqueue(searchRoot);
+            int scanned = 0;
+            int matched = 0;
+            bool capped = false;
+            long lastFlushMs = 0;
+
+            void FlushBatch(bool isFinal)
+            {
+                List<DirectoryEntryData>? batch = null;
+                if (pending.Count > 0)
+                {
+                    batch = pending;
+                    pending = new List<DirectoryEntryData>(128);
+                }
+
+                int curScanned = scanned;
+                int curMatched = matched;
+                bool curCapped = capped;
+                double elapsedSec = sw.Elapsed.TotalSeconds;
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_recursiveSearchActive || !string.Equals(ActiveTab.Path, searchRoot, StringComparison.OrdinalIgnoreCase))
+                        return;
+
+                    if (batch is not null)
+                    {
+                        for (int i = 0; i < batch.Count; i++)
+                        {
+                            var e = batch[i];
+                            tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
+                        }
+                    }
+
+                    var searchDisplayFilter = new FilterOptions
+                    {
+                        Query = "",
+                        ShowHidden = showHidden,
+                        ShowSystem = showSystem,
+                        ShowDotFiles = showDotFiles
+                    };
+                    if (isFinal)
+                    {
+                        tab.IsLoading = false;
+                        Canvas.IsLoading = false;
+                        tab.Catalog.Sort(tab.SortSpec);
+                        tab.Catalog.ApplyFilter(searchDisplayFilter, recompile: true);
+                        StatusMessage.Text = curCapped
+                            ? $"Search stopped at {maxResults:N0} matches ({curScanned:N0} scanned, {elapsedSec:0.0} s)"
+                            : $"Search complete: {curMatched:N0} match(es) ({curScanned:N0} scanned, {elapsedSec:0.0} s)";
+                    }
+                    else
+                    {
+                        tab.Catalog.ApplyFilter(searchDisplayFilter, recompile: true);
+                        StatusMessage.Text = $"Searching '{query}'… {curMatched:N0} match(es) ({curScanned:N0} scanned)";
+                    }
+
+                    Canvas.Bind(tab.Catalog, tab.SortSpec, null);
+                    UpdateStatusBar();
+                });
+            }
+
+            try
+            {
+                while (queue.Count > 0 && !ct.IsCancellationRequested && !capped)
+                {
+                    string dir = queue.Dequeue();
+                    IEnumerable<FileSystemInfo> items;
+                    try
+                    {
+                        items = new DirectoryInfo(dir).EnumerateFileSystemInfos();
+                    }
+                    catch
+                    {
+                        continue;
+                    }
+
+                    foreach (var info in items)
+                    {
+                        if (ct.IsCancellationRequested) break;
+                        scanned++;
+
+                        var attrs = info.Attributes;
+                        bool isHidden = (attrs & FileAttributes.Hidden) != 0;
+                        bool isSystem = (attrs & FileAttributes.System) != 0;
+                        bool isDir = (attrs & FileAttributes.Directory) != 0;
+                        bool isReparse = (attrs & FileAttributes.ReparsePoint) != 0;
+                        bool isDot = info.Name.StartsWith('.');
+
+                        if (isSystem && !showSystem) continue;
+                        if (isHidden && !showHidden) continue;
+                        if (isDot && !showDotFiles) continue;
+
+                        if (isDir && !isReparse)
+                            queue.Enqueue(info.FullName);
+
+                        if (matcher(info.Name, isDir))
+                        {
+                            string rel = Path.GetRelativePath(searchRoot, info.FullName);
+                            EntryFlags flags = EntryFlags.None;
+                            if (isDir) flags |= EntryFlags.Directory;
+                            if (isHidden) flags |= EntryFlags.Hidden;
+                            if (isSystem) flags |= EntryFlags.System;
+                            if ((attrs & FileAttributes.ReadOnly) != 0) flags |= EntryFlags.ReadOnly;
+                            if (isReparse) flags |= EntryFlags.Symlink;
+
+                            long size = 0;
+                            if (!isDir && info is FileInfo fi)
+                            {
+                                try { size = fi.Length; } catch { size = 0; }
+                            }
+
+                            long modTicks = 0;
+                            long creTicks = 0;
+                            try { modTicks = info.LastWriteTimeUtc.Ticks; } catch { }
+                            try { creTicks = info.CreationTimeUtc.Ticks; } catch { }
+
+                            pending.Add(new DirectoryEntryData(rel, flags, size, modTicks, creTicks, SyncState.None));
+                            matched++;
+
+                            if (matched >= maxResults)
+                            {
+                                capped = true;
+                                break;
+                            }
+                        }
+
+                        long nowMs = sw.ElapsedMilliseconds;
+                        if (nowMs - lastFlushMs >= 150)
+                        {
+                            lastFlushMs = nowMs;
+                            FlushBatch(isFinal: false);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+
+            if (!ct.IsCancellationRequested)
+                FlushBatch(isFinal: true);
+        }, ct);
+    }
+
+    private static Func<string, bool, bool> BuildRecursiveSearchMatcher(string rawQuery)
+    {
+        string q = rawQuery.Trim();
+        if (q.StartsWith("re:", StringComparison.OrdinalIgnoreCase) && q.Length > 3)
+        {
+            try
+            {
+                var rx = new System.Text.RegularExpressions.Regex(
+                    q[3..],
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                    TimeSpan.FromMilliseconds(150));
+                return (name, _) =>
+                {
+                    try { return rx.IsMatch(name); }
+                    catch { return false; }
+                };
+            }
+            catch (ArgumentException) { }
+        }
+
+        if ((q.StartsWith("ext:", StringComparison.OrdinalIgnoreCase) && q.Length > 4)
+            || (q.StartsWith("-ext:", StringComparison.OrdinalIgnoreCase) && q.Length > 5))
+        {
+            bool exclude = q[0] == '-';
+            string body = q[(exclude ? 5 : 4)..];
+            var exts = new HashSet<string>(
+                body.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .Select(p => p.TrimStart('=', '.'))
+                    .Where(p => p.Length > 0),
+                StringComparer.OrdinalIgnoreCase);
+
+            if (exts.Count > 0)
+            {
+                return (name, isDir) =>
+                {
+                    if (isDir) return exclude;
+                    string ext = Path.GetExtension(name).TrimStart('.');
+                    if (ext.Length == 0 || name.StartsWith('.') && name.IndexOf('.', 1) < 0)
+                        return exclude;
+                    bool hit = exts.Contains(ext);
+                    return exclude ? !hit : hit;
+                };
+            }
+        }
+
+        if (q.Contains('*') || q.Contains('?'))
+        {
+            string pattern = "^" + System.Text.RegularExpressions.Regex.Escape(q)
+                .Replace("\\*", ".*")
+                .Replace("\\?", ".") + "$";
+            var rx = new System.Text.RegularExpressions.Regex(
+                pattern,
+                System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+                TimeSpan.FromMilliseconds(150));
+            return (name, _) =>
+            {
+                try { return rx.IsMatch(name); }
+                catch { return false; }
+            };
+        }
+
+        return (name, _) => name.Contains(q, StringComparison.OrdinalIgnoreCase);
     }
 
     private void OnColumnHeaderClicked(SortKey key, bool shiftHeld)
