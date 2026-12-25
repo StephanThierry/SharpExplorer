@@ -63,7 +63,13 @@
       "detail": "win-x64 NativeAOT published (18.38 MB exe, 33.12 MB runtime w/ Skia/HarfBuzz/ANGLE); smoke test ExitCode=0, 12 PNGs"
     }
   },
-  "commits": [],
+  "commits": [
+    {
+      "sha": "9842fa1",
+      "message": "Complete SharpExplorer M0-M5 with visual Review Portal and NativeAOT release",
+      "utc": "2026-12-25T16:19:00+00:00"
+    }
+  ],
   "captures": [
     {
       "id": "m1-details-dark",
