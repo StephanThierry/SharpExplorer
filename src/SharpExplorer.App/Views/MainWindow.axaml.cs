@@ -2598,7 +2598,7 @@ public sealed partial class MainWindow : Window
         PreviewPaneImage.IsVisible = false;
         PreviewPaneTextScroll.IsVisible = false;
         PreviewPanePlaceholder.Text = message;
-        PreviewPanePlaceholder.IsVisible = true;
+        PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
         PreviewPaneSubtitle.Text = subtitle;
         PreviewPaneIcon.Data = Geometry.Parse(isDirectory
@@ -2623,7 +2623,7 @@ public sealed partial class MainWindow : Window
 
         if (!targetCanvas.TryGetSelectedEntry(out var entry, out string name))
         {
-            ShowPreviewPlaceholder("Preview", "No item selected", "Select a file or folder to inspect its contents and details.");
+            ShowPreviewPlaceholder("Preview", "", "");
             return;
         }
 
