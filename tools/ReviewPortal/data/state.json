@@ -65,6 +65,11 @@
   },
   "commits": [
     {
+      "sha": "6a40ccc",
+      "message": "Add folder # icon, fix theme palette and scrollbar, add 5-icon view switcher",
+      "utc": "2026-12-25T16:44:30+00:00"
+    },
+    {
       "sha": "9f244ad",
       "message": "Refresh all Review Portal screens, add medium grid capture and live versioning",
       "utc": "2026-12-25T16:29:30+00:00"
