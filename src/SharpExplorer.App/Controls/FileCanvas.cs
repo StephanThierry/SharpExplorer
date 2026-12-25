@@ -48,6 +48,8 @@ public sealed class FileCanvas : Control
     public ThumbnailService? Thumbnails { get; set; }
 
     private int _selectedIndex = -1;
+    private int _selectionAnchor = -1;
+    private readonly HashSet<int> _selectedIndices = [];
     private int _hoverIndex = -1;
     private double _scrollOffset;
     private double _rowHeight = 28.0;
@@ -282,15 +284,145 @@ public sealed class FileCanvas : Control
 
         if (_selectedIndex >= TotalDisplayRows)
             _selectedIndex = TotalDisplayRows - 1;
+        if (_selectedIndices.Count > 0)
+            _selectedIndices.RemoveWhere(idx => idx < 0 || idx >= TotalDisplayRows);
+        if (_selectionAnchor >= TotalDisplayRows)
+            _selectionAnchor = TotalDisplayRows - 1;
 
         ScrollOffset = _scrollOffset; // clamp & notify
+        InvalidateVisual();
+    }
+
+    public int SelectedCount => _selectedIndices.Count > 0
+        ? _selectedIndices.Count
+        : (_selectedIndex >= 0 && _selectedIndex < _catalog.VisibleCount ? 1 : 0);
+
+    public bool IsIndexSelected(int index) => index >= 0 && (_selectedIndices.Contains(index) || index == _selectedIndex);
+
+    public List<int> GetSelectedIndices()
+    {
+        var list = new List<int>(_selectedIndices.Count > 0 ? _selectedIndices.Count : 1);
+        if (_selectedIndices.Count > 0)
+        {
+            foreach (int idx in _selectedIndices)
+                if (idx >= 0 && idx < TotalDisplayRows)
+                    list.Add(idx);
+            list.Sort();
+        }
+        else if (_selectedIndex >= 0 && _selectedIndex < TotalDisplayRows)
+        {
+            list.Add(_selectedIndex);
+        }
+        return list;
+    }
+
+    public List<string> GetSelectedNames()
+    {
+        var indices = GetSelectedIndices();
+        var names = new List<string>(indices.Count);
+        for (int i = 0; i < indices.Count; i++)
+        {
+            int idx = indices[i];
+            if (idx >= 0 && idx < _catalog.VisibleCount)
+                names.Add(_catalog.GetNameString(in _catalog.GetVisibleEntry(idx)));
+        }
+        return names;
+    }
+
+    public void SelectAll()
+    {
+        int count = _catalog.VisibleCount;
+        _selectedIndices.Clear();
+        if (count == 0)
+        {
+            _selectedIndex = -1;
+            _selectionAnchor = -1;
+        }
+        else
+        {
+            for (int i = 0; i < count; i++)
+                _selectedIndices.Add(i);
+            _selectedIndex = 0;
+            _selectionAnchor = 0;
+        }
+        SelectionChanged?.Invoke(_selectedIndex);
+        InvalidateVisual();
+    }
+
+    public void ClearSelection()
+    {
+        _selectedIndices.Clear();
+        _selectedIndex = -1;
+        _selectionAnchor = -1;
+        SelectionChanged?.Invoke(-1);
         InvalidateVisual();
     }
 
     public void SelectIndex(int index, bool ensureVisible = true)
     {
         int count = TotalDisplayRows;
-        _selectedIndex = count == 0 ? -1 : Math.Clamp(index, 0, count - 1);
+        _selectedIndices.Clear();
+        if (index < 0 || count == 0)
+        {
+            _selectedIndex = -1;
+            _selectionAnchor = -1;
+        }
+        else
+        {
+            _selectedIndex = Math.Clamp(index, 0, count - 1);
+            _selectionAnchor = _selectedIndex;
+            _selectedIndices.Add(_selectedIndex);
+            if (ensureVisible)
+                EnsureVisible(_selectedIndex);
+        }
+        SelectionChanged?.Invoke(_selectedIndex);
+        InvalidateVisual();
+    }
+
+    public void SelectIndexWithModifiers(int index, bool ctrlHeld, bool shiftHeld, bool ensureVisible = true)
+    {
+        int count = TotalDisplayRows;
+        if (index < 0 || count == 0)
+        {
+            if (!ctrlHeld && !shiftHeld)
+                ClearSelection();
+            return;
+        }
+
+        int target = Math.Clamp(index, 0, count - 1);
+        if (shiftHeld)
+        {
+            int anchor = _selectionAnchor >= 0 ? Math.Clamp(_selectionAnchor, 0, count - 1) : target;
+            _selectionAnchor = anchor;
+            if (!ctrlHeld)
+                _selectedIndices.Clear();
+            int lo = Math.Min(anchor, target);
+            int hi = Math.Max(anchor, target);
+            for (int i = lo; i <= hi; i++)
+                _selectedIndices.Add(i);
+            _selectedIndex = target;
+        }
+        else if (ctrlHeld)
+        {
+            if (!_selectedIndices.Add(target))
+            {
+                _selectedIndices.Remove(target);
+                _selectedIndex = _selectedIndices.Count > 0 ? _selectedIndices.First() : -1;
+            }
+            else
+            {
+                _selectedIndex = target;
+            }
+            _selectionAnchor = target;
+        }
+        else
+        {
+            _selectedIndices.Clear();
+            _selectedIndices.Add(target);
+            _selectedIndex = target;
+            _selectionAnchor = target;
+        }
+
         if (ensureVisible && _selectedIndex >= 0)
             EnsureVisible(_selectedIndex);
         SelectionChanged?.Invoke(_selectedIndex);
@@ -627,7 +759,8 @@ public sealed class FileCanvas : Control
                     _nameMarkers.TryGetValue(name, out var marker);
 
                     // Row background
-                    if (r == _selectedIndex)
+                    bool isSelected = IsIndexSelected(r);
+                    if (isSelected)
                         context.FillRectangle(selBrush, rowRect);
                     else if (marker == PendingItemMarker.QueuedDelete)
                         context.FillRectangle(deleteBrush, rowRect);
@@ -638,7 +771,7 @@ public sealed class FileCanvas : Control
                     else if ((r & 1) == 1)
                         context.FillRectangle(altBrush, rowRect);
 
-                    if (r == _selectedIndex)
+                    if (isSelected)
                         context.FillRectangle(accentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
 
                     double cy = y + _rowHeight / 2.0;
@@ -805,14 +938,15 @@ public sealed class FileCanvas : Control
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
 
-                IBrush? fill = i == _selectedIndex ? selBrush
+                bool isSelected = IsIndexSelected(i);
+                IBrush? fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
                     : i == _hoverIndex ? hoverBrush : null;
 
                 if (fill is not null)
                     context.DrawRectangle(fill, null, rect, 5, 5);
-                if (i == _selectedIndex)
+                if (isSelected)
                     context.FillRectangle(accentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
 
                 if (marker == PendingItemMarker.QueuedDelete)
@@ -913,12 +1047,13 @@ public sealed class FileCanvas : Control
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
 
-                IBrush fill = i == _selectedIndex ? selBrush
+                bool isSelected = IsIndexSelected(i);
+                IBrush fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
                     : i == _hoverIndex ? hoverBrush : cardBrush;
 
-                context.DrawRectangle(fill, i == _selectedIndex ? new Pen(accentBrush, 1.8) : borderPen, rect, 9, 9);
+                context.DrawRectangle(fill, isSelected ? new Pen(accentBrush, 1.8) : borderPen, rect, 9, 9);
                 context.DrawRectangle(stageFill, null, stageRect, 6, 6);
 
                 if (entry.IsDirectory)
@@ -1454,7 +1589,10 @@ public sealed class FileCanvas : Control
                 return;
             }
             int rIdx = HitTestItemIndex(pt);
-            SelectIndex(rIdx, ensureVisible: false);
+            if (rIdx >= 0 && !IsIndexSelected(rIdx))
+                SelectIndex(rIdx, ensureVisible: false);
+            else if (rIdx < 0)
+                ClearSelection();
             _pendingRightClick = true;
             _pendingRightClickIndex = rIdx;
             e.Handled = true;
@@ -1464,18 +1602,21 @@ public sealed class FileCanvas : Control
         if (!props.IsLeftButtonPressed)
             return;
 
+        bool ctrlHeld = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+
         if (IsGridMode || IsListMode)
         {
             int gIdx = IsGridMode ? HitTestGridIndex(pt) : HitTestListIndex(pt);
             if (gIdx >= 0)
             {
-                SelectIndex(gIdx, ensureVisible: false);
-                if (e.ClickCount >= 2)
+                SelectIndexWithModifiers(gIdx, ctrlHeld, shiftHeld, ensureVisible: false);
+                if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
                     ItemActivated?.Invoke(gIdx);
             }
-            else
+            else if (!ctrlHeld && !shiftHeld)
             {
-                SelectIndex(-1, ensureVisible: false);
+                ClearSelection();
             }
             return;
         }
@@ -1513,13 +1654,13 @@ public sealed class FileCanvas : Control
         int idx = (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
         if (idx >= 0 && idx < TotalDisplayRows)
         {
-            SelectIndex(idx, ensureVisible: false);
-            if (e.ClickCount >= 2)
+            SelectIndexWithModifiers(idx, ctrlHeld, shiftHeld, ensureVisible: false);
+            if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
                 ItemActivated?.Invoke(idx);
         }
-        else
+        else if (!ctrlHeld && !shiftHeld)
         {
-            SelectIndex(-1, ensureVisible: false);
+            ClearSelection();
         }
     }
 
@@ -1562,14 +1703,24 @@ public sealed class FileCanvas : Control
         base.OnKeyDown(e);
         HoverChanged?.Invoke(-1, default);
         int count = TotalDisplayRows;
-        if (e.Key == Key.Down)
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.A && count > 0)
         {
-            SelectIndex(_selectedIndex < 0 ? 0 : _selectedIndex + 1);
+            SelectAll();
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Down)
+        {
+            int next = _selectedIndex < 0 ? 0 : _selectedIndex + 1;
+            if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
+            else SelectIndex(next);
             e.Handled = true;
         }
         else if (e.Key == Key.Up)
         {
-            SelectIndex(_selectedIndex < 0 ? 0 : _selectedIndex - 1);
+            int next = _selectedIndex < 0 ? 0 : _selectedIndex - 1;
+            if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
+            else SelectIndex(next);
             e.Handled = true;
         }
         else if (e.Key == Key.Home && count > 0)

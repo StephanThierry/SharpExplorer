@@ -373,14 +373,16 @@ public sealed partial class MainWindow : Window
 
     private void QueueDeleteItem(FileCanvas targetCanvas, TabState tab, bool isSecondary)
     {
-        if (!targetCanvas.TryGetSelectedEntry(out _, out string name)) return;
-        string full = Path.Combine(tab.Path, name);
+        var names = targetCanvas.GetSelectedNames();
+        if (names.Count == 0) return;
+        var paths = names.Select(n => Path.Combine(tab.Path, n)).ToList();
+        string title = names.Count == 1 ? names[0] : $"{names.Count} items";
         TrackedOperation? tracked = null;
-        tracked = _queue.Enqueue(OpKind.Delete, name, [full], onStart: () =>
+        tracked = _queue.Enqueue(OpKind.Delete, title, paths, onStart: () =>
         {
             _ = Task.Run(() =>
             {
-                var res = FastDeleteEngine.DeletePermanentlyParallel([full]);
+                var res = FastDeleteEngine.DeletePermanentlyParallel(paths);
                 if (tracked is not null)
                     _queue.Complete(tracked.Id, res.Succeeded, res.FailedItems.FirstOrDefault());
                 Dispatcher.UIThread.Post(() =>
@@ -2550,17 +2552,29 @@ public sealed partial class MainWindow : Window
             FilterBox.Focus();
             e.Handled = true;
         }
-        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.C && Canvas.GetSelectedName() is { } copyName)
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.C && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
         {
-            _clipboard = ([Path.Combine(ActiveTab.Path, copyName)], false);
-            StatusMessage.Text = $"Copied {copyName}";
-            e.Handled = true;
+            var srcCanvas = _secondaryActive && _dualPaneOpen ? SecondaryCanvas : Canvas;
+            var srcDir = _secondaryActive && _dualPaneOpen ? _secondaryTab.Path : ActiveTab.Path;
+            var names = srcCanvas.GetSelectedNames();
+            if (names.Count > 0)
+            {
+                _clipboard = (names.Select(n => Path.Combine(srcDir, n)).ToList(), false);
+                StatusMessage.Text = names.Count == 1 ? $"Copied {names[0]}" : $"Copied {names.Count} items";
+                e.Handled = true;
+            }
         }
-        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.X && Canvas.GetSelectedName() is { } cutName)
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.X && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
         {
-            _clipboard = ([Path.Combine(ActiveTab.Path, cutName)], true);
-            StatusMessage.Text = $"Cut {cutName}";
-            e.Handled = true;
+            var srcCanvas = _secondaryActive && _dualPaneOpen ? SecondaryCanvas : Canvas;
+            var srcDir = _secondaryActive && _dualPaneOpen ? _secondaryTab.Path : ActiveTab.Path;
+            var names = srcCanvas.GetSelectedNames();
+            if (names.Count > 0)
+            {
+                _clipboard = (names.Select(n => Path.Combine(srcDir, n)).ToList(), true);
+                StatusMessage.Text = names.Count == 1 ? $"Cut {names[0]}" : $"Cut {names.Count} items";
+                e.Handled = true;
+            }
         }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.V && _clipboard is { } clip)
         {
@@ -2674,8 +2688,9 @@ public sealed partial class MainWindow : Window
             var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
             string srcDir = _secondaryActive ? _secondaryTab.Path : ActiveTab.Path;
             string dstDir = _secondaryActive ? ActiveTab.Path : _secondaryTab.Path;
-            if (srcCanvas.GetSelectedName() is { } f5Name && !string.IsNullOrEmpty(dstDir))
-                _ = StartTransferAsync(TransferKind.Copy, [Path.Combine(srcDir, f5Name)], dstDir);
+            var f5Names = srcCanvas.GetSelectedNames();
+            if (f5Names.Count > 0 && !string.IsNullOrEmpty(dstDir))
+                _ = StartTransferAsync(TransferKind.Copy, f5Names.Select(n => Path.Combine(srcDir, n)).ToList(), dstDir);
             e.Handled = true;
         }
         else if (e.Key == Key.F6 && _dualPaneOpen)
@@ -2683,8 +2698,9 @@ public sealed partial class MainWindow : Window
             var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
             string srcDir = _secondaryActive ? _secondaryTab.Path : ActiveTab.Path;
             string dstDir = _secondaryActive ? ActiveTab.Path : _secondaryTab.Path;
-            if (srcCanvas.GetSelectedName() is { } f6Name && !string.IsNullOrEmpty(dstDir))
-                _ = StartTransferAsync(TransferKind.Move, [Path.Combine(srcDir, f6Name)], dstDir);
+            var f6Names = srcCanvas.GetSelectedNames();
+            if (f6Names.Count > 0 && !string.IsNullOrEmpty(dstDir))
+                _ = StartTransferAsync(TransferKind.Move, f6Names.Select(n => Path.Combine(srcDir, n)).ToList(), dstDir);
             e.Handled = true;
         }
         else if (e.Key == Key.F5)
@@ -4453,7 +4469,11 @@ public sealed partial class MainWindow : Window
         string items = tab.Catalog.VisibleCount == tab.Catalog.TotalCount
             ? $"{tab.Catalog.TotalCount} items"
             : $"{tab.Catalog.VisibleCount} of {tab.Catalog.TotalCount} items (filtered)";
-        if (Canvas.SelectedIndex >= 0 && Canvas.GetSelectedName() is { } sel)
+        var activeCanvas = _secondaryActive && _dualPaneOpen ? SecondaryCanvas : Canvas;
+        int selCount = activeCanvas.SelectedCount;
+        if (selCount > 1)
+            items += $"  ·  Selected: {selCount} items";
+        else if (selCount == 1 && activeCanvas.GetSelectedName() is { } sel)
             items += $"  ·  Selected: {sel}";
         StatusItems.Text = items;
 
