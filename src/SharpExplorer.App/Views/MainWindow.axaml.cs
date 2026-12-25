@@ -55,6 +55,7 @@ public sealed partial class MainWindow : Window
     private bool _updatingScrollBar;
     private int _suggestSelIndex = -1;
     private List<string> _currentSuggestions = [];
+    private string _suggestOriginalText = "";
     private ContextMenu? _activeContextMenu;
     private CancellationTokenSource? _sizeScanCts;
     private FolderSizeNode? _sizeScanRoot;
@@ -172,7 +173,7 @@ public sealed partial class MainWindow : Window
         };
 
         AddressBox.TextChanged += (_, _) => OnAddressTextChanged();
-        AddressBox.KeyDown += OnAddressKeyDown;
+        AddressBox.AddHandler(KeyDownEvent, OnAddressKeyDown, RoutingStrategies.Tunnel);
         AddressBox.GotFocus += (_, _) => Dispatcher.UIThread.Post(() =>
         {
             if (AddressBox.IsFocused)
@@ -1632,6 +1633,7 @@ public sealed partial class MainWindow : Window
     {
         if (_suppressAddressChanged) return;
         string text = AddressBox.Text ?? "";
+        _suggestOriginalText = text;
 
         if (!AddressBarEngine.IsCompletable(text))
         {
@@ -1681,12 +1683,13 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        var textBrush = AppDialogs.ResolveThemeBrush("SeText", this);
         for (int i = 0; i < items.Count; i++)
         {
             string val = items[i];
             var btn = new Button
             {
-                Content = new TextBlock { Text = val, FontFamily = new FontFamily("Consolas"), FontSize = 12 },
+                Content = new TextBlock { Text = val, FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = textBrush },
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = HorizontalAlignment.Left,
                 Padding = new Thickness(10, 5),
@@ -1695,13 +1698,33 @@ public sealed partial class MainWindow : Window
             };
             btn.Click += (_, _) =>
             {
-                SuggestPanel.IsVisible = false;
+                DismissSuggestions();
                 _ = SubmitAddressAsync(val, fromCompletion: true);
             };
             SuggestList.Children.Add(btn);
         }
 
+        UpdateSuggestionSelectionVisual();
         SuggestPanel.IsVisible = true;
+    }
+
+    private void UpdateSuggestionSelectionVisual()
+    {
+        var activeBg = AppDialogs.ResolveThemeBrush("SeAccentBg", this);
+        var activeFg = new SolidColorBrush(Color.Parse(_isDark ? "#93C5FD" : "#1D4ED8"));
+        var normalFg = AppDialogs.ResolveThemeBrush("SeText", this);
+
+        for (int i = 0; i < SuggestList.Children.Count; i++)
+        {
+            if (SuggestList.Children[i] is not Button btn) continue;
+            bool sel = i == _suggestSelIndex;
+            btn.Background = sel ? activeBg : Brushes.Transparent;
+            if (btn.Content is TextBlock tb)
+            {
+                tb.Foreground = sel ? activeFg : normalFg;
+                tb.FontWeight = sel ? FontWeight.SemiBold : FontWeight.Normal;
+            }
+        }
     }
 
     private void OnAddressPointerPressedTunnel(object? sender, PointerPressedEventArgs e)
@@ -1718,35 +1741,51 @@ public sealed partial class MainWindow : Window
     {
         if (e.Key == Key.Escape)
         {
-            SuggestPanel.IsVisible = false;
-            e.Handled = true;
+            if (SuggestPanel.IsVisible)
+            {
+                bool hadSelection = _suggestSelIndex >= 0;
+                DismissSuggestions();
+                if (hadSelection)
+                {
+                    _suppressAddressChanged = true;
+                    AddressBox.Text = _suggestOriginalText;
+                    AddressBox.CaretIndex = AddressBox.Text.Length;
+                    _suppressAddressChanged = false;
+                }
+                e.Handled = true;
+            }
             return;
         }
         if (SuggestPanel.IsVisible && e.Key == Key.Down && _currentSuggestions.Count > 0)
         {
+            _suggestCts?.Cancel();
             _suggestSelIndex = (_suggestSelIndex + 1) % _currentSuggestions.Count;
             _suppressAddressChanged = true;
             AddressBox.Text = _currentSuggestions[_suggestSelIndex];
             AddressBox.CaretIndex = AddressBox.Text.Length;
             _suppressAddressChanged = false;
+            UpdateSuggestionSelectionVisual();
             e.Handled = true;
             return;
         }
         if (SuggestPanel.IsVisible && e.Key == Key.Up && _currentSuggestions.Count > 0)
         {
+            _suggestCts?.Cancel();
             _suggestSelIndex = _suggestSelIndex <= 0 ? _currentSuggestions.Count - 1 : _suggestSelIndex - 1;
             _suppressAddressChanged = true;
             AddressBox.Text = _currentSuggestions[_suggestSelIndex];
             AddressBox.CaretIndex = AddressBox.Text.Length;
             _suppressAddressChanged = false;
+            UpdateSuggestionSelectionVisual();
             e.Handled = true;
             return;
         }
         if (e.Key == Key.Enter)
         {
             bool picked = SuggestPanel.IsVisible && _suggestSelIndex >= 0;
-            SuggestPanel.IsVisible = false;
-            _ = SubmitAddressAsync(AddressBox.Text ?? "", fromCompletion: picked);
+            string target = picked ? _currentSuggestions[_suggestSelIndex] : (AddressBox.Text ?? "");
+            DismissSuggestions();
+            _ = SubmitAddressAsync(target, fromCompletion: picked);
             e.Handled = true;
         }
     }
