@@ -103,4 +103,39 @@ public sealed class Win32PlatformTests
         s.ShowPreviewPane = true;
         Assert.True(s.Clone().ShowPreviewPane);
     }
+
+    [Fact]
+    public void ThumbnailCache_RecognizesSupportedVideoExtensions()
+    {
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension("mp4"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(".MKV"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension("mov"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(".webm"));
+        Assert.True(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension("avi"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension("png"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension("txt"));
+        Assert.False(SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(""));
+    }
+
+    [Fact]
+    public void VideoPreviewHelper_ParsesFfprobeAndComputesSampleTimestamps()
+    {
+        var meta = SharpExplorer.Core.Cache.VideoPreviewHelper.ParseFfprobeKeyValue(
+            "codec_name=h264\nwidth=1920\nheight=1080\nduration=100.000000\n");
+        Assert.Equal("h264", meta.Codec);
+        Assert.Equal(1920, meta.Width);
+        Assert.Equal(1080, meta.Height);
+        Assert.Equal(100.0, meta.DurationSeconds, precision: 3);
+
+        var ts = SharpExplorer.Core.Cache.VideoPreviewHelper.ComputeSampleTimestamps(
+            100.0, SharpExplorer.Core.Cache.VideoPreviewHelper.DefaultSamplePercents);
+        Assert.Equal([20.0, 40.0, 60.0, 80.0], ts);
+
+        var fallback = SharpExplorer.Core.Cache.VideoPreviewHelper.ComputeSampleTimestamps(
+            0.0, SharpExplorer.Core.Cache.VideoPreviewHelper.DefaultSamplePercents);
+        Assert.Equal([2.0, 10.0, 30.0, 60.0], fallback);
+
+        Assert.Equal("01:25", SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(85));
+        Assert.Equal("01:02:03", SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(3723));
+    }
 }

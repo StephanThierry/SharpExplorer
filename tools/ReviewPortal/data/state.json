@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "Docked resizable Preview Pane (Alt+P), % Folder Size Columns icon (auto-switches to Details), distinct Dual Pane & Preview icons, and wrapped filenames in hover details popup (45/45 tests, 20 PNGs, NativeAOT 19.10 MB verified)",
-  "lastUpdatedUtc": "2026-12-25T18:41:30+00:00",
+  "currentTask": "Progressive video preview screenshots (20%, 40%, 60%, 80% via ffmpeg/ffprobe) inside Preview Pane with persistent disk cache (47/47 tests, NativeAOT verified)",
+  "lastUpdatedUtc": "2026-12-25T18:48:20+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -48,7 +48,7 @@
     },
     "tests": {
       "status": "pass",
-      "detail": "45 / 45 passed in 148 ms (SharpExplorer.Core.Tests, incl. ShowPreviewPane, LargeThumbnailScale, Win32 errors)"
+      "detail": "47 / 47 passed in 255 ms (SharpExplorer.Core.Tests, incl. video extension \u0026 ffprobe/timestamp helpers)"
     },
     "allocBudget": {
       "status": "pass",
@@ -157,7 +157,7 @@
     {
       "id": "m3-list-view",
       "file": "m3-list-view.png",
-      "title": "Multi-Column List View (Ctrl+2)",
+      "title": "Multi-Column List View (Ctrl\u002B2)",
       "caption": "Compact multi-column List view with proportional 16px icons, sizes, pending markers, and active List icon in the 5-icon view switcher.",
       "milestone": "M3",
       "capturedAtUtc": "2026-12-25T16:42:34+00:00"
@@ -229,7 +229,7 @@
     {
       "id": "m5-preview-pane",
       "file": "m5-preview-pane.png",
-      "title": "Docked Preview Pane (Alt+P) \u0026 Distinct Toolbar Icons",
+      "title": "Docked Preview Pane (Alt\u002BP) \u0026 Distinct Toolbar Icons",
       "caption": "Resizable right-docked Preview Pane with live off-thread image, text (wrapped), folder peek, and metadata previews, plus upgraded % Size, twin-list Dual Pane, and eye Preview Pane icons.",
       "milestone": "M5",
       "capturedAtUtc": "2026-12-25T18:40:37+00:00"
@@ -358,6 +358,7 @@
           "tradeoff": "Ultra-quiet chrome that lets file thumbnails and content pop"
         }
       ],
+      "allowMultiple": false,
       "status": "answered",
       "userAnswer": "Steel Blue accent \u002B Compact 28px rows (Active Default)",
       "createdAtUtc": "2026-12-25T15:27:24.2613647+00:00",
@@ -413,10 +414,11 @@
           "tradeoff": "Zero row-background noise in busy folders"
         }
       ],
+      "allowMultiple": false,
       "status": "answered",
       "userAnswer": "Full-row red tint \u002B clock for queued delete \u0026 grey ghost row \u002B clock for queued arrival",
       "createdAtUtc": "2026-12-25T16:02:00+00:00",
-      "answeredAtUtc": "2026-12-25T16:20:49.5440484+00:00"
+      "answeredAtUtc": "2026-12-25T18:48:08.8075595+00:00"
     },
     {
       "id": "q-dual-pane-default",
@@ -463,6 +465,7 @@
           "tradeoff": "Uses horizontal space automatically without pressing F3"
         }
       ],
+      "allowMultiple": false,
       "status": "answered",
       "userAnswer": "Single-pane start \u002B F3 toggle \u002B F5/F6 active when split",
       "createdAtUtc": "2026-12-25T16:02:00+00:00",
@@ -472,7 +475,6 @@
       "id": "q-m5-utilities",
       "title": "Milestone 5 Optional Utilities Priority",
       "context": "Milestone 5 lists optional utilities (FTP/SFTP, disk usage treemap, duplicate finder, file compare, checksum hashing, shelf/drop-stack, ACL editor, Git status badges). Select any combination of utilities you want prioritized:",
-      "allowMultiple": true,
       "activeDefault": "Checksum hashing \u002B File/Folder compare \u002B Git status badges first",
       "options": [
         "Checksum hashing \u002B Compare \u002B Git badges (Active Default)",
@@ -523,6 +525,7 @@
           "tradeoff": "Smallest NativeAOT footprint, focus on raw speed \u0026 stability"
         }
       ],
+      "allowMultiple": true,
       "status": "open",
       "createdAtUtc": "2026-12-25T15:27:24.2613848+00:00"
     }
@@ -530,9 +533,24 @@
   "comments": [],
   "activity": [
     {
+      "utc": "2026-12-25T18:48:20+00:00",
+      "kind": "agent",
+      "message": "Added progressive video preview screenshots (20%, 40%, 60%, 80% via ffprobe/ffmpeg) in the Preview Pane with persistent video-thumbs disk cache and live metadata (Duration, resolution, codec); 47/47 tests, NativeAOT published cleanly."
+    },
+    {
+      "utc": "2026-12-25T18:48:08.8075599+00:00",
+      "kind": "user",
+      "message": "Answered question [q-pending-overlays]: Full-row red tint \u002B clock for queued delete \u0026 grey ghost row \u002B clock for queued arrival"
+    },
+    {
+      "utc": "2026-12-25T18:47:57.5795405+00:00",
+      "kind": "user",
+      "message": "Answered question [q-pending-overlays]: Full-row red tint \u002B clock for queued delete \u0026 grey ghost row \u002B clock for queued arrival"
+    },
+    {
       "utc": "2026-12-25T18:41:30+00:00",
       "kind": "agent",
-      "message": "Added docked resizable Preview Pane (Alt+P) for images, wrapped text, and folder peeks; upgraded Folder Size Columns icon (bars + % + auto-switch to Details); made Dual Pane & Preview Pane icons distinct; wrapped full filenames in hover details popup (45/45 tests, 20 PNGs, NativeAOT 19.10 MB exe)."
+      "message": "Added docked resizable Preview Pane (Alt\u002BP) for images, wrapped text, and folder peeks; upgraded Folder Size Columns icon (bars \u002B % \u002B auto-switch to Details); made Dual Pane \u0026 Preview Pane icons distinct; wrapped full filenames in hover details popup (45/45 tests, 20 PNGs, NativeAOT 19.10 MB exe)."
     },
     {
       "utc": "2026-12-25T17:37:00+00:00",
@@ -552,17 +570,17 @@
     {
       "utc": "2026-12-25T17:02:30+00:00",
       "kind": "agent",
-      "message": "Added seamless integrated titlebar with wide active/inactive tabs, crisp flat vector toolbar icons, persistent PINNED sidebar section (Ctrl+D), draggable Details column dividers, and draggable Sidebar/Dual-Pane GridSplitters."
+      "message": "Added seamless integrated titlebar with wide active/inactive tabs, crisp flat vector toolbar icons, persistent PINNED sidebar section (Ctrl\u002BD), draggable Details column dividers, and draggable Sidebar/Dual-Pane GridSplitters."
     },
     {
       "utc": "2026-12-25T16:44:00+00:00",
       "kind": "agent",
-      "message": "Created Explorer folder # icon (ICO/PNG), fixed System/Light drive-card palette \u0026 scrollbar margin, and added segmented 5-icon View Switcher (Details, List, Grid S/M/L + Ctrl+1..5) and multi-column List view. NativeAOT republished (18.56 MB exe, 15 PNGs)."
+      "message": "Created Explorer folder # icon (ICO/PNG), fixed System/Light drive-card palette \u0026 scrollbar margin, and added segmented 5-icon View Switcher (Details, List, Grid S/M/L \u002B Ctrl\u002B1..5) and multi-column List view. NativeAOT republished (18.56 MB exe, 15 PNGs)."
     },
     {
       "utc": "2026-12-25T16:28:30+00:00",
       "kind": "agent",
-      "message": "Refreshed all 4 Review Portal screens: uncropped full-window screenshots, Overview Latest Desktop Screens strip, Interactive Demo Drive Cards + proportional SVG Grid (S/M/L), Captures milestone filter, live captureVersion cache-busting, and added m3-grid-medium.png (14 PNGs total)."
+      "message": "Refreshed all 4 Review Portal screens: uncropped full-window screenshots, Overview Latest Desktop Screens strip, Interactive Demo Drive Cards \u002B proportional SVG Grid (S/M/L), Captures milestone filter, live captureVersion cache-busting, and added m3-grid-medium.png (14 PNGs total)."
     },
     {
       "utc": "2026-12-25T16:24:00+00:00",

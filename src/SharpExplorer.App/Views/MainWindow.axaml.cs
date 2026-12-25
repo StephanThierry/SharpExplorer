@@ -49,6 +49,9 @@ public sealed partial class MainWindow : Window
     private bool _previewPaneOpen;
     private CancellationTokenSource? _previewPaneCts;
     private Bitmap? _previewPaneBitmap;
+    private readonly VideoPreviewService _videoPreview = new();
+    private readonly List<Bitmap> _previewPaneVideoBitmaps = [];
+    private readonly List<Image> _previewPaneVideoImages = [];
     private (List<string> Paths, bool IsCut)? _clipboard;
 
     private CancellationTokenSource? _listCts;
@@ -262,6 +265,7 @@ public sealed partial class MainWindow : Window
             HideHoverDetails();
             CancelPreviewPaneLoad();
             DisposePreviewPaneBitmap();
+            _videoPreview.Dispose();
             StopIntegratedSizeScan();
             _thumbnails?.Dispose();
             _watcher?.Dispose();
@@ -2526,6 +2530,14 @@ public sealed partial class MainWindow : Window
         PreviewPaneImage.Source = null;
         _previewPaneBitmap?.Dispose();
         _previewPaneBitmap = null;
+
+        for (int i = 0; i < _previewPaneVideoImages.Count; i++)
+            _previewPaneVideoImages[i].Source = null;
+        _previewPaneVideoImages.Clear();
+        PreviewPaneVideoHost.Children.Clear();
+        for (int i = 0; i < _previewPaneVideoBitmaps.Count; i++)
+            _previewPaneVideoBitmaps[i].Dispose();
+        _previewPaneVideoBitmaps.Clear();
     }
 
     private void TogglePreviewPane(bool? forceState = null)
@@ -2597,6 +2609,7 @@ public sealed partial class MainWindow : Window
         DisposePreviewPaneBitmap();
         PreviewPaneImage.IsVisible = false;
         PreviewPaneTextScroll.IsVisible = false;
+        PreviewPaneVideoScroll.IsVisible = false;
         PreviewPanePlaceholder.Text = message;
         PreviewPanePlaceholder.IsVisible = !string.IsNullOrEmpty(message);
         PreviewPaneTitle.Text = title;
@@ -2698,6 +2711,7 @@ public sealed partial class MainWindow : Window
                     DisposePreviewPaneBitmap();
                     PreviewPaneImage.IsVisible = false;
                     PreviewPanePlaceholder.IsVisible = false;
+                    PreviewPaneVideoScroll.IsVisible = false;
                     PreviewPaneText.Text = body;
                     PreviewPaneTextScroll.IsVisible = true;
                 });
@@ -2749,6 +2763,7 @@ public sealed partial class MainWindow : Window
                         PreviewPaneImage.Source = bmp;
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
                         PreviewPaneImage.IsVisible = true;
                     }
                     else
@@ -2759,6 +2774,194 @@ public sealed partial class MainWindow : Window
                         PreviewPanePlaceholder.IsVisible = true;
                     }
                 });
+            }, ct);
+            return;
+        }
+
+        if (SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(ext))
+        {
+            if (!_videoPreview.IsAvailable)
+            {
+                ShowPreviewPlaceholder(name, subtitle, "Install FFmpeg to enable video screenshot previews.", isDirectory: false, meta);
+                return;
+            }
+
+            PreviewPaneIcon.Data = Geometry.Parse("M18 4l2 4h-3l-2-4h-2l2 4h-3l-2-4H8l2 4H7L5 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V4h-4z");
+            PreviewPaneIcon.Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#A78BFA" : "#7C3AED"));
+
+            var percents = SharpExplorer.Core.Cache.VideoPreviewHelper.DefaultSamplePercents;
+            var cardImages = new Image[percents.Length];
+            var cardStatuses = new TextBlock[percents.Length];
+            var cardBadges = new TextBlock[percents.Length];
+
+            var surfaceBrush = AppDialogs.ResolveThemeBrush("SeSurface", this);
+            var borderBrush = AppDialogs.ResolveThemeBrush("SeBorder", this);
+            var mutedBrush = AppDialogs.ResolveThemeBrush("SeMuted", this);
+            var badgeBg = new SolidColorBrush(Color.Parse("#CC0B1018"));
+            var badgeFg = new SolidColorBrush(Color.Parse("#F1F5F9"));
+
+            PreviewPanePlaceholder.IsVisible = false;
+            PreviewPaneImage.IsVisible = false;
+            PreviewPaneTextScroll.IsVisible = false;
+            PreviewPaneVideoHost.Children.Clear();
+
+            for (int i = 0; i < percents.Length; i++)
+            {
+                int pct = percents[i];
+                var status = new TextBlock
+                {
+                    Text = $"Capturing {pct}%…",
+                    FontSize = 11.2,
+                    Foreground = mutedBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var img = new Image
+                {
+                    IsVisible = false,
+                    Stretch = Stretch.Uniform,
+                    HorizontalAlignment = HorizontalAlignment.Stretch,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                var badgeText = new TextBlock
+                {
+                    Text = $"{pct}%",
+                    FontFamily = new FontFamily("Consolas"),
+                    FontSize = 10.5,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = badgeFg
+                };
+                var badge = new Border
+                {
+                    Background = badgeBg,
+                    CornerRadius = new CornerRadius(4),
+                    Padding = new Thickness(6, 2),
+                    Margin = new Thickness(0, 0, 7, 7),
+                    HorizontalAlignment = HorizontalAlignment.Right,
+                    VerticalAlignment = VerticalAlignment.Bottom,
+                    Child = badgeText
+                };
+
+                var cardGrid = new Grid { MinHeight = 132 };
+                cardGrid.Children.Add(status);
+                cardGrid.Children.Add(img);
+                cardGrid.Children.Add(badge);
+
+                var card = new Border
+                {
+                    Background = surfaceBrush,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(7),
+                    ClipToBounds = true,
+                    Child = cardGrid
+                };
+
+                cardImages[i] = img;
+                cardStatuses[i] = status;
+                cardBadges[i] = badgeText;
+                _previewPaneVideoImages.Add(img);
+                PreviewPaneVideoHost.Children.Add(card);
+            }
+
+            PreviewPaneVideoScroll.IsVisible = true;
+            long modTicks = entry.ModifiedUtcTicks;
+            var baseMeta = meta.ToList();
+
+            _ = Task.Run(async () =>
+            {
+                var probed = await _videoPreview.ProbeMetadataAsync(fullPath, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
+
+                double duration = probed?.DurationSeconds ?? 0;
+                var timestamps = SharpExplorer.Core.Cache.VideoPreviewHelper.ComputeSampleTimestamps(duration, percents);
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested || !_previewPaneOpen) return;
+                    if (probed is { } vm)
+                    {
+                        var enriched = new List<(string, string, bool)>(baseMeta.Count + 2);
+                        if (vm.DurationSeconds > 0)
+                            enriched.Add(("Duration", SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(vm.DurationSeconds), true));
+                        if (vm.Width > 0 && vm.Height > 0)
+                        {
+                            string vidDesc = string.IsNullOrEmpty(vm.Codec)
+                                ? $"{vm.Width}×{vm.Height}"
+                                : $"{vm.Width}×{vm.Height} · {vm.Codec.ToUpperInvariant()}";
+                            enriched.Add(("Video", vidDesc, true));
+                        }
+                        enriched.AddRange(baseMeta);
+                        SetPreviewPaneMeta(enriched);
+                    }
+
+                    if (duration > 0)
+                    {
+                        for (int i = 0; i < percents.Length; i++)
+                        {
+                            string ts = SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(timestamps[i]);
+                            cardBadges[i].Text = $"{percents[i]}% · {ts}";
+                            if (cardStatuses[i].IsVisible && !cardImages[i].IsVisible)
+                                cardStatuses[i].Text = $"Capturing {percents[i]}% · {ts}…";
+                        }
+                    }
+                });
+
+                var frameTasks = new Task[percents.Length];
+                for (int i = 0; i < percents.Length; i++)
+                {
+                    int slot = i;
+                    int pct = percents[slot];
+                    double tsSec = timestamps[slot];
+                    frameTasks[slot] = Task.Run(async () =>
+                    {
+                        byte[]? jpeg = await _videoPreview.ExtractFrameJpegAsync(fullPath, modTicks, pct, tsSec, ct).ConfigureAwait(false);
+                        if (ct.IsCancellationRequested) return;
+
+                        Bitmap? bmp = null;
+                        if (jpeg is { Length: > 0 })
+                        {
+                            try
+                            {
+                                using var ms = new MemoryStream(jpeg, writable: false);
+                                bmp = new Bitmap(ms);
+                            }
+                            catch
+                            {
+                                bmp = null;
+                            }
+                        }
+
+                        if (ct.IsCancellationRequested)
+                        {
+                            bmp?.Dispose();
+                            return;
+                        }
+
+                        Dispatcher.UIThread.Post(() =>
+                        {
+                            if (ct.IsCancellationRequested || !_previewPaneOpen)
+                            {
+                                bmp?.Dispose();
+                                return;
+                            }
+
+                            if (bmp is not null)
+                            {
+                                _previewPaneVideoBitmaps.Add(bmp);
+                                cardImages[slot].Source = bmp;
+                                cardImages[slot].IsVisible = true;
+                                cardStatuses[slot].IsVisible = false;
+                            }
+                            else
+                            {
+                                cardStatuses[slot].Text = "Frame unavailable";
+                            }
+                        });
+                    }, ct);
+                }
+
+                await Task.WhenAll(frameTasks).ConfigureAwait(false);
             }, ct);
             return;
         }

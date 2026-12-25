@@ -266,6 +266,13 @@
                            Foreground="{DynamicResource SeText}"
                            TextWrapping="Wrap" />
               </ScrollViewer>
+              <ScrollViewer x:Name="PreviewPaneVideoScroll"
+                            IsVisible="False"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto"
+                            Padding="10">
+                <StackPanel x:Name="PreviewPaneVideoHost" Spacing="10" />
+              </ScrollViewer>
             </Grid>
           </Border>
         </DockPanel>

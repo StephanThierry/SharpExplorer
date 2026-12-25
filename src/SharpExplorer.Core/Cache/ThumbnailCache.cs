@@ -35,6 +35,15 @@ public sealed class ThumbnailCache
             "jpg" or "jpeg" or "png" or "webp" or "bmp" or "gif" or "ico" or "jfif";
     }
 
+    public static bool IsSupportedVideoExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return false;
+        return ext.TrimStart('.').ToLowerInvariant() is
+            "mp4" or "mkv" or "mov" or "avi" or "webm" or "wmv" or "m4v"
+            or "mpg" or "mpeg" or "ts" or "m2ts" or "mts" or "flv" or "3gp"
+            or "ogv" or "vob" or "asf";
+    }
+
     public static ulong ComputeKey(string fullPath, long modifiedUtcTicks, int pixelSize)
     {
         // FNV-1a 64-bit hash
