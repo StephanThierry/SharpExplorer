@@ -4,14 +4,55 @@
              RequestedThemeVariant="Dark">
   <Application.Styles>
     <FluentTheme />
+    <Style Selector="Button.icon-btn">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="BorderThickness" Value="0" />
+      <Setter Property="Padding" Value="0" />
+      <Setter Property="CornerRadius" Value="6" />
+      <Setter Property="HorizontalContentAlignment" Value="Center" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+    <Style Selector="Button.icon-btn:pointerover /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SeIconHover}" />
+    </Style>
+    <Style Selector="Button.icon-btn:pressed /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="{DynamicResource SeAccentBg}" />
+    </Style>
+    <Style Selector="Button.icon-btn:disabled">
+      <Setter Property="Opacity" Value="0.34" />
+    </Style>
+    <Style Selector="Button.icon-btn:disabled /template/ ContentPresenter#PART_ContentPresenter">
+      <Setter Property="Background" Value="Transparent" />
+    </Style>
+    <Style Selector="GridSplitter.pane-splitter">
+      <Setter Property="Background" Value="Transparent" />
+      <Setter Property="Template">
+        <ControlTemplate>
+          <Border Background="Transparent" Cursor="SizeWestEast">
+            <Border Width="1" HorizontalAlignment="Center" Background="{DynamicResource SeBorder}" />
+          </Border>
+        </ControlTemplate>
+      </Setter>
+    </Style>
+    <Style Selector="GridSplitter.pane-splitter:pointerover /template/ Border">
+      <Setter Property="Background" Value="{DynamicResource SeAccent}" />
+    </Style>
+    <Style Selector="Button.tab-btn">
+      <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+      <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
   </Application.Styles>
   <Application.Resources>
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
+          <SolidColorBrush x:Key="SeChrome" Color="#0A0D12" />
           <SolidColorBrush x:Key="SeBg" Color="#0E1116" />
           <SolidColorBrush x:Key="SeSurface" Color="#161B22" />
           <SolidColorBrush x:Key="SeSurface2" Color="#1E2530" />
+          <SolidColorBrush x:Key="SeTabInactive" Color="#121720" />
+          <SolidColorBrush x:Key="SeTabBorder" Color="#26303F" />
+          <SolidColorBrush x:Key="SeIconHover" Color="#232D3B" />
           <SolidColorBrush x:Key="SeBorder" Color="#2C3542" />
           <SolidColorBrush x:Key="SeText" Color="#E6EDF3" />
           <SolidColorBrush x:Key="SeMuted" Color="#8B96A5" />
@@ -21,9 +62,13 @@
           <SolidColorBrush x:Key="SeDangerTint" Color="#332024" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
+          <SolidColorBrush x:Key="SeChrome" Color="#E6ECF3" />
           <SolidColorBrush x:Key="SeBg" Color="#F4F6F9" />
           <SolidColorBrush x:Key="SeSurface" Color="#FFFFFF" />
           <SolidColorBrush x:Key="SeSurface2" Color="#ECEFF4" />
+          <SolidColorBrush x:Key="SeTabInactive" Color="#D8E1EC" />
+          <SolidColorBrush x:Key="SeTabBorder" Color="#C4CFDE" />
+          <SolidColorBrush x:Key="SeIconHover" Color="#E2E8F0" />
           <SolidColorBrush x:Key="SeBorder" Color="#D2D9E2" />
           <SolidColorBrush x:Key="SeText" Color="#18202B" />
           <SolidColorBrush x:Key="SeMuted" Color="#5B6675" />

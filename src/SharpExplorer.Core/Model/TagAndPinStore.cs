@@ -99,6 +99,26 @@ public sealed class TagAndPinStore
         _pins.Add(new PinEntry(path, customLabel));
     }
 
+    public bool IsPinned(string path)
+    {
+        string norm = Normalize(path);
+        return _pins.Any(p => Normalize(p.Path).Equals(norm, StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool RemovePin(string path)
+    {
+        string norm = Normalize(path);
+        for (int i = 0; i < _pins.Count; i++)
+        {
+            if (Normalize(_pins[i].Path).Equals(norm, StringComparison.OrdinalIgnoreCase))
+            {
+                _pins.RemoveAt(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>Returns display labels for pins, appending `(Parent)` whenever two pins share a base name.</summary>
     public List<(string Path, string DisplayLabel)> GetDisambiguatedPins()
     {

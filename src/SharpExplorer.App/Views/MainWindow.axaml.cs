@@ -37,6 +37,7 @@ public sealed partial class MainWindow : Window
     private IReadOnlyList<DriveModel> _drives = [];
     private readonly OperationQueue _queue = new();
     private readonly UndoStack _undo = new();
+    private readonly TagAndPinStore _pins = new();
     private readonly FastCopyEngine _copyEngine = new();
     private readonly TabState _secondaryTab = new() { Title = "Secondary" };
     private bool _dualPaneOpen;
@@ -79,8 +80,12 @@ public sealed partial class MainWindow : Window
 
         WireEvents();
         UpdateViewButtonsState();
+        UpdateToolbarIcons();
         SeedHistory();
+        foreach (var p in settings.PinnedFolders)
+            _pins.AddPin(p);
         BuildQuickAccess();
+        RenderPins();
 
         ActualThemeVariantChanged += (_, _) =>
         {
@@ -117,6 +122,7 @@ public sealed partial class MainWindow : Window
         };
         DualPaneButton.Click += (_, _) => ToggleDualPane();
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
+        PinCurrentButton.Click += (_, _) => PinCurrentFolder();
         SettingsButton.Click += async (_, _) => await OpenSettingsAsync();
         ThemeButton.Click += (_, _) => ToggleTheme();
         StatusCenterButton.Click += (_, _) =>
@@ -168,12 +174,30 @@ public sealed partial class MainWindow : Window
 
         KeyDown += OnWindowKeyDown;
         AddHandler(PointerPressedEvent, OnWindowPointerPressedTunnel, RoutingStrategies.Tunnel, handledEventsToo: true);
+        TitleBarBorder.PointerPressed += OnTitleBarPointerPressed;
         Deactivated += (_, _) => DismissSuggestions();
         Closed += (_, _) =>
         {
             _watcher?.Dispose();
             _watcher = null;
         };
+    }
+
+    private void OnTitleBarPointerPressed(object? sender, PointerPressedEventArgs e)
+    {
+        if (IsInsideControl(e.Source, TabsHost) || IsInsideControl(e.Source, NewTabButton))
+            return;
+
+        if (!e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+            return;
+
+        if (e.ClickCount >= 2)
+        {
+            WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+            return;
+        }
+
+        BeginMoveDrag(e);
     }
 
     private static bool IsInsideControl(object? source, Visual container)
@@ -272,12 +296,14 @@ public sealed partial class MainWindow : Window
     {
         _dualPaneOpen = !_dualPaneOpen;
         SecondaryPaneBorder.IsVisible = _dualPaneOpen;
+        DualPaneSplitter.IsVisible = _dualPaneOpen;
         PanesHost.ColumnDefinitions = _dualPaneOpen
-            ? new ColumnDefinitions("*,1,*")
+            ? new ColumnDefinitions("*,5,*")
             : new ColumnDefinitions("*,0,0");
         SecondaryCanvas.IsDarkTheme = _isDark;
         if (_dualPaneOpen && string.IsNullOrEmpty(_secondaryTab.Path))
             _ = LoadSecondaryAsync(ActiveTab.Path);
+        UpdateToolbarIcons();
     }
 
     private async Task LoadSecondaryAsync(string path)
@@ -572,8 +598,150 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.IsDarkTheme = _isDark;
         RenderTabs();
         BuildQuickAccess();
+        RenderPins();
         RenderDrives();
         UpdateViewButtonsState();
+        UpdateToolbarIcons();
+    }
+
+    private void PinCurrentFolder()
+    {
+        string path = ActiveTab.Path;
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (_pins.IsPinned(path))
+        {
+            StatusMessage.Text = "Folder is already pinned.";
+            return;
+        }
+        _pins.AddPin(path);
+        _settings.PinnedFolders = _pins.Pins.Select(p => p.Path).ToList();
+        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+        RenderPins();
+        StatusMessage.Text = $"Pinned: {GetTabTitle(path)}";
+    }
+
+    private void RenderPins()
+    {
+        PinnedHost.Children.Clear();
+        var pins = _pins.GetDisambiguatedPins();
+        if (pins.Count == 0)
+        {
+            PinnedHost.Children.Add(new TextBlock
+            {
+                Text = "Pin folders with Ctrl+D",
+                FontSize = 11,
+                Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#6B7686" : "#64748B")),
+                Margin = new Thickness(8, 2, 0, 2)
+            });
+            return;
+        }
+
+        var textPrimary = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+        var pinAccent = new SolidColorBrush(Color.Parse(_isDark ? "#60A5FA" : "#2563EB"));
+        var closeBrush = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#5B6675"));
+
+        foreach (var (pinPath, label) in pins)
+        {
+            string capturedPath = pinPath;
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
+            row.Children.Add(new PathIcon
+            {
+                Data = Geometry.Parse("M16 12V4h1V2H7v2h1v8l-2 2v2h5.2v6h1.6v-6H18v-2l-2-2z"),
+                Width = 12,
+                Height = 12,
+                Foreground = pinAccent,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var txt = new TextBlock
+            {
+                Text = label,
+                FontSize = 12.2,
+                Foreground = textPrimary,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            Grid.SetColumn(txt, 2);
+            row.Children.Add(txt);
+
+            var unpin = new Border
+            {
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                Background = Brushes.Transparent,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new PathIcon
+                {
+                    Data = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
+                    Width = 8,
+                    Height = 8,
+                    Foreground = closeBrush,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center
+                }
+            };
+            ToolTip.SetTip(unpin, "Unpin folder");
+            unpin.PointerPressed += (_, e) =>
+            {
+                e.Handled = true;
+                if (_pins.RemovePin(capturedPath))
+                {
+                    _settings.PinnedFolders = _pins.Pins.Select(p => p.Path).ToList();
+                    if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+                    RenderPins();
+                }
+            };
+            Grid.SetColumn(unpin, 3);
+            row.Children.Add(unpin);
+
+            var btn = new Button
+            {
+                Content = row,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+                HorizontalContentAlignment = HorizontalAlignment.Stretch,
+                Padding = new Thickness(8, 4),
+                CornerRadius = new CornerRadius(6),
+                Background = Brushes.Transparent,
+            };
+            ToolTip.SetTip(btn, pinPath);
+            btn.Click += (_, _) => _ = NavigateToAsync(capturedPath, pushHistory: true);
+            PinnedHost.Children.Add(btn);
+        }
+    }
+
+    private void UpdateToolbarIcons()
+    {
+        var iconFg = new SolidColorBrush(Color.Parse(_isDark ? "#CBD5E1" : "#334155"));
+        var activeBg = new SolidColorBrush(Color.Parse(_isDark ? "#1D3557" : "#DBEAFE"));
+        var activeFg = new SolidColorBrush(Color.Parse(_isDark ? "#60A5FA" : "#2563EB"));
+
+        void SetIconFg(Button btn, IBrush fg)
+        {
+            if (btn.Content is PathIcon pi)
+                pi.Foreground = fg;
+        }
+
+        bool hasTab = _tabs.Count > 0;
+        BackButton.IsEnabled = hasTab && ActiveTab.BackStack.Count > 0;
+        ForwardButton.IsEnabled = hasTab && ActiveTab.ForwardStack.Count > 0;
+
+        SetIconFg(NewTabButton, iconFg);
+        SetIconFg(BackButton, iconFg);
+        SetIconFg(ForwardButton, iconFg);
+        SetIconFg(UpButton, iconFg);
+        SetIconFg(RefreshButton, iconFg);
+        SetIconFg(BulkRenameButton, iconFg);
+        SetIconFg(PinCurrentButton, iconFg);
+        SetIconFg(ThemeButton, iconFg);
+        SetIconFg(SettingsButton, iconFg);
+
+        DualPaneButton.Background = _dualPaneOpen ? activeBg : Brushes.Transparent;
+        SetIconFg(DualPaneButton, _dualPaneOpen ? activeFg : iconFg);
+
+        ThemeIcon.Data = Geometry.Parse(_isDark
+            ? "M6.76 4.84l-1.8-1.79-1.41 1.41 1.79 1.79 1.42-1.41zM4 10.5H1v2h3v-2zm9-9.95h-2V3.5h2V.55zm7.45 3.91l-1.41-1.41-1.79 1.79 1.41 1.41 1.79-1.79zm-3.21 13.7l1.79 1.8 1.41-1.41-1.8-1.79-1.4 1.4zM20 10.5v2h3v-2h-3zm-8-5c-3.31 0-6 2.69-6 6s2.69 6 6 6 6-2.69 6-6-2.69-6-6-6zm-1 16.95h2V19.5h-2v2.95zm-7.45-3.91l1.41 1.41 1.79-1.8-1.41-1.41-1.79 1.8z"
+            : "M12 3a9 9 0 1 0 9 9c0-.46-.04-.92-.1-1.36a5.389 5.389 0 0 1-4.4 2.26 5.403 5.403 0 0 1-3.14-9.8c-.44-.06-.9-.1-1.36-.1z");
     }
 
     private void SetViewSelection(ViewMode mode, ThumbnailSize? thumbSize = null)
@@ -649,55 +817,86 @@ public sealed partial class MainWindow : Window
     private void RenderTabs()
     {
         TabsHost.Children.Clear();
+        var activeBg = new SolidColorBrush(Color.Parse(_isDark ? "#161B22" : "#FFFFFF"));
+        var inactiveBg = new SolidColorBrush(Color.Parse(_isDark ? "#121720" : "#D8E1EC"));
+        var activeBorder = new SolidColorBrush(Color.Parse(_isDark ? "#2C3542" : "#CBD5E1"));
+        var inactiveBorder = new SolidColorBrush(Color.Parse(_isDark ? "#232C3A" : "#C4CFDE"));
+        var activeText = new SolidColorBrush(Color.Parse(_isDark ? "#E6EDF3" : "#18202B"));
+        var inactiveText = new SolidColorBrush(Color.Parse(_isDark ? "#9CA7B7" : "#3B4654"));
+        var folderBrush = new SolidColorBrush(Color.Parse(_isDark ? "#F5B942" : "#D98A16"));
+        var closeBrush = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#5B6675"));
+
         for (int i = 0; i < _tabs.Count; i++)
         {
             int idx = i;
             bool active = i == _activeTabIndex;
-            var btn = new Button
+
+            var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
+            inner.Children.Add(new PathIcon
             {
-                Padding = new Thickness(12, 4, 10, 4),
-                CornerRadius = new CornerRadius(7, 7, 0, 0),
-                FontSize = 12,
-                FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
-                BorderThickness = active ? new Thickness(1, 2, 1, 0) : new Thickness(0),
-                BorderBrush = active
-                    ? (IBrush?)Application.Current?.Resources["SeAccent"]
-                    : Brushes.Transparent,
-                Background = active
-                    ? (IBrush?)Application.Current?.Resources["SeBg"]
-                    : Brushes.Transparent,
-                Content = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 8,
-                    Children =
-                    {
-                        new TextBlock
-                        {
-                            Text = _tabs[i].Title,
-                            MaxWidth = 150,
-                            TextTrimming = TextTrimming.CharacterEllipsis,
-                            VerticalAlignment = VerticalAlignment.Center
-                        }
-                    }
-                }
+                Data = Geometry.Parse("M10 4H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"),
+                Width = 14,
+                Height = 14,
+                Foreground = folderBrush,
+                Opacity = active ? 1.0 : 0.78,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+
+            var titleText = new TextBlock
+            {
+                Text = _tabs[i].Title,
+                FontSize = 12.2,
+                FontWeight = active ? FontWeight.SemiBold : FontWeight.Medium,
+                Foreground = active ? activeText : inactiveText,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+                VerticalAlignment = VerticalAlignment.Center
             };
+            Grid.SetColumn(titleText, 2);
+            inner.Children.Add(titleText);
+
             if (_tabs.Count > 1)
             {
-                var closeBtn = new TextBlock
+                var closeIcon = new Border
                 {
-                    Text = "×",
-                    FontSize = 12,
-                    Opacity = 0.7,
-                    VerticalAlignment = VerticalAlignment.Center
+                    Width = 18,
+                    Height = 18,
+                    CornerRadius = new CornerRadius(4),
+                    Margin = new Thickness(6, 0, 0, 0),
+                    Background = Brushes.Transparent,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Child = new PathIcon
+                    {
+                        Data = Geometry.Parse("M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"),
+                        Width = 9,
+                        Height = 9,
+                        Foreground = closeBrush,
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    }
                 };
-                closeBtn.PointerPressed += (_, e) =>
+                closeIcon.PointerPressed += (_, e) =>
                 {
                     e.Handled = true;
                     CloseTab(idx);
                 };
-                ((StackPanel)btn.Content).Children.Add(closeBtn);
+                Grid.SetColumn(closeIcon, 3);
+                inner.Children.Add(closeIcon);
             }
+
+            var btn = new Button
+            {
+                Classes = { "tab-btn" },
+                MinWidth = 156,
+                MaxWidth = 240,
+                Height = active ? 34 : 31,
+                Margin = active ? new Thickness(0, 0, 0, -1) : new Thickness(0, 3, 0, 0),
+                Padding = new Thickness(11, 0, 7, 0),
+                CornerRadius = new CornerRadius(8, 8, 0, 0),
+                BorderThickness = new Thickness(1, active ? 1.5 : 1, 1, 0),
+                BorderBrush = active ? activeBorder : inactiveBorder,
+                Background = active ? activeBg : inactiveBg,
+                Content = inner
+            };
             btn.Click += (_, _) =>
             {
                 _activeTabIndex = idx;
@@ -994,6 +1193,7 @@ public sealed partial class MainWindow : Window
         FilterBox.Text = tab.Filter.Query;
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
+        UpdateToolbarIcons();
     }
 
     private async Task NavigateToAsync(string path, bool pushHistory)
@@ -1052,6 +1252,7 @@ public sealed partial class MainWindow : Window
             StatusMessage.Text = "";
             AttachWatcher(normalized);
             UpdateStatusBar();
+            UpdateToolbarIcons();
             if (!_demoMode)
                 _ = RefreshGitBadgesAsync(normalized);
         });
@@ -1309,6 +1510,7 @@ public sealed partial class MainWindow : Window
         tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
         UpdateStatusBar();
+        UpdateToolbarIcons();
     }
 
     private void OnColumnHeaderClicked(SortKey key, bool shiftHeld)
@@ -1485,6 +1687,11 @@ public sealed partial class MainWindow : Window
             ToggleQuickPreview();
             e.Handled = true;
         }
+        else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D)
+        {
+            PinCurrentFolder();
+            e.Handled = true;
+        }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.D1)
         {
             SetViewSelection(ViewMode.Details);
@@ -1652,28 +1859,32 @@ public sealed partial class MainWindow : Window
         UpdateStatusBar();
         StatusMessage.Text = "Demo fixture · Live virtualized Skia canvas";
 
+        // Add a second inactive tab and demo pins so screenshots showcase wide tabs + PINNED section
+        if (_tabs.Count < 2)
+        {
+            _tabs.Add(new TabState { Title = "Backups", Path = @"E:\Archive\Backups" });
+            _activeTabIndex = 0;
+        }
+        tab.BackStack.Add(@"D:\Projects");
+        _pins.AddPin(@"D:\Projects\SharpExplorer");
+        _pins.AddPin(@"C:\Users\Demo\Documents\Specs");
+
         // 1. Dark Details capture
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
-        Canvas.IsDarkTheme = true;
-        BuildQuickAccess();
-        RenderDrives();
+        SyncThemeVisuals();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-dark.png"));
 
         // 2. Light Details capture
         _isDark = false;
         App.ApplyTheme(ThemePreference.Light);
-        Canvas.IsDarkTheme = false;
-        BuildQuickAccess();
-        RenderDrives();
+        SyncThemeVisuals();
         await PumpAndCaptureAsync(Path.Combine(outputDir, "m1-details-light.png"));
 
         // 3. Dark Address Bar Suggestions capture
         _isDark = true;
         App.ApplyTheme(ThemePreference.Dark);
-        Canvas.IsDarkTheme = true;
-        BuildQuickAccess();
-        RenderDrives();
+        SyncThemeVisuals();
         _suppressAddressChanged = true;
         AddressBox.Text = @"\\nas";
         _suppressAddressChanged = false;

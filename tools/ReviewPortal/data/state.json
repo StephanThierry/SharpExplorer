@@ -1,8 +1,8 @@
 {
   "projectName": "SharpExplorer",
   "currentMilestone": "Milestone 5 Complete \u2014 NativeAOT Release Verified",
-  "currentTask": "Added Explorer folder # icon, fixed System/Light drive-card palette & scrollbar margin, and added 5-icon View Switcher + multi-column List view (15 PNGs, 18.56 MB NativeAOT)",
-  "lastUpdatedUtc": "2026-12-25T16:44:00+00:00",
+  "currentTask": "Seamless integrated titlebar & wide tabs, vector toolbar icons, persistent PINNED sidebar section, and draggable column/pane dividers (32/32 tests, 15 PNGs, NativeAOT verified)",
+  "lastUpdatedUtc": "2026-12-25T17:02:30+00:00",
   "milestones": [
     {
       "id": "M0",
@@ -48,7 +48,7 @@
     },
     "tests": {
       "status": "pass",
-      "detail": "32 / 32 passed in 130 ms (SharpExplorer.Core.Tests)"
+      "detail": "32 / 32 passed in 356 ms (SharpExplorer.Core.Tests, incl. IsPinned/RemovePin)"
     },
     "allocBudget": {
       "status": "pass",
@@ -60,7 +60,7 @@
     },
     "nativeAot": {
       "status": "pass",
-      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.56 MB exe, 111.97 MB incl. PDBs); smoke test ExitCode=0, 15 PNGs"
+      "detail": "win-x64 NativeAOT published w/ embedded folder # icon (18.64 MB exe, 112.37 MB incl. PDBs); smoke test ExitCode=0, 15 PNGs"
     }
   },
   "commits": [
@@ -469,6 +469,11 @@
   ],
   "comments": [],
   "activity": [
+    {
+      "utc": "2026-12-25T17:02:30+00:00",
+      "kind": "agent",
+      "message": "Added seamless integrated titlebar with wide active/inactive tabs, crisp flat vector toolbar icons, persistent PINNED sidebar section (Ctrl+D), draggable Details column dividers, and draggable Sidebar/Dual-Pane GridSplitters."
+    },
     {
       "utc": "2026-12-25T16:44:00+00:00",
       "kind": "agent",

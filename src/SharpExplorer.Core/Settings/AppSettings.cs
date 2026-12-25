@@ -60,6 +60,7 @@ public sealed class AppSettings
     public ViewMode DefaultView { get; set; } = ViewMode.Details;
     public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> CopyDiskKinds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public List<string> PinnedFolders { get; set; } = [];
 
     public AppSettings Clone() => new()
     {
@@ -87,6 +88,7 @@ public sealed class AppSettings
         DefaultView = DefaultView,
         Aliases = new Dictionary<string, string>(Aliases, StringComparer.OrdinalIgnoreCase),
         CopyDiskKinds = new Dictionary<string, string>(CopyDiskKinds, StringComparer.OrdinalIgnoreCase),
+        PinnedFolders = [.. PinnedFolders],
     };
 }
 

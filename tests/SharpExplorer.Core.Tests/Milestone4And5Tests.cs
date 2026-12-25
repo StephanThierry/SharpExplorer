@@ -90,6 +90,10 @@ public sealed class Milestone4And5Tests
         var pins = store.GetDisambiguatedPins();
         Assert.Contains(pins, p => p.DisplayLabel == "Reports (work)");
         Assert.Contains(pins, p => p.DisplayLabel == "Reports (personal)");
+        Assert.True(store.IsPinned(@"C:\work\Reports\"));
+        Assert.True(store.RemovePin(@"C:\work\Reports"));
+        Assert.False(store.IsPinned(@"C:\work\Reports"));
+        Assert.False(store.RemovePin(@"C:\does\not\exist"));
 
         store.FollowMoveOrRename(@"C:\work\a.pdf", @"C:\archive\a.pdf");
         Assert.Contains("urgent", store.GetTags(@"C:\archive\a.pdf"));

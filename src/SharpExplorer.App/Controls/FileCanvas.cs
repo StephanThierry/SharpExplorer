@@ -50,6 +50,13 @@ public sealed class FileCanvas : Control
     private double _colTypeWidth = 110;
     private double _colSizeWidth = 100;
     private double _colModifiedWidth = 152;
+    private int _hoverDivider;
+    private int _resizeDivider;
+    private double _resizeStartX;
+    private double _resizeStartTypeW;
+    private double _resizeStartSizeW;
+    private double _resizeStartModW;
+    private readonly Cursor _resizeCursor = new(StandardCursorType.SizeWestEast);
 
     private readonly Typeface _typeface = new("Segoe UI");
     private readonly Typeface _typefaceBold = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
@@ -357,13 +364,14 @@ public sealed class FileCanvas : Control
 
         // Column X boundaries (responsive for narrow Dual Pane mode)
         double w = bounds.Width;
-        bool compact = w < 580;
-        double modW = compact ? 118 : _colModifiedWidth;
-        double sizeW = compact ? 76 : _colSizeWidth;
-        double typeW = compact ? 0 : _colTypeWidth;
-        double xMod = Math.Max(180, w - modW - 10);
-        double xSize = Math.Max(120, xMod - sizeW);
-        double xType = Math.Max(80, xSize - typeW);
+        var col = GetDetailsColumnLayout(w);
+        bool compact = col.Compact;
+        double typeW = col.TypeW;
+        double sizeW = col.SizeW;
+        double modW = col.ModW;
+        double xType = col.XType;
+        double xSize = col.XSize;
+        double xMod = col.XMod;
 
         // Grid Tiles View Mode
         if (IsGridMode)
@@ -391,6 +399,17 @@ public sealed class FileCanvas : Control
         if (!compact) DrawHeaderText(context, "Type", xType + 8, SortKey.Type, textBrush, accentBrush, mutedBrush);
         DrawHeaderText(context, "Size", xSize + 8, SortKey.Size, textBrush, accentBrush, mutedBrush);
         DrawHeaderText(context, "Modified", xMod + 8, SortKey.Modified, textBrush, accentBrush, mutedBrush);
+
+        // Draggable column header dividers
+        void DrawDivider(double x, int id)
+        {
+            bool active = _resizeDivider == id || _hoverDivider == id;
+            var pen = active ? new Pen(accentBrush, 2.0) : borderPen;
+            context.DrawLine(pen, new Point(x, 6), new Point(x, HeaderHeight - 6));
+        }
+        if (!compact) DrawDivider(xType, 1);
+        DrawDivider(xSize, 2);
+        DrawDivider(xMod, 3);
 
         // Virtualized row window
         double vp = GetViewportHeight();
@@ -872,10 +891,66 @@ public sealed class FileCanvas : Control
         return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
     }
 
+    private (bool Compact, double XType, double XSize, double XMod, double TypeW, double SizeW, double ModW) GetDetailsColumnLayout(double w)
+    {
+        bool compact = w < 580;
+        double modW = compact ? 118 : _colModifiedWidth;
+        double sizeW = compact ? 76 : _colSizeWidth;
+        double typeW = compact ? 0 : _colTypeWidth;
+        double xMod = Math.Max(180, w - modW - 10);
+        double xSize = Math.Max(120, xMod - sizeW);
+        double xType = Math.Max(80, xSize - typeW);
+        return (compact, xType, xSize, xMod, typeW, sizeW, modW);
+    }
+
+    private int HitTestHeaderDivider(Point pt)
+    {
+        if (IsGridMode || IsListMode || pt.Y < 0 || pt.Y > HeaderHeight) return 0;
+        var col = GetDetailsColumnLayout(Bounds.Width);
+        if (!col.Compact && Math.Abs(pt.X - col.XType) <= 6) return 1;
+        if (Math.Abs(pt.X - col.XSize) <= 6) return 2;
+        if (Math.Abs(pt.X - col.XMod) <= 6) return 3;
+        return 0;
+    }
+
     protected override void OnPointerMoved(PointerEventArgs e)
     {
         base.OnPointerMoved(e);
         var pt = e.GetPosition(this);
+
+        if (_resizeDivider != 0)
+        {
+            double dx = pt.X - _resizeStartX;
+            double maxTotal = Math.Max(260, Bounds.Width - 150);
+            if (_resizeDivider == 1)
+            {
+                double maxType = Math.Max(60, maxTotal - _resizeStartSizeW - _resizeStartModW);
+                _colTypeWidth = Math.Clamp(_resizeStartTypeW - dx, 60, maxType);
+            }
+            else if (_resizeDivider == 2)
+            {
+                double maxSize = Math.Max(60, maxTotal - _resizeStartTypeW - _resizeStartModW);
+                _colSizeWidth = Math.Clamp(_resizeStartSizeW - dx, 60, maxSize);
+            }
+            else if (_resizeDivider == 3)
+            {
+                double maxMod = Math.Max(90, maxTotal - _resizeStartTypeW - _resizeStartSizeW);
+                _colModifiedWidth = Math.Clamp(_resizeStartModW - dx, 90, maxMod);
+            }
+            Cursor = _resizeCursor;
+            InvalidateVisual();
+            e.Handled = true;
+            return;
+        }
+
+        int div = HitTestHeaderDivider(pt);
+        if (div != _hoverDivider)
+        {
+            _hoverDivider = div;
+            Cursor = div != 0 ? _resizeCursor : Cursor.Default;
+            InvalidateVisual();
+        }
+
         int next;
         if (IsGridMode)
         {
@@ -897,14 +972,48 @@ public sealed class FileCanvas : Control
         }
     }
 
+    protected override void OnPointerReleased(PointerReleasedEventArgs e)
+    {
+        base.OnPointerReleased(e);
+        if (_resizeDivider != 0)
+        {
+            _resizeDivider = 0;
+            e.Pointer.Capture(null);
+            _hoverDivider = HitTestHeaderDivider(e.GetPosition(this));
+            Cursor = _hoverDivider != 0 ? _resizeCursor : Cursor.Default;
+            InvalidateVisual();
+            e.Handled = true;
+        }
+    }
+
+    protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
+    {
+        base.OnPointerCaptureLost(e);
+        if (_resizeDivider != 0)
+        {
+            _resizeDivider = 0;
+            _hoverDivider = 0;
+            Cursor = Cursor.Default;
+            InvalidateVisual();
+        }
+    }
+
     protected override void OnPointerExited(PointerEventArgs e)
     {
         base.OnPointerExited(e);
+        bool dirty = false;
         if (_hoverIndex != -1)
         {
             _hoverIndex = -1;
-            InvalidateVisual();
+            dirty = true;
         }
+        if (_resizeDivider == 0 && _hoverDivider != 0)
+        {
+            _hoverDivider = 0;
+            Cursor = Cursor.Default;
+            dirty = true;
+        }
+        if (dirty) InvalidateVisual();
     }
 
     protected override void OnPointerPressed(PointerPressedEventArgs e)
@@ -931,14 +1040,25 @@ public sealed class FileCanvas : Control
 
         if (pt.Y < HeaderHeight)
         {
-            double w = Bounds.Width;
-            double xMod = Math.Max(220, w - _colModifiedWidth - 12);
-            double xSize = Math.Max(160, xMod - _colSizeWidth);
-            double xType = Math.Max(100, xSize - _colTypeWidth);
+            int div = HitTestHeaderDivider(pt);
+            if (div != 0)
+            {
+                _resizeDivider = div;
+                _resizeStartX = pt.X;
+                _resizeStartTypeW = _colTypeWidth;
+                _resizeStartSizeW = _colSizeWidth;
+                _resizeStartModW = _colModifiedWidth;
+                e.Pointer.Capture(this);
+                Cursor = _resizeCursor;
+                InvalidateVisual();
+                e.Handled = true;
+                return;
+            }
 
-            SortKey key = pt.X >= xMod ? SortKey.Modified
-                : pt.X >= xSize ? SortKey.Size
-                : pt.X >= xType ? SortKey.Type
+            var col = GetDetailsColumnLayout(Bounds.Width);
+            SortKey key = pt.X >= col.XMod ? SortKey.Modified
+                : pt.X >= col.XSize ? SortKey.Size
+                : (!col.Compact && pt.X >= col.XType) ? SortKey.Type
                 : SortKey.Name;
             ColumnHeaderClicked?.Invoke(key, e.KeyModifiers.HasFlag(KeyModifiers.Shift));
             return;
