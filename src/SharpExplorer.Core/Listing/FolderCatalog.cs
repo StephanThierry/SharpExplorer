@@ -298,6 +298,26 @@ public sealed class FolderCatalog
     public ReadOnlySpan<char> GetNameSpan(in Entry entry) => Arena.GetSpan(entry.NameOffset, entry.NameLength);
     public string GetNameString(in Entry entry) => Arena.GetString(entry.NameOffset, entry.NameLength);
 
+    /// <summary>
+    /// Case-insensitive wrap-around prefix search across visible items for incremental type-to-select.
+    /// Zero allocations.
+    /// </summary>
+    public int FindPrefixMatch(ReadOnlySpan<char> prefix, int startVisibleIndex = 0)
+    {
+        if (prefix.IsEmpty || _visibleCount == 0)
+            return -1;
+
+        int start = ((startVisibleIndex % _visibleCount) + _visibleCount) % _visibleCount;
+        for (int offset = 0; offset < _visibleCount; offset++)
+        {
+            int idx = (start + offset) % _visibleCount;
+            var name = GetNameSpan(in GetVisibleEntry(idx));
+            if (name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+                return idx;
+        }
+        return -1;
+    }
+
     public void Clear()
     {
         _count = 0;

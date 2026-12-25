@@ -185,6 +185,7 @@ public sealed partial class MainWindow : Window
         Canvas.ItemActivated += OnItemActivated;
         Canvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(Canvas, ActiveTab, isSecondary: false, idx, pt);
         Canvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(Canvas, ActiveTab, idx, pt);
+        Canvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
@@ -192,6 +193,7 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.SelectionChanged += _ => { _secondaryActive = true; UpdateStatusBar(); };
         SecondaryCanvas.ContextMenuRequested += (idx, pt) => ShowCanvasContextMenu(SecondaryCanvas, _secondaryTab, isSecondary: true, idx, pt);
         SecondaryCanvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(SecondaryCanvas, _secondaryTab, idx, pt);
+        SecondaryCanvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
         SecondaryCanvas.ItemActivated += idx => ActivateItem(_secondaryTab, isSecondary: true, idx);
 
         VerticalBar.ValueChanged += (_, e) =>
@@ -689,9 +691,18 @@ public sealed partial class MainWindow : Window
         var pinAccent = new SolidColorBrush(Color.Parse(_isDark ? "#60A5FA" : "#2563EB"));
         var closeBrush = new SolidColorBrush(Color.Parse(_isDark ? "#8B96A5" : "#5B6675"));
 
-        foreach (var (pinPath, label) in pins)
+        foreach (var (pinPath, rawLabel) in pins)
         {
             string capturedPath = pinPath;
+            string label = string.IsNullOrWhiteSpace(rawLabel) ? pinPath : rawLabel;
+            if (label.Length == 3 && char.IsAsciiLetter(label[0]) && label[1] == ':' && label[2] == '\\')
+            {
+                char letter = char.ToUpperInvariant(label[0]);
+                var drive = _drives.FirstOrDefault(d => char.ToUpperInvariant(d.Letter) == letter);
+                if (drive is not null && !string.IsNullOrWhiteSpace(drive.Label))
+                    label = $"{drive.Label} ({drive.Letter}:)";
+            }
+
             var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
             row.Children.Add(new PathIcon
             {
@@ -1056,6 +1067,7 @@ public sealed partial class MainWindow : Window
             {
                 _drives = drives;
                 RenderDrives();
+                RenderPins();
             });
         }
         catch
@@ -1472,6 +1484,7 @@ public sealed partial class MainWindow : Window
     private async Task NavigateToAsync(string path, bool pushHistory, string? selectFileName = null)
     {
         HideHoverDetails();
+        Canvas.ResetTypeAhead();
         if (string.IsNullOrWhiteSpace(path)) return;
         string normalized = AddressBarEngine.NormalizePath(path);
 
@@ -2037,7 +2050,7 @@ public sealed partial class MainWindow : Window
             QuickPreviewPanel.IsVisible = false;
             e.Handled = true;
         }
-        else if (e.Key == Key.Space && !AddressBox.IsFocused && !FilterBox.IsFocused)
+        else if (e.Key == Key.Space && !AddressBox.IsFocused && !FilterBox.IsFocused && !Canvas.IsTypeAheadActive && !SecondaryCanvas.IsTypeAheadActive)
         {
             ToggleQuickPreview();
             e.Handled = true;

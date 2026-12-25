@@ -2,7 +2,21 @@ namespace SharpExplorer.Core.Model;
 
 public sealed record PinEntry(string Path, string? CustomLabel = null)
 {
-    public string BaseName => CustomLabel ?? System.IO.Path.GetFileName(Path.TrimEnd('\\', '/'));
+    public string BaseName
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(CustomLabel))
+                return CustomLabel;
+            string trimmed = Path.TrimEnd('\\', '/');
+            string fileName = System.IO.Path.GetFileName(trimmed);
+            if (!string.IsNullOrEmpty(fileName))
+                return fileName;
+            if (trimmed.Length == 2 && trimmed[1] == ':')
+                return trimmed + "\\";
+            return string.IsNullOrEmpty(trimmed) ? Path : trimmed;
+        }
+    }
 }
 
 /// <summary>
@@ -133,7 +147,9 @@ public sealed class TagAndPinStore
             if (counts.TryGetValue(label, out int c) && c > 1)
             {
                 string? parent = System.IO.Path.GetDirectoryName(p.Path.TrimEnd('\\', '/'));
-                string parentName = string.IsNullOrEmpty(parent) ? "" : System.IO.Path.GetFileName(parent);
+                string parentName = string.IsNullOrEmpty(parent) ? "" : System.IO.Path.GetFileName(parent.TrimEnd('\\', '/'));
+                if (string.IsNullOrEmpty(parentName) && !string.IsNullOrEmpty(parent))
+                    parentName = parent.TrimEnd('\\', '/');
                 if (!string.IsNullOrEmpty(parentName))
                     label = $"{label} ({parentName})";
             }

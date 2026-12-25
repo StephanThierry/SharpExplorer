@@ -73,13 +73,26 @@ public sealed class FileCanvas : Control
     private readonly Typeface _typefaceBold = new("Segoe UI", FontStyle.Normal, FontWeight.SemiBold);
     private readonly Typeface _mono = new("Consolas");
 
+    private const long TypeAheadTimeoutMs = 900;
+    private string _typeAheadBuffer = "";
+    private long _typeAheadLastTickMs;
+
     public event Action<int>? SelectionChanged;
     public event Action<int>? ItemActivated;
     public event Action<int, Point>? ContextMenuRequested;
     public event Action<int, Point>? HoverChanged;
+    public event Action<string>? TypeAheadChanged;
     public event Action<SortKey, bool>? ColumnHeaderClicked;
 
     public Point LastHoverPoint { get; private set; }
+    public bool IsTypeAheadActive =>
+        _typeAheadBuffer.Length > 0 && Environment.TickCount64 - _typeAheadLastTickMs <= TypeAheadTimeoutMs;
+
+    public void ResetTypeAhead()
+    {
+        _typeAheadBuffer = "";
+        _typeAheadLastTickMs = 0;
+    }
     public event Action? NavigateUpRequested;
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
@@ -1408,10 +1421,80 @@ public sealed class FileCanvas : Control
             NavigateUpRequested?.Invoke();
             e.Handled = true;
         }
+        else if (e.Key == Key.Escape)
+        {
+            ResetTypeAhead();
+        }
         else if (e.Key == Key.Apps || (e.Key == Key.F10 && e.KeyModifiers.HasFlag(KeyModifiers.Shift)))
         {
             ContextMenuRequested?.Invoke(_selectedIndex, new Point(-1, -1));
             e.Handled = true;
         }
+    }
+
+    protected override void OnTextInput(TextInputEventArgs e)
+    {
+        base.OnTextInput(e);
+        if (string.IsNullOrEmpty(e.Text) || _catalog.VisibleCount == 0)
+            return;
+
+        for (int i = 0; i < e.Text.Length; i++)
+        {
+            if (char.IsControl(e.Text[i]))
+                return;
+        }
+
+        long now = Environment.TickCount64;
+        if (now - _typeAheadLastTickMs > TypeAheadTimeoutMs)
+            _typeAheadBuffer = "";
+
+        // Let bare Spacebar trigger Quick Preview instead of starting a type-ahead query
+        if (_typeAheadBuffer.Length == 0 && e.Text == " ")
+            return;
+
+        HoverChanged?.Invoke(-1, default);
+        _typeAheadLastTickMs = now;
+
+        string candidate = _typeAheadBuffer + e.Text;
+        int hit;
+        if (candidate.Length == 1)
+        {
+            int start = _selectedIndex >= 0 ? _selectedIndex + 1 : 0;
+            hit = _catalog.FindPrefixMatch(candidate.AsSpan(), start);
+        }
+        else
+        {
+            int start = Math.Max(0, _selectedIndex);
+            hit = _catalog.FindPrefixMatch(candidate.AsSpan(), start);
+
+            // Repeated single-letter press (e.g. R, R, R) cycles through items starting with R when no "RR*" match exists
+            if (hit < 0 && e.Text.Length == 1)
+            {
+                char targetChar = char.ToUpperInvariant(e.Text[0]);
+                bool allSame = true;
+                for (int i = 0; i < candidate.Length; i++)
+                {
+                    if (char.ToUpperInvariant(candidate[i]) != targetChar)
+                    {
+                        allSame = false;
+                        break;
+                    }
+                }
+                if (allSame)
+                {
+                    candidate = e.Text;
+                    int nextStart = _selectedIndex >= 0 ? _selectedIndex + 1 : 0;
+                    hit = _catalog.FindPrefixMatch(candidate.AsSpan(), nextStart);
+                }
+            }
+        }
+
+        _typeAheadBuffer = candidate;
+        if (hit >= 0)
+        {
+            SelectIndex(hit, ensureVisible: true);
+            TypeAheadChanged?.Invoke(_typeAheadBuffer);
+        }
+        e.Handled = true;
     }
 }
