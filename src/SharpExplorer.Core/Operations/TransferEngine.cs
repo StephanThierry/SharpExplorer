@@ -184,11 +184,12 @@ public static class TransferPlanner
         return ordered;
     }
 
-    public static string MakeKeepBothPath(string destinationPath)
+    public static string MakeKeepBothPath(string destinationPath, bool isDirectory = false)
     {
-        string dir = Path.GetDirectoryName(destinationPath) ?? "";
-        string name = Path.GetFileNameWithoutExtension(destinationPath);
-        string ext = Path.GetExtension(destinationPath);
+        string trimmed = destinationPath.TrimEnd('\\', '/');
+        string dir = Path.GetDirectoryName(trimmed) ?? "";
+        string name = isDirectory ? Path.GetFileName(trimmed) : Path.GetFileNameWithoutExtension(trimmed);
+        string ext = isDirectory ? "" : Path.GetExtension(trimmed);
         for (int i = 1; i < 10_000; i++)
         {
             string candidate = Path.Combine(dir, $"{name} ({i}){ext}");
@@ -216,9 +217,11 @@ public static class TransferPlanner
         byte[] a = new byte[sampleSize];
         byte[] b = new byte[sampleSize];
 
-        long[] offsets = src.Length <= sampleSize * 3
+        long[] offsets = src.Length <= sampleSize
             ? [0]
-            : [0, src.Length / 2 - sampleSize / 2, src.Length - sampleSize];
+            : src.Length <= sampleSize * 3
+                ? [0, src.Length - sampleSize]
+                : [0, src.Length / 2 - sampleSize / 2, src.Length - sampleSize];
 
         foreach (long off in offsets)
         {

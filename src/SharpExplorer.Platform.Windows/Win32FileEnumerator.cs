@@ -87,6 +87,18 @@ public sealed partial class Win32FileEnumerator : IFileEnumerator
                         return new ListingResult(false, $"Network server '{segs[0]}' is unreachable (timed out after {SmbProbeTimeoutMs} ms).", TimedOut: true);
                 }
             }
+            else if (OperatingSystem.IsWindows() && normalized.Length >= 2 && char.IsAsciiLetter(normalized[0]) && normalized[1] == ':')
+            {
+                if (Win32DriveProvider.TryGetMappedNetworkShare(normalized[0], out string? mappedUnc, out _))
+                {
+                    if (Win32DriveProvider.TryExtractSmbServer(mappedUnc) is { } mappedServer)
+                    {
+                        bool reachable = await ProbeSmbServerAsync(mappedServer, cancellationToken).ConfigureAwait(false);
+                        if (!reachable)
+                            return new ListingResult(false, $"Network drive '{char.ToUpperInvariant(normalized[0])}:' ({mappedUnc}) is offline or unreachable.", TimedOut: true);
+                    }
+                }
+            }
 
             return EnumerateNative(normalized, onBatch, cancellationToken);
         }, cancellationToken);
@@ -149,10 +161,15 @@ public sealed partial class Win32FileEnumerator : IFileEnumerator
     {
         3 or 67 => $"Folder does not exist: '{dirPath}'",
         53 => $"Network path not found: '{dirPath}'",
+        55 => $"Network resource is no longer available: '{dirPath}'",
         5 => $"Access denied: '{dirPath}'",
         21 => "Device is not ready (no media).",
         123 => $"Invalid folder path: '{dirPath}'",
         86 or 1219 or 1326 => $"Network authentication failed for '{dirPath}'.",
+        1222 => $"Network is not present or offline: '{dirPath}'",
+        1225 => $"Remote host refused connection: '{dirPath}'",
+        1231 => $"Network location cannot be reached: '{dirPath}'",
+        1232 => $"Remote host cannot be reached: '{dirPath}'",
         _ => $"Could not open '{dirPath}' (Win32 error {errorCode}).",
     };
 

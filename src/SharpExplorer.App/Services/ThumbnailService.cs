@@ -1,38 +1,61 @@
+using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using Avalonia;
 using Avalonia.Media.Imaging;
+using Avalonia.Platform;
 using Avalonia.Threading;
 using SharpExplorer.Core.Cache;
+using SharpExplorer.Platform.Windows;
 
 namespace SharpExplorer.App.Services;
 
 /// <summary>
-/// Non-blocking, NativeAOT-safe image thumbnail loader backed by `ThumbnailCache`
-/// (in-memory LRU + persistent FNV-1a disk cache in `%LocalAppData%\SharpExplorer\thumbs`).
-/// Uses two progressive decode tiers (`240px` standard, `720px` high-res) so zooming the
-/// Large Icon Grid up to 3.5x stays crisp with zero flicker.
+/// Non-blocking, NativeAOT-safe, viewport-prioritized image/video/SVG thumbnail loader backed by
+/// `ThumbnailCache` (in-memory LRU + persistent FNV-1a disk cache in `%LocalAppData%\SharpExplorer\thumbs`).
+/// Uses two progressive decode tiers (`240px` standard, `720px` high-res) and a fixed worker pool
+/// that always pulls the most recent render pass's visible items first.
 /// </summary>
+public sealed record FolderPreviewResult(
+    Bitmap[] Bitmaps,
+    bool[] IsVideo,
+    int TotalMediaCount,
+    bool HasMore,
+    bool HasMedia);
+
 public sealed class ThumbnailService : IDisposable
 {
     public const int StandardWidthPx = 240;
     public const int HighResWidthPx = 720;
+    public const int FolderCellWidthPx = 180;
     private const int MaxBitmaps = 320;
+    private const int MaxFolderPreviews = 128;
+    private const int MaxFolderScanFiles = 64;
     private const long MaxSourceFileBytes = 64L * 1024 * 1024;
+    private const FileAttributes CloudRecallAttrs = (FileAttributes)0x00400000 | (FileAttributes)0x00040000;
 
     private readonly ThumbnailCache _cache;
     private readonly VideoPreviewService? _videoPreview;
-    private readonly SemaphoreSlim _limiter;
+    private readonly StaDispatcher? _staDispatcher;
+    private readonly ThumbnailPriorityQueue _scheduler = new();
+    private readonly ConcurrentDictionary<ulong, CancellationTokenSource> _activeJobCts = new();
+    private readonly SemaphoreSlim _workSignal = new(0);
+    private readonly CancellationTokenSource _disposeCts = new();
     private readonly Dictionary<ulong, LinkedListNode<BitmapEntry>> _bitmaps = [];
     private readonly LinkedList<BitmapEntry> _lru = new();
-    private readonly HashSet<ulong> _inFlight = [];
+    private readonly Dictionary<ulong, LinkedListNode<FolderPreviewEntry>> _folderPreviews = [];
+    private readonly LinkedList<FolderPreviewEntry> _folderLru = new();
     private readonly HashSet<ulong> _failed = [];
 
     private CancellationTokenSource _cts = new();
     private bool _disposed;
 
     private sealed record BitmapEntry(ulong Key, Bitmap Bitmap);
+    private sealed record FolderPreviewEntry(ulong Key, FolderPreviewResult Result);
 
-    public ThumbnailService(VideoPreviewService? videoPreview = null)
+    public ThumbnailService(VideoPreviewService? videoPreview = null, StaDispatcher? staDispatcher = null)
     {
         _videoPreview = videoPreview;
+        _staDispatcher = staDispatcher;
         string? diskDir = null;
         try
         {
@@ -45,8 +68,52 @@ public sealed class ThumbnailService : IDisposable
             diskDir = null;
         }
 
-        _cache = new ThumbnailCache(maxMemoryBytes: 64L * 1024 * 1024, diskCacheDir: diskDir);
-        _limiter = new SemaphoreSlim(Math.Clamp(Environment.ProcessorCount / 2, 2, 4));
+        _cache = new ThumbnailCache(
+            maxMemoryBytes: 8L * 1024 * 1024,
+            diskCacheDir: diskDir,
+            cacheInMemory: false,
+            maxDiskBytes: 512L * 1024 * 1024,
+            maxDiskAgeDays: 30);
+        int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
+        var disposeCt = _disposeCts.Token;
+        for (int i = 0; i < workerCount; i++)
+            _ = Task.Run(() => WorkerLoopAsync(disposeCt));
+    }
+
+    public (int FileCount, long TotalBytes) GetDiskCacheStats() => _cache.GetDiskCacheStats();
+
+    public void ClearCache()
+    {
+        if (_disposed) return;
+        CancelPending();
+        _cache.ClearDiskCache();
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed) return;
+            foreach (var node in _bitmaps.Values)
+                node.Value.Bitmap.Dispose();
+            _bitmaps.Clear();
+            _lru.Clear();
+            foreach (var node in _folderPreviews.Values)
+                DisposeBitmaps(node.Value.Result.Bitmaps);
+            _folderPreviews.Clear();
+            _folderLru.Clear();
+            _failed.Clear();
+        });
+    }
+
+    public long BeginRenderPass(object owner) => _disposed ? 0 : _scheduler.BeginViewportPass(owner);
+
+    public void EndRenderPass(object owner)
+    {
+        if (_disposed) return;
+        CancelActiveJobs(_scheduler.EndViewportPass(owner));
+    }
+
+    public void ClearOwner(object owner)
+    {
+        if (_disposed) return;
+        CancelActiveJobs(_scheduler.ClearOwner(owner));
     }
 
     public void CancelPending()
@@ -54,9 +121,21 @@ public sealed class ThumbnailService : IDisposable
         if (_disposed) return;
         var prev = _cts;
         _cts = new CancellationTokenSource();
-        prev.Cancel();
+        CancelActiveJobs(_scheduler.ClearAll());
+        try { prev.Cancel(); } catch { }
         prev.Dispose();
-        _inFlight.Clear();
+    }
+
+    private void CancelActiveJobs(IReadOnlyList<ulong> keys)
+    {
+        for (int i = 0; i < keys.Count; i++)
+        {
+            if (_activeJobCts.TryGetValue(keys[i], out var cts))
+            {
+                try { cts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
     }
 
     /// <summary>
@@ -68,7 +147,10 @@ public sealed class ThumbnailService : IDisposable
         long modifiedUtcTicks,
         int requestedWidthPx,
         Action onReady,
-        out Bitmap? bitmap)
+        out Bitmap? bitmap,
+        object? owner = null,
+        long renderGeneration = 0,
+        int visualOrder = 0)
     {
         bitmap = null;
         if (_disposed || string.IsNullOrWhiteSpace(fullPath))
@@ -96,188 +178,594 @@ public sealed class ThumbnailService : IDisposable
             }
         }
 
-        if (_failed.Contains(key) || !_inFlight.Add(key))
+        if (_failed.Contains(key))
             return hasFallback;
 
-        var ct = _cts.Token;
-        _ = Task.Run(async () =>
+        string ext = Path.GetExtension(fullPath);
+        bool isSvg = ThumbnailCache.IsSvgExtension(ext);
+        bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(ext);
+        var workItem = new ThumbnailWorkItem(
+            key,
+            fullPath,
+            targetWidth,
+            renderGeneration,
+            visualOrder,
+            owner ?? this,
+            onReady,
+            isVideo,
+            isSvg);
+
+        if (_scheduler.MarkVisibleAndEnqueue(workItem))
         {
-            bool acquired = false;
-            Bitmap? decoded = null;
-            try
+            try { _workSignal.Release(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        return hasFallback;
+    }
+
+    /// <summary>
+    /// UI-thread lookup for a Large-Icon folder mini-gallery preview (up to 4 images/SVGs/videos).
+    /// Returns <c>true</c> only when a cached preview containing media is ready. Non-media folders
+    /// are negatively cached so they are never repeatedly scanned.
+    /// </summary>
+    public bool TryGetOrRequestFolderPreview(
+        string folderPath,
+        long modifiedUtcTicks,
+        Action onReady,
+        out FolderPreviewResult? preview,
+        object? owner = null,
+        long renderGeneration = 0,
+        int visualOrder = 0)
+    {
+        preview = null;
+        if (_disposed || string.IsNullOrWhiteSpace(folderPath))
+            return false;
+
+        ulong key = ThumbnailCache.ComputeKey("folder:" + folderPath, modifiedUtcTicks, FolderCellWidthPx);
+        if (_folderPreviews.TryGetValue(key, out var node))
+        {
+            _folderLru.Remove(node);
+            _folderLru.AddFirst(node);
+            preview = node.Value.Result;
+            return preview.HasMedia;
+        }
+
+        var workItem = new ThumbnailWorkItem(
+            key,
+            folderPath,
+            FolderCellWidthPx,
+            renderGeneration,
+            visualOrder,
+            owner ?? this,
+            onReady,
+            IsVideo: false,
+            IsSvg: false,
+            IsFolder: true);
+
+        if (_scheduler.MarkVisibleAndEnqueue(workItem))
+        {
+            try { _workSignal.Release(); }
+            catch (ObjectDisposedException) { }
+        }
+
+        return false;
+    }
+
+    private async Task WorkerLoopAsync(CancellationToken disposeCt)
+    {
+        try
+        {
+            while (!disposeCt.IsCancellationRequested)
             {
-                await _limiter.WaitAsync(ct).ConfigureAwait(false);
-                acquired = true;
+                await _workSignal.WaitAsync(disposeCt).ConfigureAwait(false);
+
+                while (!disposeCt.IsCancellationRequested && _scheduler.TryDequeueNext(out var job))
+                {
+                    CancellationTokenSource epochCts;
+                    try
+                    {
+                        epochCts = Volatile.Read(ref _cts);
+                        using var jobCts = CancellationTokenSource.CreateLinkedTokenSource(epochCts.Token, disposeCt);
+                        _activeJobCts[job.Key] = jobCts;
+                        try
+                        {
+                            await ProcessJobAsync(job, jobCts.Token).ConfigureAwait(false);
+                        }
+                        finally
+                        {
+                            _activeJobCts.TryRemove(job.Key, out _);
+                            _scheduler.MarkCompleted(job.Key);
+                        }
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        _scheduler.MarkCompleted(job.Key);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        _scheduler.MarkCompleted(job.Key);
+                    }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task ProcessJobAsync(ThumbnailWorkItem job, CancellationToken ct)
+    {
+        if (job.IsFolder)
+        {
+            await ProcessFolderPreviewJobAsync(job, ct).ConfigureAwait(false);
+            return;
+        }
+
+        Bitmap? decoded = null;
+        try
+        {
+            if (ct.IsCancellationRequested)
+                return;
+
+            if (_cache.TryGet(job.Key, out byte[] cachedBytes) && cachedBytes.Length > 0)
+            {
+                using var ms = new MemoryStream(cachedBytes, writable: false);
+                decoded = new Bitmap(ms);
+            }
+            else if (job.IsSvg)
+            {
+                if (!File.Exists(job.FullPath))
+                {
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                var svgBitmap = await Dispatcher.UIThread.InvokeAsync(() =>
+                    SvgRasterizer.RenderFileToBitmap(job.FullPath, job.TargetWidth, Avalonia.Media.Color.Parse("#60A5FA")));
+
+                if (svgBitmap is null)
+                {
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                if (ct.IsCancellationRequested)
+                {
+                    svgBitmap.Dispose();
+                    return;
+                }
+
+                decoded = svgBitmap;
+                try
+                {
+                    using var saveMs = new MemoryStream();
+                    decoded.Save(saveMs);
+                    _cache.Put(job.Key, saveMs.ToArray());
+                }
+                catch
+                {
+                    // Keep in-memory bitmap even if disk cache write fails
+                }
+            }
+            else if (job.IsVideo)
+            {
+                if (_videoPreview is null || !_videoPreview.IsAvailable || !File.Exists(job.FullPath))
+                {
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                byte[]? jpeg = await _videoPreview.ExtractGridThumbnailJpegAsync(job.FullPath, job.TargetWidth, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested)
                     return;
 
-                if (_cache.TryGet(key, out byte[] cachedBytes) && cachedBytes.Length > 0)
+                if (jpeg is null || jpeg.Length == 0)
                 {
-                    using var ms = new MemoryStream(cachedBytes, writable: false);
-                    decoded = new Bitmap(ms);
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
                 }
-                else
+
+                using (var ms = new MemoryStream(jpeg, writable: false))
+                    decoded = new Bitmap(ms);
+
+                try
                 {
-                    bool isSvg = ThumbnailCache.IsSvgExtension(Path.GetExtension(fullPath));
-                    bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(Path.GetExtension(fullPath));
-                    if (isSvg)
+                    _cache.Put(job.Key, jpeg);
+                }
+                catch
+                {
+                    // Keep in-memory bitmap even if disk cache write fails
+                }
+            }
+            else if (OperatingSystem.IsWindows() && ShellThumbnailProvider.IsShellThumbnailExtension(Path.GetExtension(job.FullPath)))
+            {
+                ShellThumbnailBitmap? shellThumb = _staDispatcher is not null
+                    ? await _staDispatcher.InvokeAsync(StaLane.Preview, () =>
+                        ShellThumbnailProvider.TryExtractThumbnail(job.FullPath, job.TargetWidth)).ConfigureAwait(false)
+                    : ShellThumbnailProvider.TryExtractThumbnail(job.FullPath, job.TargetWidth);
+
+                if (ct.IsCancellationRequested)
+                    return;
+
+                if (shellThumb is not { Width: > 0, Height: > 0 } st)
+                {
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                var wb = new WriteableBitmap(new PixelSize(st.Width, st.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
+                using (var fb = wb.Lock())
+                {
+                    int rowBytes = st.Width * 4;
+                    if (fb.RowBytes == rowBytes)
                     {
-                        if (!File.Exists(fullPath))
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        var svgBitmap = await Dispatcher.UIThread.InvokeAsync(() =>
-                            SvgRasterizer.RenderFileToBitmap(fullPath, targetWidth, Avalonia.Media.Color.Parse("#60A5FA")));
-
-                        if (svgBitmap is null)
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        if (ct.IsCancellationRequested)
-                        {
-                            svgBitmap.Dispose();
-                            return;
-                        }
-
-                        decoded = svgBitmap;
-                        try
-                        {
-                            using var saveMs = new MemoryStream();
-                            decoded.Save(saveMs);
-                            _cache.Put(key, saveMs.ToArray());
-                        }
-                        catch
-                        {
-                            // Keep in-memory bitmap even if disk cache write fails
-                        }
-                    }
-                    else if (isVideo)
-                    {
-                        if (_videoPreview is null || !_videoPreview.IsAvailable || !File.Exists(fullPath))
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        byte[]? jpeg = await _videoPreview.ExtractGridThumbnailJpegAsync(fullPath, targetWidth, ct).ConfigureAwait(false);
-                        if (ct.IsCancellationRequested)
-                            return;
-
-                        if (jpeg is null || jpeg.Length == 0)
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        using (var ms = new MemoryStream(jpeg, writable: false))
-                            decoded = new Bitmap(ms);
-
-                        try
-                        {
-                            _cache.Put(key, jpeg);
-                        }
-                        catch
-                        {
-                            // Keep in-memory bitmap even if disk cache write fails
-                        }
+                        Marshal.Copy(st.BgraPixels, 0, fb.Address, st.BgraPixels.Length);
                     }
                     else
                     {
-                        var fi = new FileInfo(fullPath);
-                        if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes)
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        using var fs = new FileStream(
-                            fullPath,
-                            FileMode.Open,
-                            FileAccess.Read,
-                            FileShare.ReadWrite | FileShare.Delete,
-                            bufferSize: 64 * 1024);
-
-                        if (ct.IsCancellationRequested)
-                            return;
-
-                        decoded = Bitmap.DecodeToWidth(fs, targetWidth, BitmapInterpolationMode.MediumQuality);
-                        if (decoded is null)
-                        {
-                            MarkFailedOnUi(key, ct);
-                            return;
-                        }
-
-                        try
-                        {
-                            using var saveMs = new MemoryStream();
-                            decoded.Save(saveMs);
-                            _cache.Put(key, saveMs.ToArray());
-                        }
-                        catch
-                        {
-                            // Keep in-memory bitmap even if disk cache write fails
-                        }
+                        for (int y = 0; y < st.Height; y++)
+                            Marshal.Copy(st.BgraPixels, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
                     }
                 }
-
-                if (ct.IsCancellationRequested)
+                decoded = wb;
+                try
                 {
-                    decoded.Dispose();
+                    using var saveMs = new MemoryStream();
+                    decoded.Save(saveMs);
+                    _cache.Put(job.Key, saveMs.ToArray());
+                }
+                catch { }
+            }
+            else
+            {
+                var fi = new FileInfo(job.FullPath);
+                if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes)
+                {
+                    MarkFailedOnUi(job.Key, ct);
                     return;
                 }
 
-                var readyBitmap = decoded;
-                decoded = null;
-                Dispatcher.UIThread.Post(() =>
-                {
-                    if (_disposed || ct.IsCancellationRequested)
-                    {
-                        readyBitmap.Dispose();
-                        return;
-                    }
-                    _inFlight.Remove(key);
-                    StoreBitmap(key, readyBitmap);
-                    onReady();
-                });
-            }
-            catch (OperationCanceledException)
-            {
-                decoded?.Dispose();
-            }
-            catch
-            {
-                decoded?.Dispose();
-                MarkFailedOnUi(key, ct);
-            }
-            finally
-            {
-                if (acquired)
-                    _limiter.Release();
+                using var fs = new FileStream(
+                    job.FullPath,
+                    FileMode.Open,
+                    FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete,
+                    bufferSize: 64 * 1024);
+
                 if (ct.IsCancellationRequested)
+                    return;
+
+                decoded = ImageDecodeHelper.DecodeOrientedToWidth(fs, job.TargetWidth, BitmapInterpolationMode.MediumQuality);
+                if (decoded is null)
                 {
-                    Dispatcher.UIThread.Post(() =>
-                    {
-                        if (!_disposed)
-                            _inFlight.Remove(key);
-                    });
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                try
+                {
+                    using var saveMs = new MemoryStream();
+                    decoded.Save(saveMs);
+                    _cache.Put(job.Key, saveMs.ToArray());
+                }
+                catch
+                {
+                    // Keep in-memory bitmap even if disk cache write fails
                 }
             }
-        }, CancellationToken.None);
 
-        return hasFallback;
+            if (ct.IsCancellationRequested)
+            {
+                decoded.Dispose();
+                return;
+            }
+
+            var readyBitmap = decoded;
+            decoded = null;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || ct.IsCancellationRequested)
+                {
+                    readyBitmap.Dispose();
+                    return;
+                }
+                StoreBitmap(job.Key, readyBitmap);
+                job.OnReady();
+            });
+        }
+        catch (OperationCanceledException)
+        {
+            decoded?.Dispose();
+        }
+        catch
+        {
+            decoded?.Dispose();
+            if (!ct.IsCancellationRequested)
+                MarkFailedOnUi(job.Key, ct);
+        }
+    }
+
+    private readonly record struct FolderCandidate(string Path, long ModifiedTicks, bool IsSvg, bool IsVideo);
+
+    private async Task ProcessFolderPreviewJobAsync(ThumbnailWorkItem job, CancellationToken ct)
+    {
+        List<FolderCandidate> imageCandidates = new(4);
+        List<FolderCandidate> videoCandidates = new(4);
+        int totalMediaCount = 0;
+        bool hasMore = false;
+
+        try
+        {
+            if (ct.IsCancellationRequested || !Directory.Exists(job.FullPath))
+                return;
+
+            int scanned = 0;
+            foreach (string filePath in Directory.EnumerateFiles(job.FullPath))
+            {
+                if (ct.IsCancellationRequested)
+                    return;
+
+                scanned++;
+                if (scanned > MaxFolderScanFiles)
+                {
+                    hasMore = true;
+                    break;
+                }
+
+                string ext = Path.GetExtension(filePath);
+                bool isSvg = ThumbnailCache.IsSvgExtension(ext);
+                bool isImage = !isSvg && ThumbnailCache.IsSupportedImageExtension(ext);
+                bool isVideo = !isSvg && !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
+                if (!isSvg && !isImage && !isVideo)
+                    continue;
+
+                FileInfo fi;
+                try
+                {
+                    fi = new FileInfo(filePath);
+                    if (!fi.Exists || fi.Length <= 0)
+                        continue;
+                    if ((fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline | CloudRecallAttrs)) != 0)
+                        continue;
+                    if (!isVideo && fi.Length > MaxSourceFileBytes)
+                        continue;
+                }
+                catch
+                {
+                    continue;
+                }
+
+                totalMediaCount++;
+                if ((isImage || isSvg) && imageCandidates.Count < 4)
+                    imageCandidates.Add(new FolderCandidate(filePath, fi.LastWriteTimeUtc.Ticks, isSvg, IsVideo: false));
+                else if (isVideo && videoCandidates.Count < 4)
+                    videoCandidates.Add(new FolderCandidate(filePath, fi.LastWriteTimeUtc.Ticks, IsSvg: false, IsVideo: true));
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
+        }
+        catch (UnauthorizedAccessException)
+        {
+            PostNegativeFolderPreview(job.Key, ct);
+            return;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            PostNegativeFolderPreview(job.Key, ct);
+            return;
+        }
+        catch (IOException)
+        {
+            PostNegativeFolderPreview(job.Key, ct);
+            return;
+        }
+        catch
+        {
+            PostNegativeFolderPreview(job.Key, ct);
+            return;
+        }
+
+        if (ct.IsCancellationRequested)
+            return;
+
+        List<FolderCandidate> picks = new(4);
+        for (int i = 0; i < imageCandidates.Count && picks.Count < 4; i++)
+            picks.Add(imageCandidates[i]);
+        if (_videoPreview is { IsAvailable: true })
+        {
+            for (int i = 0; i < videoCandidates.Count && picks.Count < 4; i++)
+                picks.Add(videoCandidates[i]);
+        }
+
+        if (picks.Count == 0)
+        {
+            PostNegativeFolderPreview(job.Key, ct);
+            return;
+        }
+
+        List<Bitmap> bitmaps = new(picks.Count);
+        List<bool> isVideoFlags = new(picks.Count);
+        bool handedOff = false;
+
+        try
+        {
+            for (int i = 0; i < picks.Count; i++)
+            {
+                if (ct.IsCancellationRequested)
+                    return;
+
+                var cand = picks[i];
+                Bitmap? bmp = await DecodeFolderCandidateAsync(cand, ct).ConfigureAwait(false);
+                if (bmp is null)
+                    continue;
+
+                if (ct.IsCancellationRequested)
+                {
+                    bmp.Dispose();
+                    return;
+                }
+
+                bitmaps.Add(bmp);
+                isVideoFlags.Add(cand.IsVideo);
+            }
+
+            if (ct.IsCancellationRequested)
+                return;
+
+            if (bitmaps.Count == 0)
+            {
+                PostNegativeFolderPreview(job.Key, ct);
+                return;
+            }
+
+            var result = new FolderPreviewResult(
+                bitmaps.ToArray(),
+                isVideoFlags.ToArray(),
+                totalMediaCount,
+                hasMore,
+                HasMedia: true);
+
+            handedOff = true;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (_disposed || ct.IsCancellationRequested)
+                {
+                    DisposeBitmaps(result.Bitmaps);
+                    return;
+                }
+                StoreFolderPreview(job.Key, result);
+                job.OnReady();
+            });
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                for (int i = 0; i < bitmaps.Count; i++)
+                    bitmaps[i].Dispose();
+            }
+        }
+    }
+
+    private async Task<Bitmap?> DecodeFolderCandidateAsync(FolderCandidate cand, CancellationToken ct)
+    {
+        try
+        {
+            ulong childKey = ThumbnailCache.ComputeKey(cand.Path, cand.ModifiedTicks, FolderCellWidthPx);
+            if (_cache.TryGet(childKey, out byte[] cachedBytes) && cachedBytes.Length > 0)
+            {
+                using var ms = new MemoryStream(cachedBytes, writable: false);
+                return new Bitmap(ms);
+            }
+
+            if (cand.IsSvg)
+            {
+                var svgBitmap = await Dispatcher.UIThread.InvokeAsync(() =>
+                    SvgRasterizer.RenderFileToBitmap(cand.Path, FolderCellWidthPx, Avalonia.Media.Color.Parse("#60A5FA")));
+                if (svgBitmap is null)
+                    return null;
+                if (ct.IsCancellationRequested)
+                {
+                    svgBitmap.Dispose();
+                    return null;
+                }
+                TrySaveToCache(childKey, svgBitmap);
+                return svgBitmap;
+            }
+
+            if (cand.IsVideo)
+            {
+                if (_videoPreview is null || !_videoPreview.IsAvailable)
+                    return null;
+                byte[]? jpeg = await _videoPreview.ExtractGridThumbnailJpegAsync(cand.Path, FolderCellWidthPx, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested || jpeg is null || jpeg.Length == 0)
+                    return null;
+                using var ms = new MemoryStream(jpeg, writable: false);
+                var vidBmp = new Bitmap(ms);
+                try { _cache.Put(childKey, jpeg); } catch { }
+                return vidBmp;
+            }
+
+            using var fs = new FileStream(
+                cand.Path,
+                FileMode.Open,
+                FileAccess.Read,
+                FileShare.ReadWrite | FileShare.Delete,
+                bufferSize: 64 * 1024);
+
+            if (ct.IsCancellationRequested)
+                return null;
+
+            Bitmap? decoded = ImageDecodeHelper.DecodeOrientedToWidth(fs, FolderCellWidthPx, BitmapInterpolationMode.MediumQuality);
+            if (decoded is null)
+                return null;
+
+            TrySaveToCache(childKey, decoded);
+            return decoded;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private void TrySaveToCache(ulong key, Bitmap bitmap)
+    {
+        try
+        {
+            using var saveMs = new MemoryStream();
+            bitmap.Save(saveMs);
+            _cache.Put(key, saveMs.ToArray());
+        }
+        catch
+        {
+            // Keep in-memory bitmap even if disk cache write fails
+        }
+    }
+
+    private void PostNegativeFolderPreview(ulong key, CancellationToken ct)
+    {
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (_disposed || ct.IsCancellationRequested)
+                return;
+            StoreFolderPreview(key, new FolderPreviewResult([], [], 0, HasMore: false, HasMedia: false));
+        });
+    }
+
+    private void StoreFolderPreview(ulong key, FolderPreviewResult result)
+    {
+        if (_folderPreviews.TryGetValue(key, out var existing))
+        {
+            _folderLru.Remove(existing);
+            DisposeBitmaps(existing.Value.Result.Bitmaps);
+        }
+
+        var entry = new LinkedListNode<FolderPreviewEntry>(new FolderPreviewEntry(key, result));
+        _folderLru.AddFirst(entry);
+        _folderPreviews[key] = entry;
+
+        while (_folderPreviews.Count > MaxFolderPreviews && _folderLru.Last is { } tail)
+        {
+            _folderPreviews.Remove(tail.Value.Key);
+            _folderLru.RemoveLast();
+            DisposeBitmaps(tail.Value.Result.Bitmaps);
+        }
+    }
+
+    private static void DisposeBitmaps(Bitmap[] bitmaps)
+    {
+        for (int i = 0; i < bitmaps.Length; i++)
+            bitmaps[i].Dispose();
     }
 
     private void MarkFailedOnUi(ulong key, CancellationToken ct)
     {
         Dispatcher.UIThread.Post(() =>
         {
-            if (_disposed) return;
-            _inFlight.Remove(key);
-            if (!ct.IsCancellationRequested)
+            if (!_disposed && !ct.IsCancellationRequested)
                 _failed.Add(key);
         });
     }
@@ -306,14 +794,26 @@ public sealed class ThumbnailService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _cts.Cancel();
+        _scheduler.ClearAll();
+        try { _disposeCts.Cancel(); } catch { }
+        try { _cts.Cancel(); } catch { }
+        foreach (var cts in _activeJobCts.Values)
+        {
+            try { cts.Cancel(); }
+            catch (ObjectDisposedException) { }
+        }
+        _activeJobCts.Clear();
+        _disposeCts.Dispose();
         _cts.Dispose();
-        _limiter.Dispose();
+        _workSignal.Dispose();
         foreach (var node in _bitmaps.Values)
             node.Value.Bitmap.Dispose();
         _bitmaps.Clear();
         _lru.Clear();
-        _inFlight.Clear();
+        foreach (var node in _folderPreviews.Values)
+            DisposeBitmaps(node.Value.Result.Bitmaps);
+        _folderPreviews.Clear();
+        _folderLru.Clear();
         _failed.Clear();
     }
 }

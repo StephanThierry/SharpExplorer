@@ -1,5 +1,7 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
+using SharpExplorer.Core.Settings;
 
 namespace SharpExplorer.Platform.Windows;
 
@@ -19,8 +21,56 @@ public enum StaLane : byte
 /// - Thread-local re-entrancy guard (`CurrentLane`) so nested calls on the same STA thread execute inline without deadlocking.
 /// </summary>
 [SupportedOSPlatform("windows")]
-public sealed class StaDispatcher : IDisposable
+public sealed partial class StaDispatcher : IDisposable
 {
+    [LibraryImport("ole32.dll")]
+    private static partial int OleInitialize(nint pvReserved);
+
+    [LibraryImport("ole32.dll")]
+    private static partial void OleUninitialize();
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Win32Msg
+    {
+        public nint Hwnd;
+        public uint Message;
+        public nuint WParam;
+        public nint LParam;
+        public uint Time;
+        public int PtX;
+        public int PtY;
+    }
+
+    private const uint QS_ALLINPUT = 0x04FF;
+    private const uint MWMO_INPUTAVAILABLE = 0x0004;
+    private const uint PM_REMOVE = 0x0001;
+    private const uint WM_QUIT = 0x0012;
+    private const uint WAIT_OBJECT_0 = 0;
+
+    [LibraryImport("user32.dll")]
+    private static unsafe partial uint MsgWaitForMultipleObjectsEx(
+        uint nCount,
+        nint* pHandles,
+        uint dwMilliseconds,
+        uint dwWakeMask,
+        uint dwFlags);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool PeekMessageW(
+        out Win32Msg lpMsg,
+        nint hWnd,
+        uint wMsgFilterMin,
+        uint wMsgFilterMax,
+        uint wRemoveMsg);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool TranslateMessage(in Win32Msg lpMsg);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint DispatchMessageW(in Win32Msg lpMsg);
+
     public static readonly TimeSpan MenuHangTimeout = TimeSpan.FromSeconds(3);
     private static readonly ThreadLocal<StaLane?> CurrentLane = new();
 
@@ -66,10 +116,17 @@ public sealed class StaDispatcher : IDisposable
         {
             _ = tcs.Task.WaitAsync(effectiveTimeout).ContinueWith(t =>
             {
-                if (t.IsFaulted && t.Exception?.InnerException is TimeoutException && lane == StaLane.Menu)
+                if (t.IsFaulted && t.Exception?.InnerException is TimeoutException)
                 {
-                    ReplaceHungMenuLane(worker);
-                    tcs.TrySetException(new TimeoutException("Shell context menu handler hung and was isolated on a leaked STA thread."));
+                    if (lane == StaLane.Menu)
+                    {
+                        ReplaceHungMenuLane(worker);
+                        tcs.TrySetException(new TimeoutException("Shell context menu handler hung and was isolated on a leaked STA thread."));
+                    }
+                    else
+                    {
+                        tcs.TrySetException(new TimeoutException($"STA lane '{lane}' operation timed out after {effectiveTimeout.TotalMilliseconds:0} ms."));
+                    }
                 }
             }, TaskScheduler.Default);
         }
@@ -129,19 +186,47 @@ public sealed class StaDispatcher : IDisposable
 
         public void Abandon() => _stop = true;
 
-        private void RunLoop()
+        private static void PumpPendingMessages()
+        {
+            while (PeekMessageW(out var msg, nint.Zero, 0, 0, PM_REMOVE))
+            {
+                if (msg.Message == WM_QUIT)
+                    break;
+                TranslateMessage(in msg);
+                DispatchMessageW(in msg);
+            }
+        }
+
+        private unsafe void RunLoop()
         {
             CurrentLane.Value = _lane;
-            while (!_stop)
+            int oleHr = OleInitialize(nint.Zero);
+            bool addedRef = false;
+            try
             {
-                if (_urgent.TryDequeue(out var act) || _normal.TryDequeue(out act))
+                _signal.SafeWaitHandle.DangerousAddRef(ref addedRef);
+                nint waitHandle = _signal.SafeWaitHandle.DangerousGetHandle();
+                while (!_stop)
                 {
-                    act();
+                    if (_urgent.TryDequeue(out var act) || _normal.TryDequeue(out act))
+                    {
+                        act();
+                        PumpPendingMessages();
+                    }
+                    else
+                    {
+                        uint wait = MsgWaitForMultipleObjectsEx(1, &waitHandle, 100, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+                        if (wait == WAIT_OBJECT_0 + 1 || wait == WAIT_OBJECT_0)
+                            PumpPendingMessages();
+                    }
                 }
-                else
-                {
-                    _signal.WaitOne(100);
-                }
+            }
+            finally
+            {
+                if (addedRef)
+                    _signal.SafeWaitHandle.DangerousRelease();
+                if (oleHr >= 0)
+                    OleUninitialize();
             }
         }
 
@@ -172,6 +257,43 @@ public readonly record struct RightDragMenuOption(string Label, DragDropAllowedE
 /// </summary>
 public static class DragDropPolicy
 {
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
+    public static bool AreSameVolume(string pathA, string pathB)
+    {
+        if (string.IsNullOrWhiteSpace(pathA) || string.IsNullOrWhiteSpace(pathB))
+            return false;
+
+        try
+        {
+            string rootA = Path.GetPathRoot(Path.GetFullPath(pathA)) ?? "";
+            string rootB = Path.GetPathRoot(Path.GetFullPath(pathB)) ?? "";
+            return rootA.Length > 0 && string.Equals(rootA.TrimEnd('\\', '/'), rootB.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            string rootA = Path.GetPathRoot(pathA) ?? "";
+            string rootB = Path.GetPathRoot(pathB) ?? "";
+            return rootA.Length > 0 && string.Equals(rootA.TrimEnd('\\', '/'), rootB.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    public static bool IsRemotePath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+            return false;
+        string trimmed = path.Trim();
+        return trimmed.StartsWith(@"\\", StringComparison.Ordinal)
+            || trimmed.StartsWith("//", StringComparison.Ordinal)
+            || trimmed.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static DragDropAllowedEffects ResolveLeftDragDefault(
         bool sameVolume,
         bool isRemoteDest,
@@ -185,18 +307,138 @@ public static class DragDropPolicy
         return DragDropAllowedEffects.None;
     }
 
+    public static DragDropAllowedEffects ResolveLeftDragAction(
+        IReadOnlyList<string> sources,
+        string destDir,
+        bool ctrl,
+        bool shift,
+        bool alt,
+        PlainDragMode plainDrag,
+        bool copyOnly,
+        DragDropAllowedEffects allowed)
+    {
+        bool isRemote = IsRemotePath(destDir);
+        if ((alt || (ctrl && shift)) && !isRemote && (allowed & DragDropAllowedEffects.Link) != 0)
+            return DragDropAllowedEffects.Link;
+
+        if (copyOnly)
+            return (allowed & DragDropAllowedEffects.Copy) != 0 ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None;
+
+        if (ctrl)
+            return (allowed & DragDropAllowedEffects.Copy) != 0 ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None;
+
+        if (shift)
+        {
+            if ((allowed & DragDropAllowedEffects.Move) != 0)
+                return DragDropAllowedEffects.Move;
+            return (allowed & DragDropAllowedEffects.Copy) != 0 ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None;
+        }
+
+        if (plainDrag == PlainDragMode.AlwaysCopy)
+            return (allowed & DragDropAllowedEffects.Copy) != 0 ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None;
+
+        if (plainDrag == PlainDragMode.AlwaysMove)
+        {
+            if ((allowed & DragDropAllowedEffects.Move) != 0)
+                return DragDropAllowedEffects.Move;
+            return (allowed & DragDropAllowedEffects.Copy) != 0 ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None;
+        }
+
+        bool sameVol = sources.Count > 0 && AreSameVolume(sources[0], destDir);
+        return ResolveLeftDragDefault(sameVol, isRemote, copyOnly, allowed);
+    }
+
+    public static bool IsInvalidDrop(IReadOnlyList<string> sources, string destDir, DragDropAllowedEffects action)
+    {
+        if (sources.Count == 0 || string.IsNullOrWhiteSpace(destDir))
+            return true;
+
+        string normDest = destDir.Replace('/', '\\').TrimEnd('\\');
+        bool allSameParent = true;
+
+        foreach (var src in sources)
+        {
+            if (string.IsNullOrWhiteSpace(src))
+                continue;
+
+            string normSrc = src.Replace('/', '\\').TrimEnd('\\');
+            if (string.Equals(normSrc, normDest, StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (normDest.StartsWith(normSrc + "\\", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            string? srcParent = Path.GetDirectoryName(normSrc)?.Replace('/', '\\').TrimEnd('\\');
+            if (!string.Equals(srcParent, normDest, StringComparison.OrdinalIgnoreCase))
+                allSameParent = false;
+        }
+
+        if (action == DragDropAllowedEffects.Move && allSameParent)
+            return true;
+
+        return false;
+    }
+
+    public static bool AreAllInSameParent(IReadOnlyList<string> sources, string destDir)
+    {
+        if (sources.Count == 0 || string.IsNullOrWhiteSpace(destDir))
+            return false;
+
+        string normDest = destDir.Replace('/', '\\').TrimEnd('\\');
+        bool any = false;
+        foreach (var src in sources)
+        {
+            if (string.IsNullOrWhiteSpace(src))
+                continue;
+            any = true;
+            string normSrc = src.Replace('/', '\\').TrimEnd('\\');
+            string? srcParent = Path.GetDirectoryName(normSrc)?.Replace('/', '\\').TrimEnd('\\');
+            if (!string.Equals(srcParent, normDest, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return any;
+    }
+
     public static List<RightDragMenuOption> BuildRightDragMenu(
         bool sameVolume,
         bool isRemoteDest,
         bool copyOnly,
         DragDropAllowedEffects allowed)
+        => BuildRightDragMenu(sameVolume, isRemoteDest, copyOnly, allowed, PlainDragMode.OsDefault, allSameParent: false);
+
+    public static List<RightDragMenuOption> BuildRightDragMenu(
+        bool sameVolume,
+        bool isRemoteDest,
+        bool copyOnly,
+        DragDropAllowedEffects allowed,
+        PlainDragMode plainDrag)
+        => BuildRightDragMenu(sameVolume, isRemoteDest, copyOnly, allowed, plainDrag, allSameParent: false);
+
+    public static List<RightDragMenuOption> BuildRightDragMenu(
+        bool sameVolume,
+        bool isRemoteDest,
+        bool copyOnly,
+        DragDropAllowedEffects allowed,
+        PlainDragMode plainDrag,
+        bool allSameParent)
     {
-        var def = ResolveLeftDragDefault(sameVolume, isRemoteDest, copyOnly, allowed);
+        bool canMove = !copyOnly && !allSameParent && (allowed & DragDropAllowedEffects.Move) != 0;
+        bool canCopy = (allowed & DragDropAllowedEffects.Copy) != 0;
+
+        DragDropAllowedEffects def = allSameParent
+            ? (canCopy ? DragDropAllowedEffects.Copy : DragDropAllowedEffects.None)
+            : plainDrag switch
+            {
+                PlainDragMode.AlwaysCopy when canCopy => DragDropAllowedEffects.Copy,
+                PlainDragMode.AlwaysMove when canMove => DragDropAllowedEffects.Move,
+                _ => ResolveLeftDragDefault(sameVolume, isRemoteDest, copyOnly, allowed),
+            };
+
         var items = new List<RightDragMenuOption>(4);
 
-        if ((allowed & DragDropAllowedEffects.Copy) != 0)
+        if (canCopy)
             items.Add(new RightDragMenuOption("Copy here", DragDropAllowedEffects.Copy, def == DragDropAllowedEffects.Copy));
-        if (!copyOnly && (allowed & DragDropAllowedEffects.Move) != 0)
+        if (canMove)
             items.Add(new RightDragMenuOption("Move here", DragDropAllowedEffects.Move, def == DragDropAllowedEffects.Move));
         if (!isRemoteDest && (allowed & DragDropAllowedEffects.Link) != 0)
             items.Add(new RightDragMenuOption("Create shortcut(s) here", DragDropAllowedEffects.Link, false));
@@ -205,7 +447,7 @@ public static class DragDropPolicy
         return items;
     }
 
-    /// <summary>Sanitizes virtual clipboard/drag filenames against zip-slip (`..`), rooted paths, and bad chars.</summary>
+    /// <summary>Sanitizes virtual clipboard/drag filenames against zip-slip (`..`), rooted paths, reserved names, and bad chars.</summary>
     public static string SanitizeVirtualFileName(string rawName)
     {
         string cleaned = rawName.Replace('/', '\\');
@@ -215,6 +457,13 @@ public static class DragDropPolicy
         foreach (char bad in Path.GetInvalidFileNameChars())
             cleaned = cleaned.Replace(bad, '_');
         cleaned = cleaned.Trim().TrimEnd('.', ' ');
-        return string.IsNullOrEmpty(cleaned) ? "virtual-file.bin" : cleaned;
+        if (string.IsNullOrEmpty(cleaned))
+            return "virtual-file.bin";
+
+        string stem = Path.GetFileNameWithoutExtension(cleaned);
+        if (ReservedDeviceNames.Contains(stem) || ReservedDeviceNames.Contains(cleaned))
+            cleaned = "_" + cleaned;
+
+        return cleaned;
     }
 }

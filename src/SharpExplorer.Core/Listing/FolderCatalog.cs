@@ -267,6 +267,7 @@ public sealed class FolderCatalog
     private Entry[] _entries;
     private int _count;
     private int[] _sorted;
+    private int _sortedCount;
     private int[] _visible;
     private int _visibleCount;
 
@@ -288,9 +289,10 @@ public sealed class FolderCatalog
         _compareDelegate = _comparer.Compare;
     }
 
-    public int TotalCount => _count;
+    public int TotalCount => _sortedCount;
+    public int TombstoneCount => _count - _sortedCount;
     public int VisibleCount => _visibleCount;
-    public ReadOnlySpan<int> SortedIndices => _sorted.AsSpan(0, _count);
+    public ReadOnlySpan<int> SortedIndices => _sorted.AsSpan(0, _sortedCount);
     public ReadOnlySpan<int> VisibleIndices => _visible.AsSpan(0, _visibleCount);
 
     public ref readonly Entry GetEntry(int rawIndex) => ref _entries[rawIndex];
@@ -321,6 +323,7 @@ public sealed class FolderCatalog
     public void Clear()
     {
         _count = 0;
+        _sortedCount = 0;
         _visibleCount = 0;
         Arena.Clear();
         Extensions.Clear();
@@ -355,20 +358,111 @@ public sealed class FolderCatalog
 
         int idx = _count++;
         _entries[idx] = new Entry(offset, length, stemLen, extId, flags, size, modifiedUtcTicks, createdUtcTicks, sync, tagMask, pendingMarker);
-        _sorted[idx] = idx;
+        _sorted[_sortedCount++] = idx;
         return idx;
+    }
+
+    private int FindSortedPosition(ReadOnlySpan<char> name)
+    {
+        for (int i = 0; i < _sortedCount; i++)
+        {
+            ref readonly var e = ref _entries[_sorted[i]];
+            if (Arena.GetSpan(e.NameOffset, e.NameLength).Equals(name, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return -1;
+    }
+
+    /// <summary>
+    /// Removes a live entry by name from `_sorted` without invalidating arena/key offsets.
+    /// Returns true if found and removed.
+    /// </summary>
+    public bool RemoveEntry(ReadOnlySpan<char> name)
+    {
+        int pos = FindSortedPosition(name);
+        if (pos < 0) return false;
+        int tail = _sortedCount - pos - 1;
+        if (tail > 0)
+            Array.Copy(_sorted, pos + 1, _sorted, pos, tail);
+        _sortedCount--;
+        return true;
+    }
+
+    /// <summary>
+    /// Incrementally inserts or updates an entry and places it into `_sorted` via binary search
+    /// without re-enumerating or re-sorting the entire catalog.
+    /// </summary>
+    public int UpsertEntry(
+        ReadOnlySpan<char> name,
+        EntryFlags flags,
+        long size,
+        long modifiedUtcTicks,
+        long createdUtcTicks,
+        SortSpec spec,
+        SyncState sync = SyncState.None,
+        uint tagMask = 0,
+        PendingItemMarker pendingMarker = PendingItemMarker.None)
+    {
+        bool isDir = (flags & EntryFlags.Directory) != 0;
+        if (!name.IsEmpty && name[0] == '.')
+            flags |= EntryFlags.DotFile;
+
+        int existingPos = FindSortedPosition(name);
+        int rawIdx;
+        if (existingPos >= 0)
+        {
+            rawIdx = _sorted[existingPos];
+            int tail = _sortedCount - existingPos - 1;
+            if (tail > 0)
+                Array.Copy(_sorted, existingPos + 1, _sorted, existingPos, tail);
+            _sortedCount--;
+
+            var prev = _entries[rawIdx];
+            int stemLen = prev.StemLength;
+            ushort extId = prev.ExtensionId;
+            if (prev.IsDirectory != isDir)
+                (stemLen, extId) = Extensions.InternFromName(name, isDir);
+
+            _entries[rawIdx] = new Entry(
+                prev.NameOffset, prev.NameLength, stemLen, extId,
+                flags, size, modifiedUtcTicks, createdUtcTicks,
+                sync, tagMask, pendingMarker);
+        }
+        else
+        {
+            rawIdx = Add(name, flags, size, modifiedUtcTicks, createdUtcTicks, sync, tagMask, pendingMarker);
+            _sortedCount--; // Remove appended tail slot before binary-search insertion
+        }
+
+        _comparer.SetSpec(spec);
+        int lo = 0, hi = _sortedCount;
+        while (lo < hi)
+        {
+            int mid = lo + ((hi - lo) >> 1);
+            if (_comparer.Compare(_sorted[mid], rawIdx) < 0)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+
+        if (lo < _sortedCount)
+            Array.Copy(_sorted, lo, _sorted, lo + 1, _sortedCount - lo);
+        _sorted[lo] = rawIdx;
+        _sortedCount++;
+        return rawIdx;
     }
 
     public void ApplyFolderSizes(IReadOnlyDictionary<string, long> folderSizes)
     {
-        for (int i = 0; i < _count; i++)
+        for (int i = 0; i < _sortedCount; i++)
         {
-            if (!_entries[i].IsDirectory) continue;
-            string name = Arena.GetString(_entries[i].NameOffset, _entries[i].NameLength);
+            int raw = _sorted[i];
+            if (!_entries[raw].IsDirectory) continue;
+            string name = Arena.GetString(_entries[raw].NameOffset, _entries[raw].NameLength);
             if (folderSizes.TryGetValue(name, out long sz))
             {
-                var cur = _entries[i];
-                _entries[i] = new Entry(
+                var cur = _entries[raw];
+                _entries[raw] = new Entry(
                     cur.NameOffset, cur.NameLength, cur.StemLength, cur.ExtensionId,
                     cur.Flags, sz, cur.ModifiedUtcTicks, cur.CreatedUtcTicks,
                     cur.Sync, cur.TagMask, cur.PendingMarker);
@@ -378,11 +472,14 @@ public sealed class FolderCatalog
 
     public void Sort(SortSpec spec)
     {
-        for (int i = 0; i < _count; i++) _sorted[i] = i;
-        if (_count <= 1) return;
+        if (_sortedCount == _count)
+        {
+            for (int i = 0; i < _count; i++) _sorted[i] = i;
+        }
+        if (_sortedCount <= 1) return;
 
         _comparer.SetSpec(spec);
-        _sorted.AsSpan(0, _count).Sort(_compareDelegate);
+        _sorted.AsSpan(0, _sortedCount).Sort(_compareDelegate);
     }
 
     /// <summary>
@@ -394,7 +491,7 @@ public sealed class FolderCatalog
             Filter.Compile(options.Query, Extensions);
 
         int vis = 0;
-        for (int i = 0; i < _count; i++)
+        for (int i = 0; i < _sortedCount; i++)
         {
             int raw = _sorted[i];
             ref readonly var entry = ref _entries[raw];
@@ -417,6 +514,39 @@ public sealed class FolderCatalog
         var now = nowOverride ?? DateTimeOffset.UtcNow;
         string? currentLabel = null;
         int start = 0;
+
+        if (mode == GroupByMode.None)
+            return headers;
+
+        if (_visibleCount > 1)
+        {
+            // Stably bucket visible indices by group label so each group is one contiguous range
+            var buckets = new Dictionary<string, List<int>>(StringComparer.Ordinal);
+            var order = new List<string>();
+            for (int i = 0; i < _visibleCount; i++)
+            {
+                int entryIdx = _visible[i];
+                string label = GetGroupLabel(in _entries[entryIdx], mode, now);
+                if (!buckets.TryGetValue(label, out var list))
+                {
+                    list = [];
+                    buckets[label] = list;
+                    order.Add(label);
+                }
+                list.Add(entryIdx);
+            }
+
+            int pos = 0;
+            foreach (var label in order)
+            {
+                var list = buckets[label];
+                int groupStart = pos;
+                for (int j = 0; j < list.Count; j++)
+                    _visible[pos++] = list[j];
+                headers.Add(new GroupHeader(label, groupStart, list.Count));
+            }
+            return headers;
+        }
 
         for (int i = 0; i < _visibleCount; i++)
         {
@@ -536,10 +666,41 @@ public sealed class FolderCatalog
                 SortKey.Type => string.CompareOrdinal(catalog.Extensions.GetExtension(ea.ExtensionId), catalog.Extensions.GetExtension(eb.ExtensionId)),
                 SortKey.Tag => ea.TagMask.CompareTo(eb.TagMask),
                 SortKey.Sync => ea.Sync.CompareTo(eb.Sync),
-                SortKey.Path => catalog.Keys.Compare(a, b),
+                SortKey.Path => CompareParentPath(
+                    catalog.Arena.GetSpan(ea.NameOffset, ea.NameLength),
+                    catalog.Arena.GetSpan(eb.NameOffset, eb.NameLength)),
                 _ => 0
             };
             return col.Descending ? -cmp : cmp;
+        }
+
+        private static ReadOnlySpan<char> GetParentPathSpan(ReadOnlySpan<char> path)
+        {
+            int idx = path.LastIndexOfAny('\\', '/');
+            return idx <= 0 ? ReadOnlySpan<char>.Empty : path[..idx];
+        }
+
+        private static ReadOnlySpan<char> GetFileNameSpan(ReadOnlySpan<char> path)
+        {
+            int idx = path.LastIndexOfAny('\\', '/');
+            return idx < 0 ? path : path[(idx + 1)..];
+        }
+
+        private static int CompareParentPath(ReadOnlySpan<char> nameA, ReadOnlySpan<char> nameB)
+        {
+            var pa = GetParentPathSpan(nameA);
+            var pb = GetParentPathSpan(nameB);
+            int minLen = Math.Min(pa.Length, pb.Length);
+            for (int i = 0; i < minLen; i++)
+            {
+                char ca = pa[i] == '/' ? '\\' : char.ToLowerInvariant(pa[i]);
+                char cb = pb[i] == '/' ? '\\' : char.ToLowerInvariant(pb[i]);
+                if (ca != cb) return ca < cb ? -1 : 1;
+            }
+            int dirCmp = pa.Length.CompareTo(pb.Length);
+            if (dirCmp != 0) return dirCmp;
+
+            return GetFileNameSpan(nameA).CompareTo(GetFileNameSpan(nameB), StringComparison.OrdinalIgnoreCase);
         }
     }
 }

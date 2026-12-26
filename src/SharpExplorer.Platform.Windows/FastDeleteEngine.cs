@@ -1,4 +1,6 @@
 using System.Collections.Concurrent;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using SharpExplorer.Core.Model;
 
@@ -22,8 +24,16 @@ public sealed record DeleteExecutionResult(
 /// - Cloud-placeholder / non-NTFS / reparse-point safety guards (hands unsafe items to shell fallback).
 /// - Parallel link-safe permanent delete clearing read-only flags and prefixing `\\?\` for device names (`nul`, `con`, `aux`).
 /// </summary>
-public static class FastDeleteEngine
+public static partial class FastDeleteEngine
 {
+    private const uint FO_DELETE = 0x0003;
+    private const ushort FOF_SILENT = 0x0004;
+    private const ushort FOF_NOCONFIRMATION = 0x0010;
+    private const ushort FOF_ALLOWUNDO = 0x0040;
+    private const ushort FOF_NOERRORUI = 0x0400;
+    private const uint TOKEN_QUERY = 0x0008;
+    private const int TokenUser = 1;
+
     private const uint FILE_ATTRIBUTE_OFFLINE = 0x00001000;
     private const uint FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x00040000;
     private const uint FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x00400000;
@@ -181,12 +191,211 @@ public static class FastDeleteEngine
         return new DeleteExecutionResult(failed.IsEmpty, deleted, [.. failed], [.. fallback]);
     }
 
+    /// <summary>
+    /// Moves items to the Windows Recycle Bin safely:
+    /// - Fast O(1) NTFS `$R`/`$I` v2 rename directly into `X:\$Recycle.Bin\&lt;SID&gt;\` for local non-cloud items.
+    /// - Falls back to `SHFileOperationW(FO_DELETE | FOF_ALLOWUNDO)` for non-NTFS/USB/cloud/refused items.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static DeleteExecutionResult RecycleToBin(
+        IReadOnlyList<string> paths,
+        CancellationToken cancellationToken = default)
+    {
+        int recycled = 0;
+        var failed = new List<string>();
+        var shellFallback = new List<string>();
+        string? currentSid = TryGetCurrentUserSid();
+
+        foreach (var raw in paths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!Path.Exists(raw)) continue;
+
+            if (currentSid is not null && !RequiresShellRecycleFallback(raw))
+            {
+                if (TryRecycleNtfsDirect(raw, currentSid))
+                {
+                    recycled++;
+                    continue;
+                }
+            }
+            shellFallback.Add(raw);
+        }
+
+        if (shellFallback.Count > 0)
+        {
+            int hr = TryRecycleViaShell(shellFallback);
+            if (hr == 0)
+            {
+                recycled += shellFallback.Count;
+                shellFallback.Clear();
+            }
+            else
+            {
+                foreach (var p in shellFallback)
+                    failed.Add($"{p}: Recycle Bin shell operation failed (0x{hr:X8}).");
+            }
+        }
+
+        return new DeleteExecutionResult(failed.Count == 0, recycled, failed, shellFallback);
+    }
+
+    private static bool TryRecycleNtfsDirect(string path, string userSid)
+    {
+        try
+        {
+            string full = Path.GetFullPath(path);
+            string? root = Path.GetPathRoot(full);
+            if (string.IsNullOrEmpty(root)) return false;
+
+            string binDir = Path.Combine(root, "$Recycle.Bin", userSid);
+            if (!Directory.Exists(binDir)) return false;
+
+            bool isDir = Directory.Exists(full);
+            long size = isDir ? 0 : new FileInfo(full).Length;
+            string ext = isDir ? "" : Path.GetExtension(full);
+
+            for (int attempt = 0; attempt < 8; attempt++)
+            {
+                string id = GenerateRecycleId();
+                string infoPath = Path.Combine(binDir, $"$I{id}{ext}");
+                string dataPath = Path.Combine(binDir, $"$R{id}{ext}");
+                if (Path.Exists(infoPath) || Path.Exists(dataPath)) continue;
+
+                byte[] infoBytes = BuildRecycleInfoV2(full, size, DateTimeOffset.UtcNow);
+                File.WriteAllBytes(infoPath, infoBytes);
+                try
+                {
+                    if (isDir) Directory.Move(full, dataPath);
+                    else File.Move(full, dataPath);
+                    return true;
+                }
+                catch
+                {
+                    try { if (File.Exists(infoPath)) File.Delete(infoPath); } catch { }
+                    return false;
+                }
+            }
+            return false;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static string GenerateRecycleId()
+    {
+        const string chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        Span<byte> rand = stackalloc byte[6];
+        System.Security.Cryptography.RandomNumberGenerator.Fill(rand);
+        Span<char> id = stackalloc char[6];
+        for (int i = 0; i < 6; i++)
+            id[i] = chars[rand[i] % chars.Length];
+        return new string(id);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static unsafe int TryRecycleViaShell(IReadOnlyList<string> paths)
+    {
+        string doubleNullList = string.Join('\0', paths) + "\0\0";
+        fixed (char* pFrom = doubleNullList)
+        {
+            var op = new SHFILEOPSTRUCTW
+            {
+                hwnd = nint.Zero,
+                wFunc = FO_DELETE,
+                pFrom = pFrom,
+                pTo = null,
+                fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_SILENT,
+                fAnyOperationsAborted = 0,
+                hNameMappings = nint.Zero,
+                lpszProgressTitle = null,
+            };
+            return SHFileOperationW(&op);
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static unsafe string? TryGetCurrentUserSid()
+    {
+        nint token = nint.Zero;
+        if (OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) == 0 || token == nint.Zero)
+            return null;
+        try
+        {
+            uint needed = 0;
+            GetTokenInformation(token, TokenUser, nint.Zero, 0, &needed);
+            if (needed == 0 || needed > 4096) return null;
+
+            byte* buf = stackalloc byte[(int)needed];
+            if (GetTokenInformation(token, TokenUser, (nint)buf, needed, &needed) == 0)
+                return null;
+
+            nint sidPtr = *(nint*)buf;
+            char* strSid = null;
+            if (ConvertSidToStringSidW(sidPtr, &strSid) == 0 || strSid is null)
+                return null;
+            try
+            {
+                return Marshal.PtrToStringUni((nint)strSid);
+            }
+            finally
+            {
+                LocalFree((nint)strSid);
+            }
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            CloseHandle(token);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct SHFILEOPSTRUCTW
+    {
+        public nint hwnd;
+        public uint wFunc;
+        public char* pFrom;
+        public char* pTo;
+        public ushort fFlags;
+        public int fAnyOperationsAborted;
+        public nint hNameMappings;
+        public char* lpszProgressTitle;
+    }
+
+    [LibraryImport("shell32.dll")]
+    private static unsafe partial int SHFileOperationW(SHFILEOPSTRUCTW* lpFileOp);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint GetCurrentProcess();
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int CloseHandle(nint hObject);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial nint LocalFree(nint hMem);
+
+    [LibraryImport("advapi32.dll")]
+    private static unsafe partial int OpenProcessToken(nint processHandle, uint desiredAccess, nint* tokenHandle);
+
+    [LibraryImport("advapi32.dll")]
+    private static unsafe partial int GetTokenInformation(nint tokenHandle, int tokenInformationClass, nint tokenInformation, uint tokenInformationLength, uint* returnLength);
+
+    [LibraryImport("advapi32.dll")]
+    private static unsafe partial int ConvertSidToStringSidW(nint sid, char** stringSid);
+
     private static void ClearReadOnlyAndDeleteTree(string dir, CancellationToken ct, ref int deleted)
     {
         ct.ThrowIfCancellationRequested();
-        foreach (var entry in Directory.EnumerateFileSystemEntries(dir))
+        foreach (var rawEntry in Directory.EnumerateFileSystemEntries(dir))
         {
             ct.ThrowIfCancellationRequested();
+            string entry = ToExtendedDeletePath(rawEntry);
             var attrs = File.GetAttributes(entry);
             bool isDir = (attrs & FileAttributes.Directory) != 0;
             bool isLink = (attrs & FileAttributes.ReparsePoint) != 0;

@@ -51,14 +51,25 @@ public static class ExplorerUtilities
             crc.ToString("x8"));
     }
 
+    private static readonly uint[] Crc32Table = BuildCrc32Table();
+
+    private static uint[] BuildCrc32Table()
+    {
+        var table = new uint[256];
+        for (uint i = 0; i < 256; i++)
+        {
+            uint c = i;
+            for (int b = 0; b < 8; b++)
+                c = (c & 1) != 0 ? (c >> 1) ^ 0xEDB88320u : c >> 1;
+            table[i] = c;
+        }
+        return table;
+    }
+
     private static uint UpdateCrc32(uint crc, ReadOnlySpan<byte> data)
     {
         for (int i = 0; i < data.Length; i++)
-        {
-            crc ^= data[i];
-            for (int b = 0; b < 8; b++)
-                crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xEDB88320u : crc >> 1;
-        }
+            crc = (crc >> 8) ^ Crc32Table[(crc ^ data[i]) & 0xFF];
         return crc;
     }
 
@@ -82,8 +93,10 @@ public static class ExplorerUtilities
             else if (ls != rs) diffs.Add(new FolderDiffEntry(rel, "Size differs", ls, rs));
             else
             {
-                var hL = SHA256.HashData(File.ReadAllBytes(Path.Combine(leftDir, rel)));
-                var hR = SHA256.HashData(File.ReadAllBytes(Path.Combine(rightDir, rel)));
+                using var leftStream = new FileStream(Path.Combine(leftDir, rel), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                using var rightStream = new FileStream(Path.Combine(rightDir, rel), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                var hL = SHA256.HashData(leftStream);
+                var hR = SHA256.HashData(rightStream);
                 bool same = CryptographicOperations.FixedTimeEquals(hL, hR);
                 diffs.Add(new FolderDiffEntry(rel, same ? "Identical" : "Content differs", ls, rs));
             }
@@ -99,6 +112,12 @@ public static class ExplorerUtilities
             if (rawLine.Length < 4) continue;
             string xy = rawLine[..2];
             string path = rawLine[3..].Trim();
+            if ((xy[0] is 'R' or 'C' || xy[1] is 'R' or 'C') && path.Contains(" -> ", StringComparison.Ordinal))
+            {
+                int arrow = path.LastIndexOf(" -> ", StringComparison.Ordinal);
+                path = path[(arrow + 4)..].Trim();
+            }
+            path = UnquoteGitPath(path);
             var status = xy switch
             {
                 "??" => GitFileStatus.Untracked,
@@ -111,5 +130,16 @@ public static class ExplorerUtilities
             map[path.Replace('/', '\\')] = status;
         }
         return map;
+    }
+
+    private static string UnquoteGitPath(string path)
+    {
+        if (path.Length >= 2 && path[0] == '"' && path[^1] == '"')
+        {
+            return path[1..^1]
+                .Replace("\\\"", "\"", StringComparison.Ordinal)
+                .Replace("\\\\", "\\", StringComparison.Ordinal);
+        }
+        return path;
     }
 }

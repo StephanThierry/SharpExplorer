@@ -8,3 +8,6 @@ obj/
 TestResults/
 BenchmarkDotNet.Artifacts/
 tools/ReviewPortal/data/state.json.tmp
+.dotnet/
+__pycache__/
+*.pyc

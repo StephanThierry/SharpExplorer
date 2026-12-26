@@ -4,7 +4,8 @@ namespace SharpExplorer.Platform.Windows;
 
 /// <summary>
 /// Off-thread live directory watcher with burst debouncing (`max_wait = debounce * 5`),
-/// `MaxIncrementalNames = 256` full-rescan fallback, and `\\?\` long-path prefix handling.
+/// `MaxIncrementalNames = 256` full-rescan fallback, and `\\?\` / `\\?\UNC\` long-path prefix handling.
+/// Watcher setup runs off the caller thread so slow network drives never block the UI.
 /// </summary>
 public sealed class IncrementalWatcher : IDisposable
 {
@@ -13,12 +14,24 @@ public sealed class IncrementalWatcher : IDisposable
     private readonly TimeSpan _maxWait;
     private readonly Action<IReadOnlyList<string>?, bool> _onChanges; // (changedNames, needsFullRescan)
 
-    private readonly FileSystemWatcher _watcher;
+    private readonly object _watcherLock = new();
+    private FileSystemWatcher? _watcher;
     private readonly ConcurrentDictionary<string, byte> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly Timer _timer;
     private long _burstStartTick;
     private bool _needsRescan;
-    private bool _disposed;
+    private volatile bool _disposed;
+
+    public static string ToWatchPath(string directoryPath)
+    {
+        if (directoryPath.Length >= 240 && !directoryPath.StartsWith(@"\\?\", StringComparison.Ordinal))
+        {
+            return directoryPath.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\?\UNC\" + directoryPath[2..]
+                : @"\\?\" + directoryPath;
+        }
+        return directoryPath;
+    }
 
     public IncrementalWatcher(
         string directoryPath,
@@ -29,31 +42,53 @@ public sealed class IncrementalWatcher : IDisposable
         _debounce = debounce ?? TimeSpan.FromMilliseconds(120);
         _maxWait = TimeSpan.FromTicks(_debounce.Ticks * 5);
 
-        string watchPath = directoryPath.Length >= 240 && !directoryPath.StartsWith(@"\\?\", StringComparison.Ordinal)
-            ? @"\\?\" + directoryPath
-            : directoryPath;
-
+        string watchPath = ToWatchPath(directoryPath);
         _timer = new Timer(Flush, null, Timeout.Infinite, Timeout.Infinite);
-        _watcher = new FileSystemWatcher(watchPath)
+
+        _ = Task.Run(() =>
         {
-            IncludeSubdirectories = false,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
-            InternalBufferSize = 64 * 1024
-        };
-        _watcher.Created += (_, e) => Enqueue(e.Name);
-        _watcher.Changed += (_, e) => Enqueue(e.Name);
-        _watcher.Deleted += (_, e) => Enqueue(e.Name);
-        _watcher.Renamed += (_, e) =>
-        {
-            Enqueue(e.OldName);
-            Enqueue(e.Name);
-        };
-        _watcher.Error += (_, _) =>
-        {
-            _needsRescan = true;
-            ScheduleFlush();
-        };
-        _watcher.EnableRaisingEvents = true;
+            if (_disposed) return;
+            try
+            {
+                var watcher = new FileSystemWatcher(watchPath)
+                {
+                    IncludeSubdirectories = false,
+                    NotifyFilter = NotifyFilters.FileName | NotifyFilters.DirectoryName | NotifyFilters.LastWrite | NotifyFilters.Size,
+                    InternalBufferSize = 64 * 1024
+                };
+                watcher.Created += (_, e) => Enqueue(e.Name);
+                watcher.Changed += (_, e) => Enqueue(e.Name);
+                watcher.Deleted += (_, e) => Enqueue(e.Name);
+                watcher.Renamed += (_, e) =>
+                {
+                    Enqueue(e.OldName);
+                    Enqueue(e.Name);
+                };
+                watcher.Error += (_, _) =>
+                {
+                    _needsRescan = true;
+                    ScheduleFlush();
+                };
+                watcher.EnableRaisingEvents = true;
+
+                lock (_watcherLock)
+                {
+                    if (_disposed)
+                    {
+                        watcher.EnableRaisingEvents = false;
+                        watcher.Dispose();
+                    }
+                    else
+                    {
+                        _watcher = watcher;
+                    }
+                }
+            }
+            catch
+            {
+                // Ignore folders that reject watcher handles
+            }
+        });
     }
 
     private void Enqueue(string? name)
@@ -111,8 +146,17 @@ public sealed class IncrementalWatcher : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        _watcher.EnableRaisingEvents = false;
-        _watcher.Dispose();
+        FileSystemWatcher? w;
+        lock (_watcherLock)
+        {
+            w = _watcher;
+            _watcher = null;
+        }
+        if (w is not null)
+        {
+            w.EnableRaisingEvents = false;
+            w.Dispose();
+        }
         _timer.Dispose();
     }
 }

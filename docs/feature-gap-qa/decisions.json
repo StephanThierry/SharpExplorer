@@ -1,0 +1,139 @@
+{
+  "decisions": {
+    "tab-power-features": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "saved-sessions": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "command-palette-quick-jump": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "bookmarks-bar": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "spring-loaded-nav-anim": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": "skia-arc-plus-transform",
+      "implemented": true,
+      "note": ""
+    },
+    "home-page-hub": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "collapsible-grouping": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": "flat-virtual-header-map",
+      "implemented": true,
+      "note": ""
+    },
+    "columns-cards-photos-views": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "marquee-select-cut-marks": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "custom-property-columns": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "heatmap-compact-duration": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "dual-pane-parity-compare": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "sidebar-cloud-libs-groups": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": "full-shell-places",
+      "implemented": true,
+      "note": ""
+    },
+    "git-column-propagation-actions": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "win32-enum-polish": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "treemap-duplicate-finder": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    },
+    "two-tier-gpu-thumb-cache": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": "skbitmap-lru-plus-fnv-disk-shell",
+      "implemented": true,
+      "note": ""
+    },
+    "safe-usb-eject-reconnect": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": "cfgmgr32-autorelease",
+      "implemented": true,
+      "note": ""
+    },
+    "flaticon-uicons-icon-pack": {
+      "priority": null,
+      "designAnswer": null,
+      "implId": null,
+      "implemented": false,
+      "note": ""
+    }
+  },
+  "updatedAt": "2026-12-26T21:51:58.487Z",
+  "theme": "dark"
+}

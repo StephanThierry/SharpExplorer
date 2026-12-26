@@ -185,3 +185,99 @@ public static partial class BulkRenamePlanner
         return null;
     }
 }
+
+/// <summary>
+/// Tracks Windows Explorer-style "slow double-click" (click a sole selected item's name again
+/// while the canvas already has focus, release without dragging, wait just past OS double-click time)
+/// to trigger inline rename.
+/// </summary>
+public sealed class SlowRenameController
+{
+    public const int DefaultMinDelayMs = 450;
+    public const int DefaultMaxDelayMs = 550;
+
+    private readonly int _delayMs;
+    private int _armedIndex = -1;
+    private int _pendingIndex = -1;
+    private int _generation;
+
+    public SlowRenameController(int delayMs = DefaultMaxDelayMs)
+    {
+        _delayMs = Math.Clamp(delayMs, 200, 1500);
+    }
+
+    public int DelayMs => _delayMs;
+    public int ArmedIndex => _armedIndex;
+    public int PendingIndex => _pendingIndex;
+
+    public int? OnPointerPressed(
+        int hitIndex,
+        int clickCount,
+        bool wasCanvasFocused,
+        bool wasSoleSelectedItem,
+        bool modifiersHeld,
+        bool inNameHitArea)
+    {
+        Cancel();
+        if (clickCount == 1
+            && wasCanvasFocused
+            && wasSoleSelectedItem
+            && !modifiersHeld
+            && inNameHitArea
+            && hitIndex >= 0)
+        {
+            _armedIndex = hitIndex;
+        }
+        else
+        {
+            _armedIndex = -1;
+        }
+        return null;
+    }
+
+    public bool OnPointerReleased(int releaseIndex, bool dragStarted, bool modifiersHeld, out int generation)
+    {
+        int armed = _armedIndex;
+        _armedIndex = -1;
+        if (!dragStarted && !modifiersHeld && armed >= 0 && releaseIndex == armed)
+        {
+            _pendingIndex = armed;
+            unchecked { _generation++; }
+            generation = _generation;
+            return true;
+        }
+        generation = 0;
+        return false;
+    }
+
+    public bool TryConsumeTimer(
+        int generation,
+        int currentSelectedIndex,
+        int currentSelectedCount,
+        bool isCanvasFocused,
+        bool isDragging,
+        out int indexToRename)
+    {
+        int pending = _pendingIndex;
+        _pendingIndex = -1;
+        if (generation == _generation
+            && pending >= 0
+            && !isDragging
+            && isCanvasFocused
+            && currentSelectedCount == 1
+            && currentSelectedIndex == pending)
+        {
+            indexToRename = pending;
+            return true;
+        }
+        indexToRename = -1;
+        return false;
+    }
+
+    public void Cancel()
+    {
+        _armedIndex = -1;
+        _pendingIndex = -1;
+        unchecked { _generation++; }
+    }
+}

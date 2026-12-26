@@ -4,13 +4,17 @@ using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Media;
 using Avalonia.Platform.Storage;
+using Avalonia.Threading;
 using SharpExplorer.App.Services;
 using SharpExplorer.Core.Cache;
 using SharpExplorer.Core.Listing;
 using SharpExplorer.Core.Model;
+using SharpExplorer.Core.Navigation;
 using SharpExplorer.Core.Operations;
+using SharpExplorer.Core.Rename;
 using SharpExplorer.Core.Settings;
 using SharpExplorer.Core.Utilities;
+using SharpExplorer.Platform.Windows;
 using SortKey = SharpExplorer.Core.Listing.SortKey;
 
 namespace SharpExplorer.App.Controls;
@@ -25,6 +29,47 @@ public enum ThumbnailSize : byte
 public readonly record struct OverlayRow(string Name, bool IsDirectory, string Subtitle, PendingItemMarker Marker);
 
 public readonly record struct FolderSizeOverlay(long LogicalBytes, long AllocatedBytes, bool IsScanning, bool AccessDenied);
+
+public readonly record struct FileDropRequest(
+    IReadOnlyList<string> SourcePaths,
+    string? SubfolderName,
+    DragDropAllowedEffects ResolvedAction,
+    DragDropAllowedEffects AllowedEffects,
+    bool IsRightDrag,
+    bool IsCopyOnly,
+    Point DropPoint);
+
+internal static class InternalDragSession
+{
+    public static bool IsActive { get; private set; }
+    public static bool IsRightButton { get; private set; }
+    public static bool IsCopyOnly { get; private set; }
+    public static bool WasDroppedInternally { get; private set; }
+    public static string? OriginDirectory { get; private set; }
+    public static IReadOnlyList<string> Sources { get; private set; } = [];
+
+    public static void Begin(IReadOnlyList<string> sources, string originDir, bool isRightButton, bool isCopyOnly = false)
+    {
+        Sources = sources;
+        OriginDirectory = originDir;
+        IsRightButton = isRightButton;
+        IsCopyOnly = isCopyOnly;
+        WasDroppedInternally = false;
+        IsActive = true;
+    }
+
+    public static void MarkDroppedInternally() => WasDroppedInternally = true;
+
+    public static void End()
+    {
+        IsActive = false;
+        IsRightButton = false;
+        IsCopyOnly = false;
+        WasDroppedInternally = false;
+        OriginDirectory = null;
+        Sources = [];
+    }
+}
 
 /// <summary>
 /// Custom virtualized GPU-drawn file list control using Avalonia's Skia `DrawingContext`.
@@ -46,6 +91,8 @@ public sealed class FileCanvas : Control
     private string? _errorMessage;
 
     public string CurrentDirectory { get; set; } = "";
+    public PlainDragMode PlainDragMode { get; set; } = PlainDragMode.OsDefault;
+    public bool SpringLoadedFoldersEnabled { get; set; } = true;
     public ThumbnailService? Thumbnails { get; set; }
 
     private int _selectedIndex = -1;
@@ -62,6 +109,11 @@ public sealed class FileCanvas : Control
     private double _largeThumbnailScale = 1.0;
     private GroupByMode _groupBy = GroupByMode.None;
     private List<GroupHeader> _groups = [];
+    private readonly HashSet<string> _collapsedGroupLabels = new(StringComparer.OrdinalIgnoreCase);
+    private readonly GroupedLayoutMap _groupMap = new();
+    private int _hoverGroupIndex = -1;
+    private double _lastGroupWidth = -1;
+    private int _lastGroupCols = -1;
 
     private double _colTypeWidth = 110;
     private double _colSizeWidth = 100;
@@ -79,10 +131,24 @@ public sealed class FileCanvas : Control
     private bool _pendingRightClick;
     private int _pendingRightClickIndex = -1;
     private bool _dragCandidate;
+    private bool _rightDragCandidate;
     private Point _dragStartPoint;
     private int _dragCandidateIndex = -1;
     private bool _dragInProgress;
+    private bool _leftDragStartedThisPress;
+    private readonly SlowRenameController _slowRename = new();
+    private DispatcherTimer? _slowRenameTimer;
+    private int _slowRenameTimerGen;
+    private bool _dragOverActive;
+    private bool _dragOverWasRightButton;
+    private DragDropAllowedEffects _dragOverAction = DragDropAllowedEffects.None;
+    private string? _dragOverBadgeText;
+    private IReadOnlyList<string>? _externalDragSources;
     private int _dropTargetIndex = -1;
+    private readonly SpringLoadController _springLoad = new();
+    private DispatcherTimer? _springLoadTimer;
+    private int _springTargetIndex = -1;
+    private double _springProgress;
     private readonly Cursor _resizeCursor = new(StandardCursorType.SizeWestEast);
 
     private readonly Typeface _typeface = new("Segoe UI");
@@ -95,6 +161,7 @@ public sealed class FileCanvas : Control
 
     public event Action<int>? SelectionChanged;
     public event Action<int>? ItemActivated;
+    public event Action<int>? SlowRenameRequested;
     public event Action<int, Point>? ContextMenuRequested;
     public event Action<int, Point>? HoverChanged;
     public event Action<string>? TypeAheadChanged;
@@ -109,17 +176,53 @@ public sealed class FileCanvas : Control
         _typeAheadBuffer = "";
         _typeAheadLastTickMs = 0;
     }
+
+    public void CancelSlowRename()
+    {
+        _slowRename.Cancel();
+        _slowRenameTimer?.Stop();
+    }
+
+    private void StartSlowRenameTimer(int generation)
+    {
+        if (_slowRenameTimer is null)
+        {
+            _slowRenameTimer = new DispatcherTimer();
+            _slowRenameTimer.Tick += (_, _) =>
+            {
+                _slowRenameTimer.Stop();
+                if (_slowRename.TryConsumeTimer(_slowRenameTimerGen, _selectedIndex, _selectedIndices.Count, IsFocused, _dragInProgress, out int idx))
+                    SlowRenameRequested?.Invoke(idx);
+            };
+        }
+        _slowRenameTimer.Stop();
+        _slowRenameTimerGen = generation;
+        int delayMs = OperatingSystem.IsWindows() ? Win32DragDropHelper.GetSlowRenameDelayMs() : SlowRenameController.DefaultMaxDelayMs;
+        _slowRenameTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
+        _slowRenameTimer.Start();
+    }
+
+    private bool IsInSlowRenameHitArea(Point pt)
+    {
+        if (IsGridMode || IsListMode) return true;
+        var col = GetDetailsColumnLayout(Bounds.Width);
+        double nameRight = col.Compact ? col.XSize : col.XType;
+        return pt.X >= 8 && pt.X <= nameRight;
+    }
     public event Action? NavigateUpRequested;
     public event Action<ThumbnailSize>? ThumbnailSizeChanged;
     public event Action<double>? LargeThumbnailScaleChanged;
     public event Action<double, double, double>? ScrollStateChanged; // offset, viewport, extent
-    public event Action<IReadOnlyList<string>, string?, bool>? FilesDropped; // sources, optional subfolder name, isCopy
+    public event Action<FileDropRequest>? FilesDropped;
+    public event Action? ExternalMoveCompleted;
+    public event Action<string>? SpringLoadRequested;
 
     public FileCanvas()
     {
         Focusable = true;
         ClipToBounds = true;
         DragDrop.SetAllowDrop(this, true);
+        AddHandler(DragDrop.DragEnterEvent, OnDragEnter);
         AddHandler(DragDrop.DragOverEvent, OnDragOver);
         AddHandler(DragDrop.DragLeaveEvent, OnDragLeave);
         AddHandler(DragDrop.DropEvent, OnDrop);
@@ -204,17 +307,18 @@ public sealed class FileCanvas : Control
 
     private (double TileW, double TileH, double ThumbAreaH, double IconSize, int Cols, double Pad, double Gap) GetGridMetrics(double availWidth)
     {
-        double pad = 16;
-        double gap = 12;
+        bool isLarge = _gridThumbnailSize == ThumbnailSize.Large;
+        double pad = isLarge ? 12.0 : 16.0;
+        double gap = isLarge ? 10.0 : 12.0;
         var (tileW, tileH, thumbAreaH, iconSize) = _gridThumbnailSize switch
         {
             ThumbnailSize.Small => (112.0, 108.0, 56.0, 46.0),
             ThumbnailSize.Medium => (152.0, 162.0, 84.0, 70.0),
             _ => (
-                Math.Min(200.0 * _largeThumbnailScale, Math.Max(200.0, availWidth - pad * 2)),
-                118.0 * _largeThumbnailScale + 84.0,
-                118.0 * _largeThumbnailScale,
-                Math.Min(118.0 * _largeThumbnailScale - 18.0, 100.0 * Math.Min(_largeThumbnailScale, 2.2))),
+                Math.Min(216.0 * _largeThumbnailScale, Math.Max(216.0, availWidth - pad * 2)),
+                Math.Round(154.0 * _largeThumbnailScale) + 44.0 + 8.0,
+                Math.Round(154.0 * _largeThumbnailScale),
+                Math.Min(Math.Round(154.0 * _largeThumbnailScale) - 18.0, 96.0 * Math.Min(_largeThumbnailScale, 2.0))),
         };
         if (_viewMode == ViewMode.GridPhotos)
         {
@@ -227,14 +331,123 @@ public sealed class FileCanvas : Control
         return (tileW, tileH, thumbAreaH, iconSize, cols, pad, gap);
     }
 
+    public bool IsGrouped => _groupBy != GroupByMode.None && _groups.Count > 0;
+
     public GroupByMode GroupBy
     {
         get => _groupBy;
         set
         {
+            if (_groupBy == value) return;
             _groupBy = value;
-            _groups = _groupBy == GroupByMode.None ? [] : _catalog.ComputeGroups(_groupBy);
+            _collapsedGroupLabels.Clear();
+            RebuildGroupsAndLayout();
+            ScrollOffset = 0;
             InvalidateVisual();
+        }
+    }
+
+    public bool AreAllGroupsCollapsed
+    {
+        get
+        {
+            if (_groups.Count == 0) return false;
+            for (int i = 0; i < _groups.Count; i++)
+            {
+                if (!_collapsedGroupLabels.Contains(_groups[i].Label))
+                    return false;
+            }
+            return true;
+        }
+    }
+
+    public void ToggleGroupCollapsed(int groupIndex)
+    {
+        if (groupIndex < 0 || groupIndex >= _groups.Count) return;
+        string label = _groups[groupIndex].Label;
+        if (!_collapsedGroupLabels.Remove(label))
+            _collapsedGroupLabels.Add(label);
+        RebuildGroupMapOnly();
+        ScrollOffset = _scrollOffset;
+        InvalidateVisual();
+    }
+
+    public void ToggleAllGroupsCollapsed()
+    {
+        if (_groups.Count == 0) return;
+        if (AreAllGroupsCollapsed)
+        {
+            _collapsedGroupLabels.Clear();
+        }
+        else
+        {
+            for (int i = 0; i < _groups.Count; i++)
+                _collapsedGroupLabels.Add(_groups[i].Label);
+        }
+        RebuildGroupMapOnly();
+        ScrollOffset = _scrollOffset;
+        InvalidateVisual();
+    }
+
+    public void SelectGroup(int groupIndex)
+    {
+        if (groupIndex < 0 || groupIndex >= _groups.Count) return;
+        var grp = _groups[groupIndex];
+        if (grp.Count <= 0) return;
+        _selectedIndices.Clear();
+        for (int i = 0; i < grp.Count; i++)
+        {
+            int idx = grp.StartVisibleIndex + i;
+            if (idx >= 0 && idx < _catalog.VisibleCount)
+                _selectedIndices.Add(idx);
+        }
+        _selectedIndex = grp.StartVisibleIndex;
+        _selectionAnchor = grp.StartVisibleIndex;
+        SelectionChanged?.Invoke(_selectedIndex);
+        InvalidateVisual();
+    }
+
+    private void RebuildGroupsAndLayout()
+    {
+        _groups = _groupBy == GroupByMode.None ? [] : _catalog.ComputeGroups(_groupBy);
+        RebuildGroupMapOnly();
+    }
+
+    private void RebuildGroupMapOnly()
+    {
+        if (!IsGrouped)
+        {
+            _groupMap.Clear();
+            return;
+        }
+        double w = Math.Max(1, Bounds.Width);
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(w);
+            _lastGroupWidth = w;
+            _lastGroupCols = m.Cols;
+            _groupMap.RebuildGrid(_groups, _collapsedGroupLabels, m.Cols, m.Pad, m.TileH, m.Gap, _queuedArrivals.Count);
+        }
+        else
+        {
+            _lastGroupWidth = w;
+            _lastGroupCols = 1;
+            _groupMap.RebuildDetails(_groups, _collapsedGroupLabels, _rowHeight, _queuedArrivals.Count);
+        }
+    }
+
+    private void EnsureGroupLayoutCurrent(double width)
+    {
+        if (!IsGrouped) return;
+        if (IsGridMode)
+        {
+            int cols = GetGridMetrics(width).Cols;
+            if (Math.Abs(_lastGroupWidth - width) > 0.5 || _lastGroupCols != cols || _groupMap.GridBands.Count == 0)
+                RebuildGroupMapOnly();
+        }
+        else if (_groupMap.DetailsRows.Count == 0)
+        {
+            RebuildGroupMapOnly();
         }
     }
 
@@ -257,6 +470,11 @@ public sealed class FileCanvas : Control
         SortSpec sortSpec,
         IReadOnlyList<PendingListItem>? pendingMarkers = null)
     {
+        if (!ReferenceEquals(_catalog, catalog))
+        {
+            CancelSlowRename();
+            ResetSpringLoad();
+        }
         _catalog = catalog;
         _sortSpec = sortSpec;
 
@@ -292,6 +510,7 @@ public sealed class FileCanvas : Control
 
         _queuedArrivals = arrivals;
         _nameMarkers = markers;
+        RebuildGroupsAndLayout();
 
         if (_selectedIndex >= TotalDisplayRows)
             _selectedIndex = TotalDisplayRows - 1;
@@ -362,6 +581,7 @@ public sealed class FileCanvas : Control
 
     public void ClearSelection()
     {
+        CancelSlowRename();
         _selectedIndices.Clear();
         _selectedIndex = -1;
         _selectionAnchor = -1;
@@ -529,6 +749,11 @@ public sealed class FileCanvas : Control
 
     public double GetExtentHeight()
     {
+        if (IsGrouped && (IsGridMode || !IsListMode))
+        {
+            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+            return _groupMap.TotalHeight;
+        }
         if (IsGridMode)
         {
             var m = GetGridMetrics(Bounds.Width);
@@ -555,12 +780,28 @@ public sealed class FileCanvas : Control
         if (IsGridMode)
         {
             var m = GetGridMetrics(w);
-            int row = visibleIndex / m.Cols;
-            int col = visibleIndex % m.Cols;
-            double x = m.Pad + col * (m.TileW + m.Gap);
-            double y = m.Pad + row * (m.TileH + m.Gap) - _scrollOffset;
+            double x;
+            double y;
+            if (IsGrouped)
+            {
+                EnsureGroupLayoutCurrent(w);
+                if (_groupMap.GetGridItemPosition(visibleIndex, m.Cols, m.Pad, m.TileW, m.TileH, m.Gap) is not { } pos)
+                    return null;
+                x = pos.X;
+                y = pos.Y - _scrollOffset;
+            }
+            else
+            {
+                int row = visibleIndex / m.Cols;
+                int col = visibleIndex % m.Cols;
+                x = m.Pad + col * (m.TileW + m.Gap);
+                y = m.Pad + row * (m.TileH + m.Gap) - _scrollOffset;
+            }
             bool isSmall = _gridThumbnailSize == ThumbnailSize.Small;
-            return new Rect(x + 6, y + 7 + m.ThumbAreaH + (isSmall ? 5 : 7), Math.Max(90, m.TileW - 12), 26);
+            bool isLarge = _gridThumbnailSize == ThumbnailSize.Large;
+            double stagePadTop = isLarge ? 4 : (isSmall ? 5 : 8);
+            double nameGap = isLarge ? 5 : (isSmall ? 5 : 7);
+            return new Rect(x + 6, y + stagePadTop + m.ThumbAreaH + nameGap, Math.Max(90, m.TileW - 12), 24);
         }
 
         if (IsListMode)
@@ -575,7 +816,18 @@ public sealed class FileCanvas : Control
 
         double rowIconSize = Math.Clamp(_rowHeight * 0.60, 14, 24);
         double nameX = 16 + rowIconSize + 10;
-        double rowY = HeaderHeight + visibleIndex * _rowHeight - _scrollOffset;
+        double rowY;
+        if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(w);
+            if (_groupMap.GetDetailsItemY(visibleIndex) is not { } gy)
+                return null;
+            rowY = HeaderHeight + gy - _scrollOffset;
+        }
+        else
+        {
+            rowY = HeaderHeight + visibleIndex * _rowHeight - _scrollOffset;
+        }
         double boxW = Math.Clamp(GetDetailsNameColWidth(w) - nameX, 160, Math.Max(160, w - nameX - 16));
         return new Rect(nameX - 2, rowY + 1, boxW, Math.Max(22, _rowHeight - 2));
     }
@@ -588,8 +840,19 @@ public sealed class FileCanvas : Control
         if (IsGridMode)
         {
             var m = GetGridMetrics(Bounds.Width);
-            int row = index / m.Cols;
-            double top = m.Pad + row * (m.TileH + m.Gap);
+            double top;
+            if (IsGrouped)
+            {
+                EnsureGroupLayoutCurrent(Bounds.Width);
+                if (_groupMap.GetGridItemPosition(index, m.Cols, m.Pad, m.TileW, m.TileH, m.Gap) is not { } pos)
+                    return;
+                top = pos.Y;
+            }
+            else
+            {
+                int row = index / m.Cols;
+                top = m.Pad + row * (m.TileH + m.Gap);
+            }
             double bottom = top + m.TileH;
             double vp = GetViewportHeight();
             if (top < _scrollOffset)
@@ -611,7 +874,18 @@ public sealed class FileCanvas : Control
                 ScrollOffset = bottom - vp + lm.Pad;
             return;
         }
-        double rTop = index * _rowHeight;
+        double rTop;
+        if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(Bounds.Width);
+            if (_groupMap.GetDetailsItemY(index) is not { } gy)
+                return;
+            rTop = gy;
+        }
+        else
+        {
+            rTop = index * _rowHeight;
+        }
         double rBottom = rTop + _rowHeight;
         double rVp = GetViewportHeight();
         if (rTop < _scrollOffset)
@@ -708,6 +982,8 @@ public sealed class FileCanvas : Control
             return;
         }
 
+        Thumbnails?.ClearOwner(this);
+
         // Compact Multi-Column List View Mode
         if (IsListMode)
         {
@@ -752,14 +1028,38 @@ public sealed class FileCanvas : Control
         // Virtualized row window
         double vp = GetViewportHeight();
         int totalRows = TotalDisplayRows;
-        int firstRow = Math.Max(0, (int)(_scrollOffset / _rowHeight));
-        int lastRow = Math.Min(totalRows - 1, (int)((_scrollOffset + vp) / _rowHeight) + 1);
+        if (IsGrouped)
+            EnsureGroupLayoutCurrent(w);
+
+        int firstRow = IsGrouped
+            ? _groupMap.FindFirstDetailsRow(_scrollOffset)
+            : Math.Max(0, (int)(_scrollOffset / _rowHeight));
+        int lastRow = IsGrouped
+            ? _groupMap.FindLastDetailsRow(_scrollOffset, vp)
+            : Math.Min(totalRows - 1, (int)((_scrollOffset + vp) / _rowHeight) + 1);
 
         using (context.PushClip(new Rect(0, HeaderHeight, w, vp)))
         {
-            for (int r = firstRow; r <= lastRow; r++)
+            for (int iter = firstRow; iter <= lastRow; iter++)
             {
-                double y = HeaderHeight + r * _rowHeight - _scrollOffset;
+                int r = iter;
+                double y;
+                if (IsGrouped)
+                {
+                    var grow = _groupMap.DetailsRows[iter];
+                    y = HeaderHeight + grow.YTop - _scrollOffset;
+                    if (grow.IsHeader)
+                    {
+                        bool collapsed = _collapsedGroupLabels.Contains(grow.Label);
+                        DrawGroupHeaderRow(context, new Rect(0, y, w, grow.Height), grow.GroupIndex, grow.Label, grow.ItemCount, collapsed, textBrush, mutedBrush, accentBrush, borderPen);
+                        continue;
+                    }
+                    r = grow.VisibleIndex;
+                }
+                else
+                {
+                    y = HeaderHeight + r * _rowHeight - _scrollOffset;
+                }
                 var rowRect = new Rect(0, y, w, _rowHeight);
 
                 if (r < _catalog.VisibleCount)
@@ -1028,24 +1328,29 @@ public sealed class FileCanvas : Control
         double tileW = m.TileW, tileH = m.TileH, thumbAreaH = m.ThumbAreaH, iconSize = m.IconSize, pad = m.Pad, gap = m.Gap;
         int cols = m.Cols;
         bool isSmall = _gridThumbnailSize == ThumbnailSize.Small;
+        bool isLarge = _gridThumbnailSize == ThumbnailSize.Large;
 
         var stageFill = new SolidColorBrush(_isDark ? Color.FromArgb(46, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42));
-        var nameFontSize = isSmall ? 10.5 : (_gridThumbnailSize == ThumbnailSize.Medium ? 11.5 : 12.5);
+        var nameFontSize = isSmall ? 10.5 : (isLarge ? 12.2 : 11.5);
         var subFontSize = isSmall ? 9.5 : 10.5;
         var badgeBg = new SolidColorBrush(_isDark ? Color.Parse("#11161D") : Color.Parse("#FFFFFF"));
 
         int total = TotalDisplayRows;
-        for (int i = 0; i < total; i++)
+        long thumbGen = Thumbnails?.BeginRenderPass(this) ?? 0;
+        try
         {
-            int col = i % cols;
-            int row = i / cols;
-            double x = pad + col * (tileW + gap);
-            double y = pad + row * (tileH + gap) - _scrollOffset;
-            if (y + tileH < 0 || y > bounds.Height) continue;
+            if (total > 0)
+            {
+                double rowStride = tileH + gap;
+                int visualOrder = 0;
+
+                void RenderTile(int i, double x, double y)
+                {
+                    if (y + tileH < 0 || y > bounds.Height) return;
 
             var rect = new Rect(x, y, tileW, tileH);
-            double stagePadX = isSmall ? 6 : 8;
-            double stagePadTop = isSmall ? 5 : 8;
+            double stagePadX = isLarge ? 4 : (isSmall ? 6 : 8);
+            double stagePadTop = isLarge ? 4 : (isSmall ? 5 : 8);
             var stageRect = new Rect(x + stagePadX, y + stagePadTop, tileW - stagePadX * 2, thumbAreaH);
             double iconCx = stageRect.Center.X;
             double iconCy = stageRect.Center.Y;
@@ -1069,28 +1374,61 @@ public sealed class FileCanvas : Control
                 context.DrawRectangle(fill, isSelected ? new Pen(accentBrush, 1.8) : borderPen, rect, 9, 9);
                 context.DrawRectangle(stageFill, null, stageRect, 6, 6);
 
+                FolderPreviewResult? folderPreview = null;
                 if (entry.IsDirectory)
                 {
-                    DrawFolderIcon(context, iconCx, iconCy, iconSize, folderBrush, _isDark);
+                    bool drewFolderGallery = false;
+                    if (isLarge
+                        && !entry.IsCloudPlaceholder
+                        && Thumbnails is not null
+                        && !string.IsNullOrEmpty(CurrentDirectory))
+                    {
+                        string folderPath = Path.Combine(CurrentDirectory, name);
+                        if (Thumbnails.TryGetOrRequestFolderPreview(
+                                folderPath,
+                                entry.ModifiedUtcTicks,
+                                () => InvalidateVisual(),
+                                out folderPreview,
+                                owner: this,
+                                renderGeneration: thumbGen,
+                                visualOrder: visualOrder++)
+                            && folderPreview is { HasMedia: true, Bitmaps.Length: > 0 })
+                        {
+                            DrawFolderMiniGallery(context, stageRect, folderPreview, folderBrush, borderPen, _isDark);
+                            drewFolderGallery = true;
+                        }
+                    }
+
+                    if (!drewFolderGallery)
+                        DrawFolderIcon(context, iconCx, iconCy, iconSize, folderBrush, _isDark);
                 }
                 else
                 {
                     bool drewThumb = false;
                     bool isImage = ThumbnailCache.IsSupportedImageExtension(ext) || ThumbnailCache.IsSvgExtension(ext);
                     bool isVideo = !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
+                    bool isShellThumb = !isImage && !isVideo && OperatingSystem.IsWindows() && ShellThumbnailProvider.IsShellThumbnailExtension(ext);
                     if (!entry.IsCloudPlaceholder
                         && Thumbnails is not null
                         && !string.IsNullOrEmpty(CurrentDirectory)
-                        && (isImage || isVideo))
+                        && (isImage || isVideo || isShellThumb))
                     {
                         string fullPath = Path.Combine(CurrentDirectory, name);
                         int requestedW = (int)Math.Ceiling(stageRect.Width);
-                        if (Thumbnails.TryGetOrRequest(fullPath, entry.ModifiedUtcTicks, requestedW, () => InvalidateVisual(), out var thumb)
+                        if (Thumbnails.TryGetOrRequest(
+                                fullPath,
+                                entry.ModifiedUtcTicks,
+                                requestedW,
+                                () => InvalidateVisual(),
+                                out var thumb,
+                                owner: this,
+                                renderGeneration: thumbGen,
+                                visualOrder: visualOrder++)
                             && thumb is not null
                             && thumb.PixelSize.Width > 0
                             && thumb.PixelSize.Height > 0)
                         {
-                            var fitArea = stageRect.Deflate(4);
+                            var fitArea = stageRect.Deflate(isLarge ? 1.5 : 4);
                             double srcW = thumb.PixelSize.Width;
                             double srcH = thumb.PixelSize.Height;
                             double scale = Math.Min(fitArea.Width / srcW, fitArea.Height / srcH);
@@ -1119,18 +1457,23 @@ public sealed class FileCanvas : Control
                 var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, textBrush)
                 {
                     MaxTextWidth = tileW - 14,
-                    MaxLineCount = isSmall ? 1 : 2,
+                    MaxLineCount = (isSmall || isLarge) ? 1 : 2,
                     Trimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center
                 };
-                double nameTop = stageRect.Bottom + (isSmall ? 6 : 8);
+                double nameTop = stageRect.Bottom + (isLarge ? 5 : (isSmall ? 6 : 8));
                 context.DrawText(ft, new Point(x + 7, nameTop));
 
                 string sub = marker == PendingItemMarker.QueuedDelete ? "Queued delete"
-                    : entry.IsDirectory ? "Folder"
+                    : entry.IsDirectory
+                        ? (folderPreview is { HasMedia: true, TotalMediaCount: > 0 }
+                            ? $"Folder · {folderPreview.TotalMediaCount}{(folderPreview.HasMore ? "+" : "")} media"
+                            : "Folder")
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
                 var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
-                double subY = Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
+                double subY = isLarge
+                    ? nameTop + ft.Height + 2
+                    : Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
                 context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, Math.Min(subY, y + tileH - sft.Height - 4)));
             }
             else
@@ -1153,16 +1496,72 @@ public sealed class FileCanvas : Control
                 var ft = new FormattedText(ghost.Name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, nameFontSize, isArriving ? accentBrush : queuedBrush)
                 {
                     MaxTextWidth = tileW - 14,
-                    MaxLineCount = isSmall ? 1 : 2,
+                    MaxLineCount = (isSmall || isLarge) ? 1 : 2,
                     Trimming = TextTrimming.CharacterEllipsis,
                     TextAlignment = TextAlignment.Center
                 };
-                double nameTop = stageRect.Bottom + (isSmall ? 6 : 8);
+                double nameTop = stageRect.Bottom + (isLarge ? 5 : (isSmall ? 6 : 8));
                 context.DrawText(ft, new Point(x + 7, nameTop));
                 var sft = new FormattedText(ghost.Subtitle, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, isArriving ? accentBrush : mutedBrush);
-                double subY = Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
+                double subY = isLarge
+                    ? nameTop + ft.Height + 2
+                    : Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
                 context.DrawText(sft, new Point(x + (tileW - sft.Width) / 2.0, Math.Min(subY, y + tileH - sft.Height - 4)));
             }
+                }
+
+                if (IsGrouped)
+                {
+                    EnsureGroupLayoutCurrent(bounds.Width);
+                    var bands = _groupMap.GridBands;
+                    for (int b = 0; b < bands.Count; b++)
+                    {
+                        var band = bands[b];
+                        double hy = band.HeaderY - _scrollOffset;
+                        if (hy + GroupedLayoutMap.GroupHeaderHeight >= 0 && hy <= bounds.Height)
+                            DrawGroupHeaderRow(context, new Rect(pad, hy, Math.Max(40, bounds.Width - pad * 2), GroupedLayoutMap.GroupHeaderHeight), band.GroupIndex, band.Label, band.Count, band.Collapsed, textBrush, mutedBrush, accentBrush, borderPen);
+
+                        if (band.Collapsed) continue;
+                        double itemsEnd = band.ItemsStartY + band.GridRows * rowStride - _scrollOffset;
+                        if (itemsEnd < 0 || band.ItemsStartY - _scrollOffset > bounds.Height) continue;
+
+                        int firstBandRow = Math.Max(0, (int)Math.Floor((_scrollOffset - band.ItemsStartY) / rowStride));
+                        int lastBandRow = Math.Min(band.GridRows - 1, (int)Math.Ceiling((_scrollOffset + bounds.Height - band.ItemsStartY) / rowStride));
+                        for (int r = firstBandRow; r <= lastBandRow; r++)
+                        {
+                            for (int c = 0; c < cols; c++)
+                            {
+                                int local = r * cols + c;
+                                if (local >= band.Count) break;
+                                double tx = pad + c * (tileW + gap);
+                                double ty = band.ItemsStartY + r * rowStride - _scrollOffset;
+                                RenderTile(band.StartVisibleIndex + local, tx, ty);
+                            }
+                        }
+                    }
+                }
+                else
+                {
+                    int totalRows = (total + cols - 1) / cols;
+                    int firstRow = Math.Max(0, (int)Math.Floor((_scrollOffset - pad) / rowStride));
+                    int lastRow = Math.Min(totalRows - 1, (int)Math.Ceiling((_scrollOffset + bounds.Height - pad) / rowStride));
+                    int firstIdx = firstRow * cols;
+                    int lastIdx = Math.Min(total - 1, (lastRow + 1) * cols - 1);
+
+                    for (int i = firstIdx; i <= lastIdx; i++)
+                    {
+                        int col = i % cols;
+                        int row = i / cols;
+                        double x = pad + col * (tileW + gap);
+                        double y = pad + row * rowStride - _scrollOffset;
+                        RenderTile(i, x, y);
+                    }
+                }
+            }
+        }
+        finally
+        {
+            Thumbnails?.EndRenderPass(this);
         }
 
         if (total == 0)
@@ -1314,6 +1713,99 @@ public sealed class FileCanvas : Control
         context.DrawGeometry(Brushes.White, null, geo);
     }
 
+    private void DrawFolderMiniGallery(
+        DrawingContext context,
+        Rect stageRect,
+        FolderPreviewResult preview,
+        IBrush folderBrush,
+        Pen borderPen,
+        bool isDark)
+    {
+        double tabW = Math.Clamp(stageRect.Width * 0.36, 48, 86);
+        double tabH = 8.5;
+        var tabBrush = new SolidColorBrush(isDark ? Color.FromArgb(205, 245, 158, 11) : Color.FromArgb(220, 217, 119, 6));
+        context.DrawRectangle(tabBrush, null, new Rect(stageRect.X + 2, stageRect.Y + 1, tabW, tabH + 4), 4, 4);
+
+        var bodyRect = new Rect(
+            stageRect.X + 1,
+            stageRect.Y + 6.5,
+            Math.Max(16, stageRect.Width - 2),
+            Math.Max(16, stageRect.Height - 7.5));
+        var frameBg = new SolidColorBrush(isDark ? Color.Parse("#141922") : Color.Parse("#E2E8F0"));
+        var framePen = new Pen(new SolidColorBrush(isDark ? Color.FromArgb(150, 245, 158, 11) : Color.FromArgb(165, 217, 119, 6)), 1.25);
+        context.DrawRectangle(frameBg, framePen, bodyRect, 6, 6);
+
+        var inner = bodyRect.Deflate(3.0);
+        var cells = FolderGalleryLayout.ComputeCellRects(
+            preview.Bitmaps.Length,
+            inner.X,
+            inner.Y,
+            inner.Width,
+            inner.Height,
+            gap: 2.5);
+
+        for (int idx = 0; idx < cells.Length; idx++)
+        {
+            var bmp = preview.Bitmaps[idx];
+            if (bmp.PixelSize.Width <= 0 || bmp.PixelSize.Height <= 0)
+                continue;
+
+            var cellRect = new Rect(cells[idx].X, cells[idx].Y, cells[idx].Width, cells[idx].Height);
+            var crop = FolderGalleryLayout.ComputeCenterCropSourceRect(
+                bmp.PixelSize.Width,
+                bmp.PixelSize.Height,
+                cellRect.Width,
+                cellRect.Height);
+
+            using (context.PushClip(new RoundedRect(cellRect, 3.5)))
+            {
+                context.DrawImage(bmp, new Rect(crop.X, crop.Y, crop.Width, crop.Height), cellRect);
+            }
+
+            if (idx < preview.IsVideo.Length && preview.IsVideo[idx])
+            {
+                double radius = Math.Clamp(Math.Min(cellRect.Width, cellRect.Height) * 0.18, 7.0, 14.0);
+                double cx = cellRect.Center.X;
+                double cy = cellRect.Center.Y;
+                context.DrawEllipse(
+                    new SolidColorBrush(Color.FromArgb(185, 11, 16, 24)),
+                    new Pen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)), 1.1),
+                    new Point(cx, cy),
+                    radius,
+                    radius);
+                double triH = radius * 0.85;
+                double triW = triH * 0.86;
+                double ox = radius * 0.10;
+                var tri = new StreamGeometry();
+                using (var g = tri.Open())
+                {
+                    g.BeginFigure(new Point(cx - triW * 0.45 + ox, cy - triH / 2.0), isFilled: true);
+                    g.LineTo(new Point(cx + triW * 0.55 + ox, cy));
+                    g.LineTo(new Point(cx - triW * 0.45 + ox, cy + triH / 2.0));
+                    g.EndFigure(isClosed: true);
+                }
+                context.DrawGeometry(Brushes.White, null, tri);
+            }
+        }
+
+        int overflow = preview.TotalMediaCount - preview.Bitmaps.Length;
+        if (overflow > 0)
+        {
+            string label = $"+{overflow}{(preview.HasMore ? "+" : "")}";
+            var ft = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, 9.8, Brushes.White);
+            double pillW = Math.Max(22, ft.Width + 10);
+            double pillH = 16;
+            var pillRect = new Rect(inner.Right - pillW - 3, inner.Bottom - pillH - 3, pillW, pillH);
+            context.DrawRectangle(
+                new SolidColorBrush(Color.FromArgb(205, 11, 16, 24)),
+                new Pen(new SolidColorBrush(Color.FromArgb(110, 255, 255, 255)), 0.8),
+                pillRect,
+                8,
+                8);
+            context.DrawText(ft, new Point(pillRect.X + (pillRect.Width - ft.Width) / 2.0, pillRect.Y + (pillRect.Height - ft.Height) / 2.0));
+        }
+    }
+
     private static void DrawClockIcon(DrawingContext ctx, double cx, double cy, double size, IBrush brush, bool drawBackdrop = false, IBrush? backdropBrush = null)
     {
         double radius = size * 0.42;
@@ -1376,9 +1868,69 @@ public sealed class FileCanvas : Control
         ctx.DrawEllipse(new SolidColorBrush(Color.Parse("#111827")), null, new Point(cx, cy + 2.7), 0.65, 0.65);
     }
 
+    private void DrawGroupHeaderRow(
+        DrawingContext context,
+        Rect rect,
+        int groupIndex,
+        string label,
+        int itemCount,
+        bool collapsed,
+        IBrush textBrush,
+        IBrush mutedBrush,
+        IBrush accentBrush,
+        Pen borderPen)
+    {
+        if (groupIndex == _hoverGroupIndex)
+        {
+            var hoverFill = new SolidColorBrush(_isDark ? Color.FromArgb(26, 255, 255, 255) : Color.FromArgb(14, 15, 23, 42));
+            context.FillRectangle(hoverFill, rect, 4);
+        }
+
+        string chevron = collapsed ? "▸" : "▾";
+        var chevronFt = new FormattedText(chevron, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, 11.5, accentBrush);
+        context.DrawText(chevronFt, new Point(rect.X + 10, rect.Y + (rect.Height - chevronFt.Height) / 2.0));
+
+        var titleFt = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, 12.0, textBrush);
+        context.DrawText(titleFt, new Point(rect.X + 28, rect.Y + (rect.Height - titleFt.Height) / 2.0));
+
+        string countStr = itemCount.ToString(CultureInfo.InvariantCulture);
+        var countFt = new FormattedText(countStr, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, 10.5, mutedBrush);
+        double pillW = Math.Max(22, countFt.Width + 14);
+        double pillH = 18;
+        var pillRect = new Rect(rect.Right - pillW - 10, rect.Y + (rect.Height - pillH) / 2.0, pillW, pillH);
+        var pillBg = new SolidColorBrush(_isDark ? Color.FromArgb(44, 148, 163, 184) : Color.FromArgb(28, 71, 85, 105));
+        context.DrawRectangle(pillBg, null, pillRect, 9, 9);
+        context.DrawText(countFt, new Point(pillRect.X + (pillRect.Width - countFt.Width) / 2.0, pillRect.Y + (pillRect.Height - countFt.Height) / 2.0));
+
+        context.DrawLine(borderPen, new Point(rect.X + 8, rect.Bottom - 0.5), new Point(rect.Right - 8, rect.Bottom - 0.5));
+    }
+
+    private int HitTestGroupHeader(Point pt)
+    {
+        if (!IsGrouped) return -1;
+        EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+        if (IsGridMode)
+        {
+            var m = GetGridMetrics(Bounds.Width);
+            _groupMap.HitTestGrid(pt.X, pt.Y + _scrollOffset, m.Cols, m.Pad, m.TileW, m.TileH, m.Gap, out int grpHit, out _);
+            return grpHit;
+        }
+        if (IsListMode || pt.Y < HeaderHeight) return -1;
+        int rowIdx = _groupMap.FindDetailsRowIndexAtY(pt.Y - HeaderHeight + _scrollOffset);
+        if (rowIdx >= 0 && _groupMap.DetailsRows[rowIdx].IsHeader)
+            return _groupMap.DetailsRows[rowIdx].GroupIndex;
+        return -1;
+    }
+
     private int HitTestGridIndex(Point pt)
     {
         var m = GetGridMetrics(Bounds.Width);
+        if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+            _groupMap.HitTestGrid(pt.X, pt.Y + _scrollOffset, m.Cols, m.Pad, m.TileW, m.TileH, m.Gap, out _, out int itemHit);
+            return itemHit >= 0 && itemHit < TotalDisplayRows ? itemHit : -1;
+        }
         double py = pt.Y + _scrollOffset - m.Pad;
         double px = pt.X - m.Pad;
         if (px < 0 || py < 0) return -1;
@@ -1492,14 +2044,24 @@ public sealed class FileCanvas : Control
         }
 
         int div = HitTestHeaderDivider(pt);
-        if (_dragCandidate && !_dragInProgress && e.GetCurrentPoint(this).Properties.IsLeftButtonPressed)
+        var moveProps = e.GetCurrentPoint(this).Properties;
+        bool leftDrag = _dragCandidate && !_dragInProgress && moveProps.IsLeftButtonPressed;
+        bool rightHeld = moveProps.IsRightButtonPressed
+            || (OperatingSystem.IsWindows() && Win32DragDropHelper.IsLogicalRightMouseButtonDown());
+        bool rightDrag = _rightDragCandidate && !_dragInProgress && rightHeld;
+        if (leftDrag || rightDrag)
         {
             double dx = pt.X - _dragStartPoint.X;
             double dy = pt.Y - _dragStartPoint.Y;
             if (dx * dx + dy * dy >= 36.0)
             {
+                bool isRight = rightDrag;
+                if (leftDrag) _leftDragStartedThisPress = true;
+                CancelSlowRename();
                 _dragCandidate = false;
-                _ = BeginDragAsync(e);
+                _rightDragCandidate = false;
+                _pendingRightClick = false;
+                _ = BeginDragAsync(e, isRight);
                 return;
             }
         }
@@ -1510,8 +2072,13 @@ public sealed class FileCanvas : Control
             InvalidateVisual();
         }
 
+        int hoverGrp = HitTestGroupHeader(pt);
         int next;
-        if (IsGridMode)
+        if (hoverGrp >= 0)
+        {
+            next = -1;
+        }
+        else if (IsGridMode)
         {
             next = HitTestGridIndex(pt);
         }
@@ -1519,13 +2086,21 @@ public sealed class FileCanvas : Control
         {
             next = HitTestListIndex(pt);
         }
+        else if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+            int rowIdx = pt.Y < HeaderHeight ? -1 : _groupMap.FindDetailsRowIndexAtY(pt.Y - HeaderHeight + _scrollOffset);
+            next = rowIdx >= 0 && !_groupMap.DetailsRows[rowIdx].IsHeader ? _groupMap.DetailsRows[rowIdx].VisibleIndex : -1;
+            if (next >= TotalDisplayRows) next = -1;
+        }
         else
         {
             next = pt.Y < HeaderHeight ? -1 : (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
             if (next >= TotalDisplayRows) next = -1;
         }
-        if (next != _hoverIndex)
+        if (hoverGrp != _hoverGroupIndex || next != _hoverIndex)
         {
+            _hoverGroupIndex = hoverGrp;
             _hoverIndex = next;
             HoverChanged?.Invoke(_hoverIndex, pt);
             InvalidateVisual();
@@ -1537,6 +2112,14 @@ public sealed class FileCanvas : Control
         if (IsGridMode) return HitTestGridIndex(pt);
         if (IsListMode) return HitTestListIndex(pt);
         if (pt.Y < HeaderHeight) return -1;
+        if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+            int rowIdx = _groupMap.FindDetailsRowIndexAtY(pt.Y - HeaderHeight + _scrollOffset);
+            if (rowIdx < 0 || _groupMap.DetailsRows[rowIdx].IsHeader) return -1;
+            int visIdx = _groupMap.DetailsRows[rowIdx].VisibleIndex;
+            return visIdx >= 0 && visIdx < TotalDisplayRows ? visIdx : -1;
+        }
         int idx = (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
         return idx >= 0 && idx < TotalDisplayRows ? idx : -1;
     }
@@ -1544,26 +2127,39 @@ public sealed class FileCanvas : Control
     protected override void OnPointerReleased(PointerReleasedEventArgs e)
     {
         base.OnPointerReleased(e);
-        if (e.InitialPressMouseButton == MouseButton.Left && _dragCandidate)
+        if (e.InitialPressMouseButton == MouseButton.Left)
         {
-            int releaseIdx = _dragCandidateIndex;
-            _dragCandidate = false;
-            _dragCandidateIndex = -1;
+            var relPt = e.GetPosition(this);
             bool ctrlHeld = e.KeyModifiers.HasFlag(KeyModifiers.Control);
             bool shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
-            if (!ctrlHeld && !shiftHeld && releaseIdx >= 0 && _selectedIndices.Count > 1 && IsIndexSelected(releaseIdx))
-                SelectIndex(releaseIdx, ensureVisible: false);
+            bool dragged = _leftDragStartedThisPress;
+            _leftDragStartedThisPress = false;
+            if (_dragCandidate)
+            {
+                int releaseIdx = _dragCandidateIndex;
+                _dragCandidate = false;
+                _dragCandidateIndex = -1;
+                if (!ctrlHeld && !shiftHeld && releaseIdx >= 0 && _selectedIndices.Count > 1 && IsIndexSelected(releaseIdx))
+                    SelectIndex(releaseIdx, ensureVisible: false);
+            }
+            int relHit = HitTestItemIndex(relPt);
+            if (_slowRename.OnPointerReleased(relHit, dragged, ctrlHeld || shiftHeld, out int srGen))
+                StartSlowRenameTimer(srGen);
         }
-        if (e.InitialPressMouseButton == MouseButton.Right && _pendingRightClick)
+        if (e.InitialPressMouseButton == MouseButton.Right)
         {
-            _pendingRightClick = false;
-            var pt = e.GetPosition(this);
-            int idx = HitTestItemIndex(pt);
-            if (idx != _pendingRightClickIndex)
-                SelectIndex(idx, ensureVisible: false);
-            ContextMenuRequested?.Invoke(idx, pt);
-            e.Handled = true;
-            return;
+            _rightDragCandidate = false;
+            if (_pendingRightClick)
+            {
+                _pendingRightClick = false;
+                var pt = e.GetPosition(this);
+                int idx = HitTestItemIndex(pt);
+                if (idx != _pendingRightClickIndex)
+                    SelectIndex(idx, ensureVisible: false);
+                ContextMenuRequested?.Invoke(idx, pt);
+                e.Handled = true;
+                return;
+            }
         }
         if (_resizeDivider != 0)
         {
@@ -1579,6 +2175,7 @@ public sealed class FileCanvas : Control
     protected override void OnPointerCaptureLost(PointerCaptureLostEventArgs e)
     {
         base.OnPointerCaptureLost(e);
+        CancelSlowRename();
         if (_resizeDivider != 0)
         {
             _resizeDivider = 0;
@@ -1607,9 +2204,16 @@ public sealed class FileCanvas : Control
         if (dirty) InvalidateVisual();
     }
 
+    protected override void OnLostFocus(Avalonia.Interactivity.RoutedEventArgs e)
+    {
+        base.OnLostFocus(e);
+        CancelSlowRename();
+    }
+
     protected override void OnPointerPressed(PointerPressedEventArgs e)
     {
         base.OnPointerPressed(e);
+        bool wasFocused = IsFocused;
         Focus();
         HoverChanged?.Invoke(-1, default);
         var pt = e.GetPosition(this);
@@ -1617,17 +2221,28 @@ public sealed class FileCanvas : Control
 
         if (props.IsRightButtonPressed)
         {
+            CancelSlowRename();
             if (!IsGridMode && !IsListMode && pt.Y < HeaderHeight)
             {
                 _pendingRightClick = false;
+                _rightDragCandidate = false;
                 e.Handled = true;
                 return;
             }
             int rIdx = HitTestItemIndex(pt);
-            if (rIdx >= 0 && !IsIndexSelected(rIdx))
-                SelectIndex(rIdx, ensureVisible: false);
-            else if (rIdx < 0)
+            if (rIdx >= 0)
+            {
+                if (!IsIndexSelected(rIdx))
+                    SelectIndex(rIdx, ensureVisible: false);
+                _rightDragCandidate = true;
+                _dragStartPoint = pt;
+                _dragCandidateIndex = rIdx;
+            }
+            else
+            {
                 ClearSelection();
+                _rightDragCandidate = false;
+            }
             _pendingRightClick = true;
             _pendingRightClickIndex = rIdx;
             e.Handled = true;
@@ -1642,9 +2257,26 @@ public sealed class FileCanvas : Control
 
         if (IsGridMode || IsListMode)
         {
+            if (IsGridMode)
+            {
+                int grpHit = HitTestGroupHeader(pt);
+                if (grpHit >= 0)
+                {
+                    CancelSlowRename();
+                    _dragCandidate = false;
+                    if (shiftHeld || pt.X >= Bounds.Width - 64)
+                        SelectGroup(grpHit);
+                    else
+                        ToggleGroupCollapsed(grpHit);
+                    e.Handled = true;
+                    return;
+                }
+            }
             int gIdx = IsGridMode ? HitTestGridIndex(pt) : HitTestListIndex(pt);
             if (gIdx >= 0)
             {
+                bool wasSoleSelected = _selectedIndices.Count == 1 && _selectedIndex == gIdx;
+                _leftDragStartedThisPress = false;
                 if (!ctrlHeld && !shiftHeld && e.ClickCount == 1 && IsIndexSelected(gIdx) && _selectedIndices.Count > 1)
                 {
                     _dragCandidate = true;
@@ -1666,18 +2298,31 @@ public sealed class FileCanvas : Control
                     }
                 }
                 if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
+                {
+                    CancelSlowRename();
                     ItemActivated?.Invoke(gIdx);
+                }
+                else
+                {
+                    _slowRename.OnPointerPressed(gIdx, e.ClickCount, wasFocused, wasSoleSelected, ctrlHeld || shiftHeld, IsInSlowRenameHitArea(pt));
+                }
             }
             else if (!ctrlHeld && !shiftHeld)
             {
+                CancelSlowRename();
                 _dragCandidate = false;
                 ClearSelection();
+            }
+            else
+            {
+                CancelSlowRename();
             }
             return;
         }
 
         if (pt.Y < HeaderHeight)
         {
+            CancelSlowRename();
             int div = HitTestHeaderDivider(pt);
             if (div != 0)
             {
@@ -1706,9 +2351,24 @@ public sealed class FileCanvas : Control
             return;
         }
 
-        int idx = (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
+        int grpHitDetails = HitTestGroupHeader(pt);
+        if (grpHitDetails >= 0)
+        {
+            CancelSlowRename();
+            _dragCandidate = false;
+            if (shiftHeld || pt.X >= Bounds.Width - 64)
+                SelectGroup(grpHitDetails);
+            else
+                ToggleGroupCollapsed(grpHitDetails);
+            e.Handled = true;
+            return;
+        }
+
+        int idx = HitTestItemIndex(pt);
         if (idx >= 0 && idx < TotalDisplayRows)
         {
+            bool wasSoleSelected = _selectedIndices.Count == 1 && _selectedIndex == idx;
+            _leftDragStartedThisPress = false;
             if (!ctrlHeld && !shiftHeld && e.ClickCount == 1 && IsIndexSelected(idx) && _selectedIndices.Count > 1)
             {
                 _dragCandidate = true;
@@ -1730,12 +2390,24 @@ public sealed class FileCanvas : Control
                 }
             }
             if (e.ClickCount >= 2 && !ctrlHeld && !shiftHeld)
+            {
+                CancelSlowRename();
                 ItemActivated?.Invoke(idx);
+            }
+            else
+            {
+                _slowRename.OnPointerPressed(idx, e.ClickCount, wasFocused, wasSoleSelected, ctrlHeld || shiftHeld, IsInSlowRenameHitArea(pt));
+            }
         }
         else if (!ctrlHeld && !shiftHeld)
         {
+            CancelSlowRename();
             _dragCandidate = false;
             ClearSelection();
+        }
+        else
+        {
+            CancelSlowRename();
         }
     }
 
@@ -1748,6 +2420,13 @@ public sealed class FileCanvas : Control
         if (IsGridMode)
         {
             var m = GetGridMetrics(w);
+            if (IsGrouped)
+            {
+                EnsureGroupLayoutCurrent(w);
+                if (_groupMap.GetGridItemPosition(visibleIndex, m.Cols, m.Pad, m.TileW, m.TileH, m.Gap) is not { } pos)
+                    return null;
+                return new Rect(pos.X, pos.Y - _scrollOffset, m.TileW, m.TileH);
+            }
             int row = visibleIndex / m.Cols;
             int col = visibleIndex % m.Cols;
             double x = m.Pad + col * (m.TileW + m.Gap);
@@ -1771,20 +2450,110 @@ public sealed class FileCanvas : Control
 
     private void DrawDropTargetHighlight(DrawingContext context, IBrush accentBrush)
     {
-        if (_dropTargetIndex < 0 || _dropTargetIndex >= _catalog.VisibleCount)
-            return;
-
-        if (GetItemBounds(_dropTargetIndex) is not { } r)
-            return;
-
         var accentColor = accentBrush is ISolidColorBrush sb ? sb.Color : Color.Parse("#3B82F6");
-        var fill = new SolidColorBrush(Color.FromArgb(34, accentColor.R, accentColor.G, accentColor.B));
-        var pen = new Pen(new SolidColorBrush(accentColor), 2);
-        double rad = IsGridMode ? 8 : 4;
-        context.DrawRectangle(fill, pen, r, rad, rad);
+
+        if (_dropTargetIndex >= 0 && _dropTargetIndex < _catalog.VisibleCount && GetItemBounds(_dropTargetIndex) is { } r)
+        {
+            var fill = new SolidColorBrush(Color.FromArgb(34, accentColor.R, accentColor.G, accentColor.B));
+            var pen = new Pen(new SolidColorBrush(accentColor), 2);
+            double rad = IsGridMode ? 8 : 4;
+            context.DrawRectangle(fill, pen, r, rad, rad);
+
+            if (_springTargetIndex == _dropTargetIndex && _springProgress > 0.01)
+                DrawSpringDwellRing(context, r, accentColor, _springProgress);
+        }
+        else if (_dragOverActive && _dragOverAction != DragDropAllowedEffects.None)
+        {
+            var pen = new Pen(new SolidColorBrush(Color.FromArgb(190, accentColor.R, accentColor.G, accentColor.B)), 2);
+            var vp = new Rect(2, 2, Math.Max(4, Bounds.Width - 4), Math.Max(4, Bounds.Height - 4));
+            context.DrawRectangle(null, pen, vp, 6, 6);
+        }
+
+        if (_dragOverActive && !string.IsNullOrEmpty(_dragOverBadgeText))
+        {
+            var ft = new FormattedText(
+                _dragOverBadgeText,
+                CultureInfo.InvariantCulture,
+                FlowDirection.LeftToRight,
+                _typefaceBold,
+                12,
+                Brushes.White);
+            double padX = 12;
+            double padY = 5;
+            double pillW = ft.Width + padX * 2;
+            double pillH = ft.Height + padY * 2;
+            double px = Math.Max(8, (Bounds.Width - pillW) / 2.0);
+            double py = Math.Max(HeaderHeight + 6, Bounds.Height - pillH - 14);
+            var pillBg = new SolidColorBrush(Color.FromArgb(230, accentColor.R, accentColor.G, accentColor.B));
+            context.DrawRectangle(pillBg, null, new Rect(px, py, pillW, pillH), pillH / 2.0, pillH / 2.0);
+            context.DrawText(ft, new Point(px + padX, py + padY));
+        }
     }
 
-    private async Task BeginDragAsync(PointerEventArgs triggerEvent)
+    private void DrawSpringDwellRing(DrawingContext context, Rect itemRect, Color accentColor, double progress)
+    {
+        double radius = IsGridMode ? 11.0 : Math.Clamp(_rowHeight * 0.36, 8.5, 11.5);
+        Point center = IsGridMode
+            ? new Point(itemRect.Right - radius - 8, itemRect.Top + radius + 8)
+            : new Point(itemRect.Left + 14 + radius, itemRect.Top + itemRect.Height / 2.0);
+
+        var trackBg = new SolidColorBrush(Color.FromArgb(215, 12, 17, 24));
+        var trackPen = new Pen(new SolidColorBrush(Color.FromArgb(80, accentColor.R, accentColor.G, accentColor.B)), 2.2);
+        context.DrawEllipse(IsGridMode ? trackBg : null, trackPen, center, radius, radius);
+
+        double clamped = Math.Clamp(progress, 0.0, 0.999);
+        double startRad = -Math.PI / 2.0;
+        double endRad = startRad + clamped * Math.PI * 2.0;
+        var startPt = new Point(center.X + Math.Cos(startRad) * radius, center.Y + Math.Sin(startRad) * radius);
+        var endPt = new Point(center.X + Math.Cos(endRad) * radius, center.Y + Math.Sin(endRad) * radius);
+
+        var geom = new StreamGeometry();
+        using (var gc = geom.Open())
+        {
+            gc.BeginFigure(startPt, isFilled: false);
+            gc.ArcTo(endPt, new Size(radius, radius), 0, clamped > 0.5, SweepDirection.Clockwise);
+        }
+        var arcPen = new Pen(new SolidColorBrush(accentColor), 2.4, lineCap: PenLineCap.Round);
+        context.DrawGeometry(null, arcPen, geom);
+    }
+
+    private void EnsureSpringLoadTimer()
+    {
+        if (_springLoadTimer is not null) return;
+        _springLoadTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
+        _springLoadTimer.Tick += (_, _) =>
+        {
+            if (!_dragOverActive || !_springLoad.IsArmed)
+            {
+                _springLoadTimer.Stop();
+                return;
+            }
+            var tick = _springLoad.Poll(Environment.TickCount64);
+            if (tick.ShouldOpenNow && !string.IsNullOrEmpty(tick.TargetPath))
+            {
+                string path = tick.TargetPath;
+                ResetSpringLoad();
+                InvalidateVisual();
+                SpringLoadRequested?.Invoke(path);
+                return;
+            }
+            if (Math.Abs(tick.Progress - _springProgress) > 0.005)
+            {
+                _springProgress = tick.Progress;
+                InvalidateVisual();
+            }
+        };
+    }
+
+    private void ResetSpringLoad()
+    {
+        _springLoad.Reset();
+        _springLoadTimer?.Stop();
+        _springTargetIndex = -1;
+        _springProgress = 0;
+    }
+
+    private async Task BeginDragAsync(PointerEventArgs triggerEvent, bool isRightButton)
     {
         if (_dragInProgress || string.IsNullOrWhiteSpace(CurrentDirectory))
             return;
@@ -1797,8 +2566,11 @@ public sealed class FileCanvas : Control
             return;
 
         _dragInProgress = true;
+        DragDropEffects dropResult = DragDropEffects.None;
+        bool droppedInternally = false;
         try
         {
+            var fullPaths = new List<string>(names.Count);
             var storageItems = new List<IStorageItem>(names.Count);
             foreach (var name in names)
             {
@@ -1807,15 +2579,27 @@ public sealed class FileCanvas : Control
                     ? await provider.TryGetFolderFromPathAsync(full)
                     : await provider.TryGetFileFromPathAsync(full);
                 if (item is not null)
+                {
+                    fullPaths.Add(full);
                     storageItems.Add(item);
+                }
             }
 
             if (storageItems.Count == 0)
                 return;
 
+            InternalDragSession.Begin(fullPaths, CurrentDirectory, isRightButton, isCopyOnly: false);
+            var pathsCopy = fullPaths;
+            bool darkSnapshot = _isDark;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (InternalDragSession.IsActive)
+                    DragCursorOverlay.Begin(pathsCopy, darkSnapshot, isRightButton);
+            }, DispatcherPriority.Input);
             var data = new DataObject();
             data.Set(DataFormats.Files, storageItems);
-            await DragDrop.DoDragDrop(triggerEvent, data, DragDropEffects.Copy | DragDropEffects.Move);
+            dropResult = await DragDrop.DoDragDrop(triggerEvent, data, DragDropEffects.Copy | DragDropEffects.Move | DragDropEffects.Link);
+            droppedInternally = InternalDragSession.WasDroppedInternally;
         }
         catch
         {
@@ -1823,57 +2607,31 @@ public sealed class FileCanvas : Control
         }
         finally
         {
+            InternalDragSession.End();
+            DragCursorOverlay.End();
             _dragInProgress = false;
             _dragCandidate = false;
+            _rightDragCandidate = false;
+            _pendingRightClick = false;
             _dragCandidateIndex = -1;
+            if (OperatingSystem.IsWindows())
+                Win32DragDropHelper.SweepOrphanedDragImages();
         }
+
+        if (dropResult == DragDropEffects.Move && !droppedInternally)
+            ExternalMoveCompleted?.Invoke();
     }
 
-    private void OnDragOver(object? sender, DragEventArgs e)
+    private IReadOnlyList<string> ExtractDragSources(DragEventArgs e)
     {
-        if (!e.Data.Contains(DataFormats.Files) || string.IsNullOrWhiteSpace(CurrentDirectory))
-        {
-            e.DragEffects = DragDropEffects.None;
-            if (_dropTargetIndex != -1) { _dropTargetIndex = -1; InvalidateVisual(); }
-            return;
-        }
+        if (InternalDragSession.IsActive && InternalDragSession.Sources.Count > 0)
+            return InternalDragSession.Sources;
 
-        var pt = e.GetPosition(this);
-        int hit = HitTestItemIndex(pt);
-        int nextTarget = -1;
-        if (hit >= 0 && hit < _catalog.VisibleCount && _catalog.GetVisibleEntry(hit).IsDirectory)
-            nextTarget = hit;
-
-        if (nextTarget != _dropTargetIndex)
-        {
-            _dropTargetIndex = nextTarget;
-            InvalidateVisual();
-        }
-
-        e.DragEffects = e.KeyModifiers.HasFlag(KeyModifiers.Control) ? DragDropEffects.Copy : DragDropEffects.Move;
-        e.Handled = true;
-    }
-
-    private void OnDragLeave(object? sender, DragEventArgs e)
-    {
-        if (_dropTargetIndex != -1)
-        {
-            _dropTargetIndex = -1;
-            InvalidateVisual();
-        }
-    }
-
-    private void OnDrop(object? sender, DragEventArgs e)
-    {
-        int targetIdx = _dropTargetIndex;
-        _dropTargetIndex = -1;
-        InvalidateVisual();
-
-        if (!e.Data.Contains(DataFormats.Files) || string.IsNullOrWhiteSpace(CurrentDirectory))
-            return;
+        if (_externalDragSources is not null)
+            return _externalDragSources;
 
         var files = e.Data.GetFiles();
-        if (files is null) return;
+        if (files is null) return [];
 
         var paths = new List<string>();
         foreach (var item in files)
@@ -1882,8 +2640,224 @@ public sealed class FileCanvas : Control
             if (!string.IsNullOrWhiteSpace(local))
                 paths.Add(local);
         }
+        _externalDragSources = paths;
+        return paths;
+    }
 
-        if (paths.Count == 0) return;
+    private static DragDropAllowedEffects ToAllowedEffects(DragDropEffects fx)
+    {
+        if (fx == DragDropEffects.None)
+            return DragDropAllowedEffects.Copy | DragDropAllowedEffects.Move | DragDropAllowedEffects.Link;
+
+        DragDropAllowedEffects allowed = DragDropAllowedEffects.None;
+        if (fx.HasFlag(DragDropEffects.Copy)) allowed |= DragDropAllowedEffects.Copy;
+        if (fx.HasFlag(DragDropEffects.Move)) allowed |= DragDropAllowedEffects.Move;
+        if (fx.HasFlag(DragDropEffects.Link)) allowed |= DragDropAllowedEffects.Link;
+        return allowed == DragDropAllowedEffects.None
+            ? DragDropAllowedEffects.Copy | DragDropAllowedEffects.Move | DragDropAllowedEffects.Link
+            : allowed;
+    }
+
+    private static DragDropEffects ToAvaloniaEffect(DragDropAllowedEffects action) => action switch
+    {
+        DragDropAllowedEffects.Copy => DragDropEffects.Copy,
+        DragDropAllowedEffects.Move => DragDropEffects.Move,
+        DragDropAllowedEffects.Link => DragDropEffects.Link,
+        _ => DragDropEffects.None,
+    };
+
+    private void OnDragEnter(object? sender, DragEventArgs e)
+    {
+        _externalDragSources = null;
+        _dragOverWasRightButton = InternalDragSession.IsRightButton
+            || (OperatingSystem.IsWindows() && Win32DragDropHelper.IsLogicalRightMouseButtonDown());
+        OnDragOver(sender, e);
+    }
+
+    private void OnDragOver(object? sender, DragEventArgs e)
+    {
+        if (!e.Data.Contains(DataFormats.Files) || string.IsNullOrWhiteSpace(CurrentDirectory))
+        {
+            e.DragEffects = DragDropEffects.None;
+            ResetDragOverVisuals();
+            return;
+        }
+
+        if (InternalDragSession.IsRightButton || (OperatingSystem.IsWindows() && Win32DragDropHelper.IsLogicalRightMouseButtonDown()))
+            _dragOverWasRightButton = true;
+
+        var pt = e.GetPosition(this);
+        double topEdge = IsGridMode || IsListMode ? 28 : HeaderHeight + 24;
+        if (pt.Y >= 0 && pt.Y < topEdge)
+            ScrollOffset -= 14;
+        else if (pt.Y > Bounds.Height - 28 && pt.Y <= Bounds.Height)
+            ScrollOffset += 14;
+
+        var sources = ExtractDragSources(e);
+        if (sources.Count == 0)
+        {
+            e.DragEffects = DragDropEffects.None;
+            ResetDragOverVisuals();
+            return;
+        }
+
+        int hit = HitTestItemIndex(pt);
+        int nextTarget = -1;
+        string? subfolderName = null;
+        if (hit >= 0 && hit < _catalog.VisibleCount)
+        {
+            ref readonly var ve = ref _catalog.GetVisibleEntry(hit);
+            if (ve.IsDirectory)
+            {
+                nextTarget = hit;
+                subfolderName = _catalog.GetNameString(in ve);
+            }
+        }
+
+        string destDir = subfolderName is not null ? Path.Combine(CurrentDirectory, subfolderName) : CurrentDirectory;
+        string targetLabel = subfolderName ?? Path.GetFileName(CurrentDirectory.TrimEnd('\\', '/'));
+        if (string.IsNullOrEmpty(targetLabel)) targetLabel = CurrentDirectory;
+
+        bool copyOnly = InternalDragSession.IsActive && InternalDragSession.IsCopyOnly;
+        var allowed = ToAllowedEffects(e.DragEffects);
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+
+        DragDropAllowedEffects resolved;
+        string? badge;
+        if (_dragOverWasRightButton)
+        {
+            if (DragDropPolicy.IsInvalidDrop(sources, destDir, DragDropAllowedEffects.Copy))
+            {
+                e.DragEffects = DragDropEffects.None;
+                ResetDragOverVisuals();
+                return;
+            }
+            bool sameParent = DragDropPolicy.AreAllInSameParent(sources, destDir);
+            resolved = sameParent
+                ? DragDropAllowedEffects.Copy
+                : DragDropPolicy.ResolveLeftDragAction(sources, destDir, false, false, false, PlainDragMode, copyOnly, allowed);
+            if (resolved == DragDropAllowedEffects.None && (allowed & DragDropAllowedEffects.Copy) != 0)
+                resolved = DragDropAllowedEffects.Copy;
+            string defVerb = resolved == DragDropAllowedEffects.Move ? "Move" : "Copy";
+            badge = $"Drop menu ({defVerb}) → {targetLabel}";
+        }
+        else
+        {
+            resolved = DragDropPolicy.ResolveLeftDragAction(sources, destDir, ctrl, shift, alt, PlainDragMode, copyOnly, allowed);
+            if (resolved == DragDropAllowedEffects.None || DragDropPolicy.IsInvalidDrop(sources, destDir, resolved))
+            {
+                e.DragEffects = DragDropEffects.None;
+                ResetDragOverVisuals();
+                return;
+            }
+            string verb = resolved switch
+            {
+                DragDropAllowedEffects.Copy => "Copy",
+                DragDropAllowedEffects.Move => "Move",
+                DragDropAllowedEffects.Link => "Create shortcut",
+                _ => "Drop",
+            };
+            string countLabel = sources.Count == 1 ? "item" : $"{sources.Count} items";
+            badge = $"{verb} {countLabel} → {targetLabel}";
+        }
+
+        bool dirty = !_dragOverActive || nextTarget != _dropTargetIndex || _dragOverAction != resolved || _dragOverBadgeText != badge;
+        _dragOverActive = true;
+        _dropTargetIndex = nextTarget;
+        _dragOverAction = resolved;
+        _dragOverBadgeText = badge;
+
+        if (nextTarget >= 0 && subfolderName is not null)
+        {
+            var springTick = _springLoad.UpdateHover(
+                nextTarget,
+                destDir,
+                pt.X,
+                pt.Y,
+                Environment.TickCount64,
+                sources,
+                SpringLoadedFoldersEnabled);
+            if (springTick.ShouldOpenNow && !string.IsNullOrEmpty(springTick.TargetPath))
+            {
+                string openPath = springTick.TargetPath;
+                ResetSpringLoad();
+                InvalidateVisual();
+                SpringLoadRequested?.Invoke(openPath);
+                e.DragEffects = ToAvaloniaEffect(resolved);
+                e.Handled = true;
+                return;
+            }
+            if (springTick.IsArmed)
+            {
+                if (_springTargetIndex != springTick.TargetIndex || Math.Abs(_springProgress - springTick.Progress) > 0.005)
+                    dirty = true;
+                _springTargetIndex = springTick.TargetIndex;
+                _springProgress = springTick.Progress;
+                EnsureSpringLoadTimer();
+                if (!_springLoadTimer!.IsEnabled)
+                    _springLoadTimer.Start();
+            }
+            else if (_springTargetIndex != -1 || _springProgress > 0)
+            {
+                ResetSpringLoad();
+                dirty = true;
+            }
+        }
+        else if (_springTargetIndex != -1 || _springProgress > 0 || _springLoad.IsArmed)
+        {
+            ResetSpringLoad();
+            dirty = true;
+        }
+
+        if (dirty) InvalidateVisual();
+
+        DragCursorOverlay.UpdateAction(resolved, _dragOverWasRightButton);
+        e.DragEffects = ToAvaloniaEffect(resolved);
+        e.Handled = true;
+    }
+
+    private void ResetDragOverVisuals()
+    {
+        DragCursorOverlay.UpdateAction(DragDropAllowedEffects.None, _dragOverWasRightButton);
+        bool hadSpring = _springTargetIndex != -1 || _springProgress > 0 || _springLoad.IsArmed;
+        ResetSpringLoad();
+        if (_dragOverActive || _dropTargetIndex != -1 || _dragOverBadgeText is not null || hadSpring)
+        {
+            _dragOverActive = false;
+            _dropTargetIndex = -1;
+            _dragOverAction = DragDropAllowedEffects.None;
+            _dragOverBadgeText = null;
+            InvalidateVisual();
+        }
+    }
+
+    private void OnDragLeave(object? sender, DragEventArgs e)
+    {
+        _externalDragSources = null;
+        _dragOverWasRightButton = false;
+        ResetDragOverVisuals();
+    }
+
+    private void OnDrop(object? sender, DragEventArgs e)
+    {
+        bool isRightDrag = _dragOverWasRightButton || InternalDragSession.IsRightButton;
+        bool copyOnly = InternalDragSession.IsActive && InternalDragSession.IsCopyOnly;
+        int targetIdx = _dropTargetIndex;
+        var allowed = ToAllowedEffects(e.DragEffects);
+        var sources = ExtractDragSources(e).ToList();
+        var pt = e.GetPosition(this);
+
+        _externalDragSources = null;
+        _dragOverWasRightButton = false;
+        ResetDragOverVisuals();
+
+        if (sources.Count == 0 || string.IsNullOrWhiteSpace(CurrentDirectory))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
 
         string? subfolderName = null;
         if (targetIdx >= 0 && targetIdx < _catalog.VisibleCount)
@@ -1893,14 +2867,48 @@ public sealed class FileCanvas : Control
                 subfolderName = _catalog.GetNameString(in ve);
         }
 
-        bool isCopy = e.KeyModifiers.HasFlag(KeyModifiers.Control);
-        FilesDropped?.Invoke(paths, subfolderName, isCopy);
+        string destDir = subfolderName is not null ? Path.Combine(CurrentDirectory, subfolderName) : CurrentDirectory;
+        bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
+        bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
+        bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
+
+        if (InternalDragSession.IsActive)
+            InternalDragSession.MarkDroppedInternally();
+
+        bool sameParent = DragDropPolicy.AreAllInSameParent(sources, destDir);
+        var resolved = isRightDrag
+            ? (sameParent
+                ? DragDropAllowedEffects.Copy
+                : DragDropPolicy.ResolveLeftDragAction(sources, destDir, false, false, false, PlainDragMode, copyOnly, allowed))
+            : DragDropPolicy.ResolveLeftDragAction(sources, destDir, ctrl, shift, alt, PlainDragMode, copyOnly, allowed);
+
+        if (isRightDrag)
+        {
+            if (resolved == DragDropAllowedEffects.None && (allowed & DragDropAllowedEffects.Copy) != 0)
+                resolved = DragDropAllowedEffects.Copy;
+            // Return None so external sources (e.g. Windows Explorer) do NOT delete files before the user picks from the menu
+            e.DragEffects = DragDropEffects.None;
+            FilesDropped?.Invoke(new FileDropRequest(sources, subfolderName, resolved, allowed, IsRightDrag: true, copyOnly, pt));
+            e.Handled = true;
+            return;
+        }
+
+        if (resolved == DragDropAllowedEffects.None || DragDropPolicy.IsInvalidDrop(sources, destDir, resolved))
+        {
+            e.DragEffects = DragDropEffects.None;
+            return;
+        }
+
+        // Report Copy/Link to external drag sources because SharpExplorer executes the Move/Copy/Link directly
+        e.DragEffects = resolved == DragDropAllowedEffects.Link ? DragDropEffects.Link : DragDropEffects.Copy;
+        FilesDropped?.Invoke(new FileDropRequest(sources, subfolderName, resolved, allowed, IsRightDrag: false, copyOnly, pt));
         e.Handled = true;
     }
 
     protected override void OnPointerWheelChanged(PointerWheelEventArgs e)
     {
         base.OnPointerWheelChanged(e);
+        CancelSlowRename();
         HoverChanged?.Invoke(-1, default);
         if (IsGridMode && e.KeyModifiers.HasFlag(KeyModifiers.Control))
         {
@@ -1935,6 +2943,7 @@ public sealed class FileCanvas : Control
     protected override void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        CancelSlowRename();
         HoverChanged?.Invoke(-1, default);
         int count = TotalDisplayRows;
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
@@ -1945,14 +2954,34 @@ public sealed class FileCanvas : Control
         }
         else if (e.Key == Key.Down)
         {
-            int next = _selectedIndex < 0 ? 0 : _selectedIndex + 1;
+            int step = IsGridMode ? Math.Max(1, GetGridMetrics(Bounds.Width).Cols) : 1;
+            int next = _selectedIndex < 0 ? 0
+                : (IsGrouped ? _groupMap.StepVisibleItem(_selectedIndex, step, count)
+                    : Math.Min(Math.Max(0, count - 1), _selectedIndex + step));
             if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
             else SelectIndex(next);
             e.Handled = true;
         }
         else if (e.Key == Key.Up)
         {
-            int next = _selectedIndex < 0 ? 0 : _selectedIndex - 1;
+            int step = IsGridMode ? Math.Max(1, GetGridMetrics(Bounds.Width).Cols) : 1;
+            int next = _selectedIndex < 0 ? 0
+                : (IsGrouped ? _groupMap.StepVisibleItem(_selectedIndex, -step, count)
+                    : Math.Max(0, _selectedIndex - step));
+            if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
+            else SelectIndex(next);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Right && (IsGridMode || IsListMode) && count > 0)
+        {
+            int next = _selectedIndex < 0 ? 0 : Math.Min(count - 1, _selectedIndex + 1);
+            if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
+            else SelectIndex(next);
+            e.Handled = true;
+        }
+        else if (e.Key == Key.Left && (IsGridMode || IsListMode) && count > 0)
+        {
+            int next = _selectedIndex < 0 ? 0 : Math.Max(0, _selectedIndex - 1);
             if (shift) SelectIndexWithModifiers(next, ctrlHeld: false, shiftHeld: true);
             else SelectIndex(next);
             e.Handled = true;

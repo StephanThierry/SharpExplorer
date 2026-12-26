@@ -30,6 +30,8 @@ public static class AddressBarEngine
     public const int MaxSuggestions = 8;
     public static readonly TimeSpan DiskProbeLimit = TimeSpan.FromMilliseconds(1500);
 
+    private static readonly string[] OrderedExecExts = [".com", ".exe", ".bat", ".cmd"];
+
     private static readonly HashSet<string> ExecExts = new(StringComparer.OrdinalIgnoreCase)
     {
         ".com", ".exe", ".bat", ".cmd"
@@ -39,6 +41,142 @@ public static class AddressBarEngine
     {
         string ext = Path.GetExtension(pathOrName);
         return !string.IsNullOrEmpty(ext) && ExecExts.Contains(ext);
+    }
+
+    /// <summary>
+    /// Resolves a typed address-bar command strictly against the fixed `EXEC_EXTS`
+    /// (`.com`, `.exe`, `.bat`, `.cmd`). Never appends `.exe` to a token that already
+    /// carries a disallowed extension (e.g. `.vbs`, `.js`, `.ps1`, `.lnk`), and never
+    /// consults `PATHEXT`.
+    /// </summary>
+    public static bool TryResolveAllowedCommand(
+        string rawCommandToken,
+        string? workingDirectory,
+        out string resolvedExecutable,
+        string? pathEnvOverride = null)
+    {
+        resolvedExecutable = "";
+        string token = (rawCommandToken ?? "").Trim().Trim('"');
+        if (token.Length == 0)
+            return false;
+
+        string ext = Path.GetExtension(token);
+        bool hasSeparator = Path.IsPathRooted(token) || token.IndexOfAny(['\\', '/']) >= 0;
+
+        if (!string.IsNullOrEmpty(ext))
+        {
+            if (!ExecExts.Contains(ext))
+                return false;
+
+            if (hasSeparator)
+            {
+                string full = ResolveRelativePath(token, workingDirectory);
+                if (File.Exists(full))
+                {
+                    resolvedExecutable = full;
+                    return true;
+                }
+                return false;
+            }
+
+            if (TryFindInDir(workingDirectory, token, out resolvedExecutable))
+                return true;
+
+            return TryFindInPath(token, pathEnvOverride, out resolvedExecutable);
+        }
+
+        // Bare extensionless token: probe ONLY the fixed EXEC_EXTS list.
+        if (hasSeparator)
+        {
+            string basePath = ResolveRelativePath(token, workingDirectory);
+            for (int i = 0; i < OrderedExecExts.Length; i++)
+            {
+                string candidate = basePath + OrderedExecExts[i];
+                if (File.Exists(candidate))
+                {
+                    resolvedExecutable = candidate;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            for (int i = 0; i < OrderedExecExts.Length; i++)
+            {
+                if (TryFindInDir(workingDirectory, token + OrderedExecExts[i], out resolvedExecutable))
+                    return true;
+            }
+        }
+
+        string pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+        if (pathEnv.Length > 0)
+        {
+            string[] dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+            for (int d = 0; d < dirs.Length; d++)
+            {
+                string dir = dirs[d].Trim().Trim('"');
+                if (dir.Length == 0) continue;
+                for (int i = 0; i < OrderedExecExts.Length; i++)
+                {
+                    if (TryFindInDir(dir, token + OrderedExecExts[i], out resolvedExecutable))
+                        return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    private static string ResolveRelativePath(string path, string? workingDirectory)
+    {
+        try
+        {
+            if (Path.IsPathRooted(path))
+                return Path.GetFullPath(path);
+            if (!string.IsNullOrWhiteSpace(workingDirectory))
+                return Path.GetFullPath(Path.Combine(workingDirectory, path));
+        }
+        catch
+        {
+            // Fall back to original string on malformed paths
+        }
+        return path;
+    }
+
+    private static bool TryFindInDir(string? dir, string fileName, out string fullPath)
+    {
+        fullPath = "";
+        if (string.IsNullOrWhiteSpace(dir)) return false;
+        try
+        {
+            string candidate = Path.Combine(dir, fileName);
+            if (File.Exists(candidate))
+            {
+                fullPath = candidate;
+                return true;
+            }
+        }
+        catch
+        {
+            // Ignore invalid PATH entries
+        }
+        return false;
+    }
+
+    private static bool TryFindInPath(string fileName, string? pathEnvOverride, out string fullPath)
+    {
+        fullPath = "";
+        string pathEnv = pathEnvOverride ?? Environment.GetEnvironmentVariable("PATH") ?? "";
+        if (pathEnv.Length == 0) return false;
+        string[] dirs = pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < dirs.Length; i++)
+        {
+            if (TryFindInDir(dirs[i].Trim().Trim('"'), fileName, out fullPath))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -194,9 +332,18 @@ public static class AddressBarEngine
         string s = input.Trim().Trim('"');
         if (s.Length == 0) return s;
 
-        // Preserve verbatim paths untouched
+        // Preserve verbatim paths and URI schemes untouched
         if (s.StartsWith(@"\\?\", StringComparison.Ordinal))
             return s;
+
+        if (s.StartsWith("ftp://", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("sftp://", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || s.StartsWith("sharp://", StringComparison.OrdinalIgnoreCase))
+        {
+            return s.Replace('\\', '/');
+        }
 
         bool isUnc = s.StartsWith(@"\\", StringComparison.Ordinal) || s.StartsWith("//", StringComparison.Ordinal);
         string slashed = s.Replace('/', '\\');
@@ -292,7 +439,7 @@ public static class AddressBarEngine
         bool addressCommandsEnabled,
         bool hasOpenDirectory)
     {
-        string trimmed = rawText.Trim();
+        string trimmed = ExpandPathTokens(rawText);
         if (trimmed.Length == 0)
             return new AddressResolution(AddressResolutionKind.Empty, "", false);
 

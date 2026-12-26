@@ -76,6 +76,11 @@ public sealed class FastCopyEngine
                 }
 
                 string targetDir = Path.Combine(dstRoot, name);
+                if (kind == TransferKind.Copy &&
+                    string.Equals(Path.GetFullPath(targetDir).TrimEnd('\\', '/'), src.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+                {
+                    targetDir = TransferPlanner.MakeKeepBothPath(targetDir, isDirectory: true);
+                }
                 dirs.Add(targetDir);
                 ScanFolder(src, targetDir, kind, dstVol, dirs, jobs, conflicts, ref totalBytes, ref replacedBytes);
             }
@@ -85,7 +90,12 @@ public sealed class FastCopyEngine
                 string dstFile = Path.Combine(dstRoot, name);
                 bool sameVol = string.Equals(Path.GetPathRoot(src), dstVol, StringComparison.OrdinalIgnoreCase);
 
-                if (File.Exists(dstFile))
+                if (kind == TransferKind.Copy &&
+                    string.Equals(Path.GetFullPath(dstFile), src, StringComparison.OrdinalIgnoreCase))
+                {
+                    dstFile = TransferPlanner.MakeKeepBothPath(dstFile, isDirectory: false);
+                }
+                else if (File.Exists(dstFile))
                 {
                     var dfi = new FileInfo(dstFile);
                     conflicts.Add(new ConflictItem(src, dstFile, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
@@ -167,6 +177,10 @@ public sealed class FastCopyEngine
         int totalFiles = plan.Jobs.Count;
         long lastProgressTick = 0;
 
+        var rateLimiter = options.SpeedLimitBytesPerSec > 0
+            ? new SharedRateLimiter(options.SpeedLimitBytesPerSec)
+            : null;
+
         try
         {
             var po = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken };
@@ -204,7 +218,7 @@ public sealed class FastCopyEngine
                             job.SourcePath,
                             finalDst,
                             effectiveVerify,
-                            options.SpeedLimitBytesPerSec,
+                            rateLimiter,
                             options.StripWslZoneIdentifier,
                             isPaused,
                             b =>
@@ -297,11 +311,42 @@ public sealed class FastCopyEngine
         }
     }
 
+    private sealed class SharedRateLimiter(long bytesPerSecond)
+    {
+        private readonly object _gate = new();
+        private long _windowBytes;
+        private long _windowStart = Environment.TickCount64;
+
+        public void Wait(int bytesWritten, CancellationToken ct)
+        {
+            if (bytesPerSecond <= 0 || bytesWritten <= 0) return;
+            int sleepMs = 0;
+            lock (_gate)
+            {
+                _windowBytes += bytesWritten;
+                long elapsedMs = Math.Max(1, Environment.TickCount64 - _windowStart);
+                long expectedMs = _windowBytes * 1000L / bytesPerSecond;
+                if (expectedMs > elapsedMs)
+                    sleepMs = (int)Math.Min(250, expectedMs - elapsedMs);
+                if (elapsedMs >= 1000 && sleepMs == 0)
+                {
+                    _windowBytes = 0;
+                    _windowStart = Environment.TickCount64;
+                }
+            }
+            if (sleepMs > 0)
+            {
+                ct.ThrowIfCancellationRequested();
+                Thread.Sleep(sleepMs);
+            }
+        }
+    }
+
     private static void CopyAtomicWithVerify(
         string srcPath,
         string dstPath,
         CopyVerifyMode verify,
-        long speedLimitBytesPerSec,
+        SharedRateLimiter? rateLimiter,
         bool stripWslZone,
         Func<bool> isPaused,
         Action<long> onBytes,
@@ -320,8 +365,6 @@ public sealed class FastCopyEngine
             using (var src = new FileStream(srcPath, FileMode.Open, FileAccess.Read, srcShare, CopyBufferSize, FileOptions.SequentialScan))
             using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize))
             {
-                long windowBytes = 0;
-                long windowStart = Environment.TickCount64;
                 int read;
                 while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
                 {
@@ -334,20 +377,7 @@ public sealed class FastCopyEngine
 
                     dst.Write(buffer, 0, read);
                     onBytes(read);
-
-                    if (speedLimitBytesPerSec > 0)
-                    {
-                        windowBytes += read;
-                        long elapsedMs = Math.Max(1, Environment.TickCount64 - windowStart);
-                        long expectedMs = windowBytes * 1000L / speedLimitBytesPerSec;
-                        if (expectedMs > elapsedMs)
-                            Thread.Sleep((int)Math.Min(250, expectedMs - elapsedMs));
-                        if (elapsedMs >= 1000)
-                        {
-                            windowBytes = 0;
-                            windowStart = Environment.TickCount64;
-                        }
-                    }
+                    rateLimiter?.Wait(read, ct);
                 }
                 dst.Flush(flushToDisk: false);
             }

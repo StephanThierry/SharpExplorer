@@ -57,7 +57,16 @@ public static class LucideIcon
     public const string DriveHdd = "M6 2H18A2 2 0 0 1 20 4V20A2 2 0 0 1 18 22H6A2 2 0 0 1 4 20V4A2 2 0 0 1 6 2ZM12 5A5.5 5.5 0 1 0 12 16A5.5 5.5 0 1 0 12 5ZM12 9A1.5 1.5 0 1 0 12 12A1.5 1.5 0 1 0 12 9ZM7.5 19L10.8 12.2M15.5 19H16.5";
     public const string DriveExternal = "M12 3V15M12 15L9 12M12 15L15 12M7 18H17A2 2 0 0 1 17 22H7A2 2 0 0 1 7 18Z";
     public const string DriveNetwork = "M5 4H19A2 2 0 0 1 21 6V12A2 2 0 0 1 19 14H5A2 2 0 0 1 3 12V6A2 2 0 0 1 5 4ZM12 14V18M6 18H18M10 18H14V20H10Z";
+    public const string DriveNetworkOffline = "M5 4H19A2 2 0 0 1 21 6V12A2 2 0 0 1 19 14H5A2 2 0 0 1 3 12V6A2 2 0 0 1 5 4ZM12 14V18M6 18H18M10 18H14V20H10ZM3 3L21 21";
     public const string DriveOptical = "M12 3A9 9 0 1 0 12 21A9 9 0 1 0 12 3ZM12 9.4A2.6 2.6 0 1 0 12 14.6A2.6 2.6 0 1 0 12 9.4ZM12 12L18 6";
+    public const string Eject = "M5 17H19V19H5ZM12 5L5 14H19Z";
+    public const string Cloud = "M7 18H17A4 4 0 0 0 17.6 10.05A5.5 5.5 0 0 0 7 9.1A4.5 4.5 0 0 0 7 18Z";
+    public const string Terminal = "M4 5H20A1 1 0 0 1 21 6V18A1 1 0 0 1 20 19H4A1 1 0 0 1 3 18V6A1 1 0 0 1 4 5ZM7 9L10.5 12L7 15M12.5 15H17";
+    public const string Library = "M4 5H8V19H4ZM10 5H14V19H10ZM16 6L20 5.2L20 18.8L16 19Z";
+    public const string Smartphone = "M8 3H16A2 2 0 0 1 18 5V19A2 2 0 0 1 16 21H8A2 2 0 0 1 6 19V5A2 2 0 0 1 8 3ZM11 17.5H13";
+    public const string Trash = "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7";
+    public const string Layers = "M12 3L3 8L12 13L21 8ZM3 12.5L12 17.5L21 12.5M3 16.5L12 21.5L21 16.5";
+    public const string SidebarRail = "M4 4H20A2 2 0 0 1 22 6V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V6A2 2 0 0 1 4 4ZM9 4V20";
 
     public static Viewbox Create(string data, double size, IBrush stroke, double strokeThickness = DefaultStroke)
     {

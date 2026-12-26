@@ -28,7 +28,161 @@ public sealed partial class PreviewPluginJsonContext : JsonSerializerContext;
 /// </summary>
 public static class PreviewParsers
 {
-    public const int MaxTextChars = 16 * 1024;
+    public const int MaxTextChars = 24 * 1024;
+    public const int MaxNfoBytes = 96 * 1024;
+
+    // Exact IBM CP437 mapping for bytes 0x80..0xFF (includes box-drawing & block-shading glyphs 0xB0..0xDF)
+    private static readonly char[] Cp437HighBytes =
+    [
+        'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å',
+        'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ',
+        'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»',
+        '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐',
+        '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧',
+        '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀',
+        'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩',
+        '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u00A0',
+    ];
+
+    public static bool IsAsciiArtExtension(string? ext)
+    {
+        if (string.IsNullOrWhiteSpace(ext)) return false;
+        string clean = ext.Trim().TrimStart('.');
+        return clean.Equals("nfo", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("diz", StringComparison.OrdinalIgnoreCase)
+            || clean.Equals("asc", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Decodes scene/ASCII-art `.nfo` / `.diz` / `.asc` files preserving exact column alignment.
+    /// Detects BOMs and genuine UTF-8 box-drawing files while decoding classic IBM CP437 byte streams
+    /// cleanly (avoiding false-positive UTF-8 collisions like 0xDB 0xB0 -> U+06F0).
+    /// </summary>
+    public static (string Text, string EncodingName) DecodeNfoBytes(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.IsEmpty)
+            return ("", "ASCII");
+
+        string raw;
+        string encName;
+
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            raw = Encoding.UTF8.GetString(bytes[3..]);
+            encName = "UTF-8";
+        }
+        else if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            raw = Encoding.Unicode.GetString(bytes[2..]);
+            encName = "UTF-16";
+        }
+        else if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            raw = Encoding.BigEndianUnicode.GetString(bytes[2..]);
+            encName = "UTF-16";
+        }
+        else
+        {
+            bool hasHighByte = false;
+            for (int i = 0; i < bytes.Length; i++)
+            {
+                if (bytes[i] >= 0x80) { hasHighByte = true; break; }
+            }
+
+            if (!hasHighByte)
+            {
+                raw = DecodeAsciiOrCp437(bytes);
+                encName = "ASCII";
+            }
+            else if (TryDecodeGenuineUtf8Nfo(bytes, out string? utf8Text))
+            {
+                raw = utf8Text;
+                encName = "UTF-8";
+            }
+            else
+            {
+                raw = DecodeAsciiOrCp437(bytes);
+                encName = "CP437";
+            }
+        }
+
+        return (NormalizeAndExpandTabs(raw, tabWidth: 8), encName);
+    }
+
+    private static bool TryDecodeGenuineUtf8Nfo(ReadOnlySpan<byte> bytes, out string utf8Text)
+    {
+        utf8Text = "";
+        try
+        {
+            var strictUtf8 = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+            string decoded = strictUtf8.GetString(bytes);
+            bool hasBoxOrBlock = false;
+            bool hasSuspiciousTwoByte = false;
+            for (int i = 0; i < decoded.Length; i++)
+            {
+                char ch = decoded[i];
+                if (ch is >= '\u2500' and <= '\u259F')
+                    hasBoxOrBlock = true;
+                else if (ch is >= '\u0300' and <= '\u07FF')
+                    hasSuspiciousTwoByte = true;
+            }
+            if (!hasBoxOrBlock && hasSuspiciousTwoByte)
+                return false;
+
+            utf8Text = decoded;
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            return false;
+        }
+    }
+
+    private static string DecodeAsciiOrCp437(ReadOnlySpan<byte> bytes)
+    {
+        var chars = new char[bytes.Length];
+        for (int i = 0; i < bytes.Length; i++)
+        {
+            byte b = bytes[i];
+            chars[i] = b == 0 ? ' ' : (b < 0x80 ? (char)b : Cp437HighBytes[b - 0x80]);
+        }
+        return new string(chars);
+    }
+
+    private static string NormalizeAndExpandTabs(string input, int tabWidth)
+    {
+        if (input.Length == 0) return "";
+        var sb = new StringBuilder(input.Length + 64);
+        int col = 0;
+        for (int i = 0; i < input.Length; i++)
+        {
+            char ch = input[i];
+            if (ch == '\r')
+            {
+                if (i + 1 < input.Length && input[i + 1] == '\n')
+                    i++;
+                sb.Append('\n');
+                col = 0;
+            }
+            else if (ch == '\n')
+            {
+                sb.Append('\n');
+                col = 0;
+            }
+            else if (ch == '\t')
+            {
+                int spaces = tabWidth - (col % tabWidth);
+                sb.Append(' ', spaces);
+                col += spaces;
+            }
+            else
+            {
+                sb.Append(ch);
+                col++;
+            }
+        }
+        return sb.ToString();
+    }
 
     public static ExternalPreviewPluginManifest? ParsePluginManifest(string json)
     {

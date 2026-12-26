@@ -10,6 +10,7 @@ namespace SharpExplorer.App.Services;
 public sealed class PreviewResult
 {
     public string? Text { get; init; }
+    public bool PreserveFormatting { get; init; }
     public byte[]? ImageBytes { get; init; }
     public List<(string Label, string Value, bool Mono)> ExtraMeta { get; } = [];
     public string? IconData { get; init; }
@@ -46,6 +47,7 @@ public sealed class PreviewPluginHost
             new AudioPreviewPlugin(videoPreview),
             new PdfPreviewPlugin(),
             new XcfPreviewPlugin(),
+            new NfoPreviewPlugin(),
             new PlainTextPreviewPlugin(),
         ];
     }
@@ -604,6 +606,71 @@ public sealed class PreviewPluginHost
         }
     }
 
+    private sealed class NfoPreviewPlugin : IPreviewPlugin
+    {
+        public string Id => "builtin.nfo";
+        public bool CanHandle(string extension) => PreviewParsers.IsAsciiArtExtension(extension);
+
+        public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
+        {
+            return Task.Run<PreviewResult?>(() =>
+            {
+                try
+                {
+                    using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    int toRead = (int)Math.Min(fs.Length, PreviewParsers.MaxNfoBytes);
+                    byte[] buf = new byte[toRead];
+                    int read = 0;
+                    while (read < toRead)
+                    {
+                        if (ct.IsCancellationRequested) return null;
+                        int n = fs.Read(buf, read, toRead - read);
+                        if (n <= 0) break;
+                        read += n;
+                    }
+
+                    var (text, encName) = PreviewParsers.DecodeNfoBytes(buf.AsSpan(0, read));
+                    int lines = 1;
+                    int col = 0;
+                    int maxCols = 0;
+                    for (int i = 0; i < text.Length; i++)
+                    {
+                        if (text[i] == '\n')
+                        {
+                            if (col > maxCols) maxCols = col;
+                            col = 0;
+                            lines++;
+                        }
+                        else
+                        {
+                            col++;
+                        }
+                    }
+                    if (col > maxCols) maxCols = col;
+
+                    if (fs.Length > PreviewParsers.MaxNfoBytes)
+                        text += "\n\n… (truncated at 96 KB)";
+
+                    var res = new PreviewResult
+                    {
+                        Text = text,
+                        PreserveFormatting = true,
+                        IconData = "M14 2H6A2 2 0 0 0 4 4V20A2 2 0 0 0 6 22H18A2 2 0 0 0 20 20V8ZM14 2V8H20M8 13H16M8 17H13",
+                        IconColorHex = "#34D399",
+                    };
+                    res.ExtraMeta.Add(("Encoding", encName, true));
+                    res.ExtraMeta.Add(("Lines", fs.Length > PreviewParsers.MaxNfoBytes ? $"{lines}+" : $"{lines:N0}", true));
+                    res.ExtraMeta.Add(("Width", $"{maxCols} cols", true));
+                    return res;
+                }
+                catch (Exception ex)
+                {
+                    return new PreviewResult { FallbackMessage = $"NFO preview unavailable: {ex.Message}" };
+                }
+            }, ct);
+        }
+    }
+
     private sealed class PlainTextPreviewPlugin : IPreviewPlugin
     {
         private static readonly HashSet<string> Exts = new(StringComparer.OrdinalIgnoreCase)
@@ -619,12 +686,12 @@ public sealed class PreviewPluginHost
                 try
                 {
                     using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                    const int maxBytes = 16 * 1024;
+                    const int maxBytes = 24 * 1024;
                     byte[] buf = new byte[Math.Min(maxBytes, (int)Math.Min(fs.Length, maxBytes))];
                     int read = fs.Read(buf, 0, buf.Length);
                     string text = Encoding.UTF8.GetString(buf, 0, read);
                     if (fs.Length > maxBytes)
-                        text += $"{Environment.NewLine}{Environment.NewLine}… (truncated at 16 KB)";
+                        text += $"{Environment.NewLine}{Environment.NewLine}… (truncated at 24 KB)";
 
                     int lines = 1;
                     for (int i = 0; i < text.Length; i++)

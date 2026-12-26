@@ -56,6 +56,19 @@ public sealed class TagAndPinStore
         if (_tagsByPath.Remove(oldKey, out var tags))
             _tagsByPath[newKey] = tags;
 
+        string oldPrefix = oldKey + "\\";
+        var childMoves = new List<(string OldKey, string NewKey, HashSet<string> Tags)>();
+        foreach (var kv in _tagsByPath)
+        {
+            if (kv.Key.StartsWith(oldPrefix, StringComparison.OrdinalIgnoreCase))
+                childMoves.Add((kv.Key, newKey + kv.Key[oldKey.Length..], kv.Value));
+        }
+        foreach (var move in childMoves)
+        {
+            _tagsByPath.Remove(move.OldKey);
+            _tagsByPath[move.NewKey] = move.Tags;
+        }
+
         for (int i = 0; i < _pins.Count; i++)
         {
             string pk = Normalize(_pins[i].Path);

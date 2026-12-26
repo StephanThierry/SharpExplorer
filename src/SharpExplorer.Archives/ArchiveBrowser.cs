@@ -16,6 +16,18 @@ public static class ArchiveBrowser
     public const long MaxTempCacheBytes = 2L * 1024 * 1024 * 1024;
     public static readonly TimeSpan MaxTempCacheAge = TimeSpan.FromDays(2);
 
+    private static readonly HashSet<string> SupportedBrowseExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".zip", ".tar", ".tgz", ".gz", ".jar", ".apk", ".nupkg", ".vsix"
+    };
+
+    private static readonly HashSet<string> ReservedDeviceNames = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "CON", "PRN", "AUX", "NUL",
+        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+    };
+
     private static readonly HashSet<string> ArchiveExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".zip", ".tar", ".tgz", ".gz", ".jar", ".apk", ".nupkg", ".vsix", ".7z", ".rar", ".iso"
@@ -27,13 +39,21 @@ public static class ArchiveBrowser
     };
 
     public static bool IsArchivePath(string path) => ArchiveExtensions.Contains(Path.GetExtension(path));
+    public static bool IsSupportedForBrowse(string path)
+        => SupportedBrowseExtensions.Contains(Path.GetExtension(path))
+        || path.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase);
     public static bool ShouldExecuteInsteadOfBrowse(string path) => ExecutableArchiveExtensions.Contains(Path.GetExtension(path));
 
     public static List<ArchiveEntryInfo> ListEntries(string archivePath, string innerDirectory = "")
     {
         string ext = Path.GetExtension(archivePath).ToLowerInvariant();
+        bool isTar = ext is ".tar" or ".tgz" || archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase);
+        bool isZip = ext is ".zip" or ".jar" or ".apk" or ".nupkg" or ".vsix";
+        if (!isTar && !isZip)
+            throw new NotSupportedException($"Browsing '{ext}' archives is not yet supported.");
+
         string normDir = innerDirectory.Replace('\\', '/').Trim('/');
-        var raw = ext is ".tar" or ".tgz" || archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase)
+        var raw = isTar
             ? ListTar(archivePath)
             : ListZip(archivePath);
 
@@ -123,6 +143,62 @@ public static class ArchiveBrowser
         return extracted;
     }
 
+    /// <summary>Extracts a single archive entry into a temp directory (bounded by `MaxAutoCopyPreviewBytes`).</summary>
+    public static string ExtractEntryToTemp(string archivePath, string innerEntryPath, string tempRoot)
+    {
+        string ext = Path.GetExtension(archivePath).ToLowerInvariant();
+        string targetNorm = innerEntryPath.Replace('\\', '/').Trim('/');
+        string destPath = ResolveSafeExtractPath(tempRoot, targetNorm);
+        string? parent = Path.GetDirectoryName(destPath);
+        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+        if (ext is ".tar" or ".tgz" || archivePath.EndsWith(".tar.gz", StringComparison.OrdinalIgnoreCase))
+        {
+            using Stream fs = File.OpenRead(archivePath);
+            bool isGz = archivePath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) || archivePath.EndsWith(".tgz", StringComparison.OrdinalIgnoreCase);
+            using Stream src = isGz ? new GZipStream(fs, CompressionMode.Decompress) : fs;
+            using var reader = new TarReader(src);
+            while (reader.GetNextEntry() is { } entry)
+            {
+                if (string.Equals(entry.Name.Replace('\\', '/').Trim('/'), targetNorm, StringComparison.OrdinalIgnoreCase) && entry.DataStream is not null)
+                {
+                    if (entry.Length > MaxAutoCopyPreviewBytes)
+                        throw new InvalidDataException($"Entry exceeds preview safety limit ({MaxAutoCopyPreviewBytes / (1024 * 1024)} MiB).");
+                    using var outFs = File.Create(destPath);
+                    CopyBounded(entry.DataStream, outFs, MaxAutoCopyPreviewBytes);
+                    return destPath;
+                }
+            }
+            throw new FileNotFoundException($"Archive entry '{innerEntryPath}' not found.");
+        }
+
+        using var zip = ZipFile.OpenRead(archivePath);
+        var match = zip.Entries.FirstOrDefault(e => string.Equals(e.FullName.Replace('\\', '/').Trim('/'), targetNorm, StringComparison.OrdinalIgnoreCase))
+            ?? throw new FileNotFoundException($"Archive entry '{innerEntryPath}' not found.");
+        if (match.Length > MaxAutoCopyPreviewBytes)
+            throw new InvalidDataException($"Entry exceeds preview safety limit ({MaxAutoCopyPreviewBytes / (1024 * 1024)} MiB).");
+        using (var inStream = match.Open())
+        using (var outFs = File.Create(destPath))
+        {
+            CopyBounded(inStream, outFs, MaxAutoCopyPreviewBytes);
+        }
+        return destPath;
+    }
+
+    private static void CopyBounded(Stream src, Stream dst, long maxBytes)
+    {
+        byte[] buf = new byte[64 * 1024];
+        long total = 0;
+        int read;
+        while ((read = src.Read(buf, 0, buf.Length)) > 0)
+        {
+            total += read;
+            if (total > maxBytes)
+                throw new InvalidDataException($"Archive entry expanded beyond {maxBytes / (1024 * 1024)} MiB safety cap.");
+            dst.Write(buf, 0, read);
+        }
+    }
+
     /// <summary>Throws `InvalidDataException` if an archive entry attempts zip-slip path traversal.</summary>
     public static string ResolveSafeExtractPath(string destinationRoot, string entryName)
     {
@@ -130,7 +206,19 @@ public static class ArchiveBrowser
         if (Path.IsPathRooted(entryName) || entryName.StartsWith('/') || entryName.StartsWith('\\'))
             throw new InvalidDataException($"Rejected rooted archive entry (zip-slip guard): '{entryName}'.");
 
-        string combined = Path.GetFullPath(Path.Combine(normRoot, entryName.Replace('/', Path.DirectorySeparatorChar)));
+        string[] segments = entryName.Replace('/', '\\').Split('\\', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg == "..")
+                throw new InvalidDataException($"Rejected path traversal archive entry (zip-slip guard): '{entryName}'.");
+            string stem = Path.GetFileNameWithoutExtension(seg);
+            if (ReservedDeviceNames.Contains(stem) || ReservedDeviceNames.Contains(seg))
+                segments[i] = "_" + seg;
+        }
+
+        string safeRel = string.Join(Path.DirectorySeparatorChar, segments);
+        string combined = Path.GetFullPath(Path.Combine(normRoot, safeRel));
         if (!combined.StartsWith(normRoot, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Rejected path traversal archive entry (zip-slip guard): '{entryName}'.");
 

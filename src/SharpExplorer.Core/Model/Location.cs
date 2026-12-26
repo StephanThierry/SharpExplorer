@@ -45,7 +45,8 @@ public sealed record DriveModel(
     bool IsExternal = false,
     bool NoMedia = false,
     bool IsGoogleDriveMount = false,
-    bool? IsHdd = null);
+    bool? IsHdd = null,
+    bool IsOffline = false);
 
 /// <summary>
 /// Formats drive space for sidebar folder tree rows, matching the rules from PLAN.md:
@@ -72,7 +73,7 @@ public static class DriveSpaceFormatter
             }
         }
 
-        if (drive is null || drive.TotalBytes == 0 || drive.IsGoogleDriveMount || IsLikelyGoogleDriveMount(drive))
+        if (drive is null || drive.IsOffline || drive.TotalBytes == 0 || drive.IsGoogleDriveMount || IsLikelyGoogleDriveMount(drive))
             return null;
 
         return FormatSpaceText(drive.TotalBytes, drive.FreeBytes, freeOfTotal);

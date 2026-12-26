@@ -83,7 +83,9 @@
     <ResourceDictionary>
       <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
-          <SolidColorBrush x:Key="SeChrome" Color="#0A0D12" />
+          <SolidColorBrush x:Key="SeChrome" Color="#800A0D12" />
+          <SolidColorBrush x:Key="SeWindowTint" Color="#BA0E1116" />
+          <SolidColorBrush x:Key="SeSidebarSurface" Color="#A8161B22" />
           <SolidColorBrush x:Key="SeBg" Color="#0E1116" />
           <SolidColorBrush x:Key="SeSurface" Color="#161B22" />
           <SolidColorBrush x:Key="SeSurface2" Color="#1E2530" />
@@ -99,7 +101,9 @@
           <SolidColorBrush x:Key="SeDangerTint" Color="#332024" />
         </ResourceDictionary>
         <ResourceDictionary x:Key="Light">
-          <SolidColorBrush x:Key="SeChrome" Color="#E6ECF3" />
+          <SolidColorBrush x:Key="SeChrome" Color="#94E6ECF3" />
+          <SolidColorBrush x:Key="SeWindowTint" Color="#C2F4F6F9" />
+          <SolidColorBrush x:Key="SeSidebarSurface" Color="#B8FFFFFF" />
           <SolidColorBrush x:Key="SeBg" Color="#F4F6F9" />
           <SolidColorBrush x:Key="SeSurface" Color="#FFFFFF" />
           <SolidColorBrush x:Key="SeSurface2" Color="#ECEFF4" />

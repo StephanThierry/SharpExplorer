@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using SharpExplorer.Core.Model;
 
 namespace SharpExplorer.Core.Settings;
 
@@ -34,6 +35,13 @@ public enum ViewMode : byte
     GridPhotos = 5,
 }
 
+public enum NavAnimMode : byte
+{
+    Auto = 0,
+    SubtleSlide = 1,
+    Off = 2,
+}
+
 public sealed class AppSettings
 {
     public bool QueueFileOps { get; set; } = true;
@@ -49,10 +57,15 @@ public sealed class AppSettings
     public bool SidebarDriveSpace { get; set; } = true;
     public bool SidebarDriveFree { get; set; } = false;
     public bool SidebarFolderTree { get; set; } = true;
+    public bool SidebarIconRail { get; set; } = false;
+    public List<SidebarGroup> SidebarGroups { get; set; } = [];
+    public List<string> CollapsedSidebarSections { get; set; } = [];
     [JsonIgnore]
     public bool ShowFolderSizeColumns { get; set; } = false;
     public bool ShowPreviewPane { get; set; } = false;
     public bool AddressCommands { get; set; } = true;
+    public bool SpringLoadedFolders { get; set; } = true;
+    public NavAnimMode NavAnimation { get; set; } = NavAnimMode.Auto;
     public bool OpenFoldersInNewTab { get; set; } = false;
     public bool TcKeys { get; set; } = false;
     public bool TcConfirmOps { get; set; } = true;
@@ -83,9 +96,14 @@ public sealed class AppSettings
         SidebarDriveSpace = SidebarDriveSpace,
         SidebarDriveFree = SidebarDriveFree,
         SidebarFolderTree = SidebarFolderTree,
+        SidebarIconRail = SidebarIconRail,
+        SidebarGroups = SidebarGroups.Select(g => g.Clone()).ToList(),
+        CollapsedSidebarSections = [.. CollapsedSidebarSections],
         ShowFolderSizeColumns = ShowFolderSizeColumns,
         ShowPreviewPane = ShowPreviewPane,
         AddressCommands = AddressCommands,
+        SpringLoadedFolders = SpringLoadedFolders,
+        NavAnimation = NavAnimation,
         OpenFoldersInNewTab = OpenFoldersInNewTab,
         TcKeys = TcKeys,
         TcConfirmOps = TcConfirmOps,

@@ -95,6 +95,46 @@ public sealed class AddressBarEngineTests
     }
 
     [Fact]
+    public void TryResolveAllowedCommand_EnforcesExecExtsStrictly()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"se-cmd-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        try
+        {
+            File.WriteAllText(Path.Combine(dir, "evil.vbs"), "WScript.Echo 1");
+            File.WriteAllText(Path.Combine(dir, "script.js"), "1+1");
+            File.WriteAllText(Path.Combine(dir, "payload.ps1"), "Write-Host 1");
+            File.WriteAllText(Path.Combine(dir, "tool.lnk"), "shortcut");
+            File.WriteAllText(Path.Combine(dir, "mytool.cmd"), "@echo off");
+            File.WriteAllText(Path.Combine(dir, "app.exe"), "MZ");
+
+            // Disallowed extensions MUST always be rejected — even when present on disk
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("evil.vbs", dir, out _, pathEnvOverride: dir));
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("script.js", dir, out _, pathEnvOverride: dir));
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("payload.ps1", dir, out _, pathEnvOverride: dir));
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("tool.lnk", dir, out _, pathEnvOverride: dir));
+
+            // Bare name must NOT match disallowed script extensions
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("evil", dir, out _, pathEnvOverride: dir));
+            Assert.False(AddressBarEngine.TryResolveAllowedCommand("script", dir, out _, pathEnvOverride: dir));
+
+            // Allowed EXEC_EXTS resolve cleanly (both bare and explicit)
+            Assert.True(AddressBarEngine.TryResolveAllowedCommand("mytool", dir, out string resolvedCmd, pathEnvOverride: ""));
+            Assert.Equal(Path.Combine(dir, "mytool.cmd"), resolvedCmd);
+
+            Assert.True(AddressBarEngine.TryResolveAllowedCommand("mytool.cmd", null, out string fromPath, pathEnvOverride: dir));
+            Assert.Equal(Path.Combine(dir, "mytool.cmd"), fromPath);
+
+            Assert.True(AddressBarEngine.TryResolveAllowedCommand("app.exe", dir, out string resolvedExe, pathEnvOverride: ""));
+            Assert.Equal(Path.Combine(dir, "app.exe"), resolvedExe);
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
+
+    [Fact]
     public void NormalizePath_HandlesSlashesAndPreservesVerbatimPrefix()
     {
         Assert.Equal(@"E:\a\b", AddressBarEngine.NormalizePath("e:/a//b"));

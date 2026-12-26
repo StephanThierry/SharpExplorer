@@ -266,6 +266,86 @@ public static class AppDialogs
     public static Task<string?> PromptRenameAsync(Window owner, string currentName)
         => PromptNameAsync(owner, "Rename Item", "Enter a new name:", currentName, "Rename");
 
+    public static async Task<string?> ConfirmTcTransferAsync(
+        Window owner,
+        bool isMove,
+        IReadOnlyList<string> itemNames,
+        string defaultDestinationDir)
+    {
+        string? confirmedPath = null;
+        string verb = isMove ? "Move" : "Copy";
+        string title = isMove ? "Move Files (F6)" : "Copy Files (F5)";
+        string countText = itemNames.Count == 1 ? "1 item" : $"{itemNames.Count} items";
+        string preview = itemNames.Count <= 3
+            ? string.Join(", ", itemNames)
+            : $"{string.Join(", ", itemNames.Take(3))}, +{itemNames.Count - 3} more";
+
+        var box = new TextBox
+        {
+            Text = defaultDestinationDir,
+            FontSize = 13,
+            FontFamily = new FontFamily("Consolas")
+        };
+
+        var root = new StackPanel { Spacing = 10 };
+        root.Children.Add(new TextBlock
+        {
+            Text = $"{verb} {countText} to:",
+            FontSize = 14,
+            FontWeight = FontWeight.SemiBold
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = preview,
+            FontSize = 11.5,
+            Opacity = 0.72,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        });
+        root.Children.Add(box);
+
+        var dlg = CreateStyledDialog(title, 500, 215, root, owner);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 8, 0, 0)
+        };
+        var cancel = new Button { Content = "Cancel", Padding = new Thickness(14, 6), CornerRadius = new CornerRadius(6) };
+        var ok = new Button
+        {
+            Content = verb,
+            Padding = new Thickness(16, 6),
+            CornerRadius = new CornerRadius(6),
+            Background = ResolveThemeBrush("SeAccent", owner),
+            Foreground = Brushes.White,
+            FontWeight = FontWeight.SemiBold
+        };
+        void Submit()
+        {
+            confirmedPath = box.Text?.Trim();
+            dlg.Close();
+        }
+        cancel.Click += (_, _) => { confirmedPath = null; dlg.Close(); };
+        ok.Click += (_, _) => Submit();
+        box.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter) { Submit(); e.Handled = true; }
+            else if (e.Key == Key.Escape) { confirmedPath = null; dlg.Close(); e.Handled = true; }
+        };
+        dlg.Opened += (_, _) =>
+        {
+            box.Focus();
+            box.SelectAll();
+        };
+        buttons.Children.Add(cancel);
+        buttons.Children.Add(ok);
+        root.Children.Add(buttons);
+
+        await dlg.ShowDialog(owner);
+        return confirmedPath;
+    }
+
     public static async Task ShowPropertiesDialogAsync(Window owner, string path)
     {
         string name = Path.GetFileName(path.TrimEnd('\\', '/'));
@@ -368,7 +448,9 @@ public static class AppDialogs
         bool isDark,
         Action? onCancel,
         Action? onSave,
-        Action<PointerPressedEventArgs>? onHeaderPressed = null)
+        Action<PointerPressedEventArgs>? onHeaderPressed = null,
+        Func<(int Files, long Bytes)>? getThumbStats = null,
+        Action? clearThumbCache = null)
     {
         var bg = ResolveThemeBrushForDark("SeBg", isDark);
         var surface = ResolveThemeBrushForDark("SeSurface", isDark);
@@ -401,10 +483,54 @@ public static class AppDialogs
             SelectedIndex = Math.Clamp((int)settings.CopyVerify, 0, 2),
             Width = 220
         };
+        var plainDragCombo = new ComboBox
+        {
+            ItemsSource = new[] { "OS default (Move same, Copy cross)", "Always move", "Always copy" },
+            SelectedIndex = Math.Clamp((int)settings.PlainDrag, 0, 2),
+            Width = 240
+        };
         var chkWsl = new CheckBox { Content = "Strip Zone.Identifier when copying to WSL", IsChecked = settings.WslStripZoneIdentifier, Foreground = text, FontSize = 12.8 };
 
+        var thumbStatsLabel = new TextBlock
+        {
+            Text = getThumbStats is not null
+                ? FormatThumbStats(getThumbStats())
+                : "Disk cache cap: 512 MB (FNV-1a verified)",
+            FontSize = 11.2,
+            Foreground = muted,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var clearThumbBtn = new Button
+        {
+            Content = "Clear Cache",
+            Padding = new Thickness(12, 4),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text,
+            FontSize = 11.5,
+            IsEnabled = clearThumbCache is not null
+        };
+        clearThumbBtn.Click += (_, _) =>
+        {
+            clearThumbCache?.Invoke();
+            thumbStatsLabel.Text = "Disk cache cleared (0 files · 0 B)";
+        };
+        static string FormatThumbStats((int Files, long Bytes) st)
+            => $"{st.Files:N0} cached thumbnails · {DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, st.Bytes))} / 512 MB cap";
+
         var chkCmd = new CheckBox { Content = "Allow address bar commands (fixed EXEC_EXTS)", IsChecked = settings.AddressCommands, Foreground = text, FontSize = 12.8 };
+        var chkSpringFolders = new CheckBox { Content = "Spring-loaded folders during drag (700 ms hover to open)", IsChecked = settings.SpringLoadedFolders, Foreground = text, FontSize = 12.8 };
+        var navAnimCombo = new ComboBox
+        {
+            ItemsSource = new[] { "Auto (follow OS)", "Subtle slide", "Off" },
+            SelectedIndex = Math.Clamp((int)settings.NavAnimation, 0, 2),
+            Width = 190
+        };
         var chkTc = new CheckBox { Content = "Total Commander key bindings (F5/F6)", IsChecked = settings.TcKeys, Foreground = text, FontSize = 12.8 };
+        var chkTcConfirm = new CheckBox { Content = "Confirm destination path before F5/F6 copy or move", IsChecked = settings.TcConfirmOps, IsEnabled = settings.TcKeys, Foreground = text, FontSize = 12.5, Margin = new Thickness(24, 0, 0, 0) };
+        chkTc.IsCheckedChanged += (_, _) => chkTcConfirm.IsEnabled = chkTc.IsChecked == true;
         var chkBg = new CheckBox { Content = "Keep running in background on window close", IsChecked = settings.RunInBackground, Foreground = text, FontSize = 12.8 };
 
         Border MakeCard(string sectionTitle, params Control[] children)
@@ -470,6 +596,20 @@ public static class AppDialogs
         Grid.SetColumn(verifyCombo, 1);
         verifyRow.Children.Add(verifyCombo);
 
+        var dragRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        dragRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Plain left-drag behavior", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Ctrl=Copy, Shift=Move, Alt=Shortcut, Right-drag=Menu", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(plainDragCombo, 1);
+        dragRow.Children.Add(plainDragCombo);
+
         var appearanceCard = MakeCard(
             "APPEARANCE & SIDEBAR",
             themeRow,
@@ -482,19 +622,54 @@ public static class AppDialogs
             chkInlineSizes,
             Hint("Computes folder sizes live in the background with hourglass indicators for active subfolders."));
 
+        var thumbCacheRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        thumbCacheRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Thumbnail disk cache", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                thumbStatsLabel
+            }
+        });
+        Grid.SetColumn(clearThumbBtn, 1);
+        thumbCacheRow.Children.Add(clearThumbBtn);
+
         var opsCard = MakeCard(
             "FILE OPERATIONS & SAFETY",
             chkQueue,
             Hint("Prevents disk thrashing during concurrent copies, moves, and deletes with live queue overlays."),
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             verifyRow,
-            chkWsl);
+            dragRow,
+            chkWsl,
+            new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
+            thumbCacheRow);
+
+        var navAnimRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        navAnimRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Folder transition animations", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Directional slide on drill-in, Back/Up, and tab switch", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(navAnimCombo, 1);
+        navAnimRow.Children.Add(navAnimCombo);
 
         var navCard = MakeCard(
             "NAVIGATION & BEHAVIOR",
             chkCmd,
             Hint("Lets you run allowed executables directly from the smart address bar."),
+            chkSpringFolders,
+            Hint("Hold dragged files over a folder to auto-open it without dropping."),
+            navAnimRow,
             chkTc,
+            chkTcConfirm,
             chkBg);
 
         // Header bar
@@ -578,9 +753,13 @@ public static class AppDialogs
             settings.ShowFolderSizeColumns = chkInlineSizes.IsChecked == true;
             settings.QueueFileOps = chkQueue.IsChecked == true;
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
+            settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
             settings.AddressCommands = chkCmd.IsChecked == true;
+            settings.SpringLoadedFolders = chkSpringFolders.IsChecked == true;
+            settings.NavAnimation = (NavAnimMode)Math.Clamp(navAnimCombo.SelectedIndex, 0, 2);
             settings.TcKeys = chkTc.IsChecked == true;
+            settings.TcConfirmOps = chkTcConfirm.IsChecked == true;
             settings.RunInBackground = chkBg.IsChecked == true;
             onSave?.Invoke();
         };
@@ -631,7 +810,11 @@ public static class AppDialogs
             Child = BuildSettingsLayout(settings.Clone(), isDark, onCancel: null, onSave: null)
         };
 
-    public static async Task<bool> ShowSettingsDialogAsync(Window owner, AppSettings settings)
+    public static async Task<bool> ShowSettingsDialogAsync(
+        Window owner,
+        AppSettings settings,
+        Func<(int Files, long Bytes)>? getThumbStats = null,
+        Action? clearThumbCache = null)
     {
         bool saved = false;
         Window? dlg = null;
@@ -640,7 +823,9 @@ public static class AppDialogs
             IsDarkActive(owner),
             onCancel: () => dlg?.Close(),
             onSave: () => { saved = true; dlg?.Close(); },
-            onHeaderPressed: e => dlg?.BeginMoveDrag(e));
+            onHeaderPressed: e => dlg?.BeginMoveDrag(e),
+            getThumbStats: getThumbStats,
+            clearThumbCache: clearThumbCache);
 
         dlg = CreateStyledDialog("Settings — SharpExplorer", 650, 620, content, owner, canResize: true, padding: new Thickness(0));
         dlg.ExtendClientAreaToDecorationsHint = true;
