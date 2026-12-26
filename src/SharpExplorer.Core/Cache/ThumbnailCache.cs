@@ -319,6 +319,10 @@ public sealed class ThumbnailCache
             {
                 try { File.Delete(path); } catch { }
             }
+            foreach (string path in Directory.EnumerateFiles(_diskCacheDir, "*.th.tmp"))
+            {
+                try { File.Delete(path); } catch { }
+            }
         }
         catch { }
     }

@@ -4,6 +4,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
+using Avalonia.Threading;
 using SharpExplorer.Core.Model;
 using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Rename;
@@ -11,6 +12,15 @@ using SharpExplorer.Core.Settings;
 using SharpExplorer.Core.Utilities;
 
 namespace SharpExplorer.App.Dialogs;
+
+public readonly record struct ThumbnailCacheSummary(
+    int GridFiles,
+    long GridBytes,
+    int VideoPreviewFiles,
+    long VideoPreviewBytes,
+    long MaxDiskBytes,
+    int MaxDiskAgeDays,
+    string? CacheRootPath);
 
 public static class AppDialogs
 {
@@ -83,6 +93,52 @@ public static class AppDialogs
                 Child = content
             }
         };
+    }
+
+    public static async Task<bool> ShowConfirmAsync(Window owner, string title, string message, string confirmLabel = "Confirm", bool isDanger = false)
+    {
+        bool confirmed = false;
+        var root = new StackPanel { Spacing = 14 };
+        root.Children.Add(new TextBlock
+        {
+            Text = title,
+            FontSize = 15,
+            FontWeight = FontWeight.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        });
+        root.Children.Add(new TextBlock
+        {
+            Text = message,
+            FontSize = 12.5,
+            Opacity = 0.85,
+            TextWrapping = TextWrapping.Wrap
+        });
+
+        var dlg = CreateStyledDialog(title, 460, 210, root, owner);
+        var buttons = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            Spacing = 8,
+            Margin = new Thickness(0, 10, 0, 0)
+        };
+        var cancelBtn = new Button { Content = "Cancel", Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
+        var confirmBtn = new Button
+        {
+            Content = confirmLabel,
+            Padding = new Thickness(16, 6),
+            CornerRadius = new CornerRadius(6),
+            Background = isDanger ? new SolidColorBrush(Color.Parse("#DC2626")) : ResolveThemeBrush("SeAccent", owner),
+            Foreground = Brushes.White
+        };
+        cancelBtn.Click += (_, _) => { confirmed = false; dlg.Close(); };
+        confirmBtn.Click += (_, _) => { confirmed = true; dlg.Close(); };
+        buttons.Children.Add(cancelBtn);
+        buttons.Children.Add(confirmBtn);
+        root.Children.Add(buttons);
+
+        await dlg.ShowDialog(owner);
+        return confirmed;
     }
 
     public static async Task<bool> ConfirmRenameMergeAsync(Window owner, string sourceName, string targetName)
@@ -449,8 +505,10 @@ public static class AppDialogs
         Action? onCancel,
         Action? onSave,
         Action<PointerPressedEventArgs>? onHeaderPressed = null,
-        Func<(int Files, long Bytes)>? getThumbStats = null,
-        Action? clearThumbCache = null)
+        Window? owner = null,
+        Func<ThumbnailCacheSummary>? getThumbSummary = null,
+        Func<Task>? clearThumbCacheAsync = null,
+        Action<string>? openCacheFolder = null)
     {
         var bg = ResolveThemeBrushForDark("SeBg", isDark);
         var surface = ResolveThemeBrushForDark("SeSurface", isDark);
@@ -491,34 +549,218 @@ public static class AppDialogs
         };
         var chkWsl = new CheckBox { Content = "Strip Zone.Identifier when copying to WSL", IsChecked = settings.WslStripZoneIdentifier, Foreground = text, FontSize = 12.8 };
 
-        var thumbStatsLabel = new TextBlock
+        var dangerFg = new SolidColorBrush(Color.Parse(isDark ? "#F87171" : "#DC2626"));
+        var dangerBg = new SolidColorBrush(Color.Parse(isDark ? "#2A1519" : "#FEF2F2"));
+        var dangerBorder = new SolidColorBrush(Color.Parse(isDark ? "#7F1D1D" : "#FECACA"));
+        var warnFill = new SolidColorBrush(Color.Parse("#F59E0B"));
+        var normalFill = new SolidColorBrush(Color.Parse(isDark ? "#3B82F6" : "#2563EB"));
+
+        ThumbnailCacheSummary? lastSummary = null;
+        string? cacheRootPath = null;
+
+        var thumbPrimaryLabel = new TextBlock
         {
-            Text = getThumbStats is not null
-                ? FormatThumbStats(getThumbStats())
-                : "Disk cache cap: 512 MB (FNV-1a verified)",
+            Text = getThumbSummary is not null ? "Calculating cache size…" : "Disk cache cap: 512 MB (FNV-1a verified)",
+            FontSize = 12.8,
+            FontWeight = FontWeight.SemiBold,
+            Foreground = text
+        };
+        var thumbBreakdownLabel = new TextBlock
+        {
+            Text = getThumbSummary is not null
+                ? "Scanning grid/folder thumbnails and video preview frames…"
+                : "Grid, folder mini-gallery, shell, and video preview frames",
             FontSize = 11.2,
             Foreground = muted,
-            VerticalAlignment = VerticalAlignment.Center
+            TextWrapping = TextWrapping.Wrap
         };
-        var clearThumbBtn = new Button
+        var thumbProgressFill = new Border
         {
-            Content = "Clear Cache",
-            Padding = new Thickness(12, 4),
+            Height = 6,
+            HorizontalAlignment = HorizontalAlignment.Left,
+            CornerRadius = new CornerRadius(3),
+            Background = normalFill,
+            Width = 0
+        };
+        var thumbProgressTrack = new Border
+        {
+            Height = 6,
+            CornerRadius = new CornerRadius(3),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            ClipToBounds = true,
+            Child = thumbProgressFill
+        };
+        var thumbPathLabel = new TextBlock
+        {
+            Text = "Location: %LocalAppData%\\SharpExplorer (thumbs\\ & video-thumbs\\)",
+            FontFamily = new FontFamily("Consolas"),
+            FontSize = 10.8,
+            Foreground = muted,
+            TextTrimming = TextTrimming.CharacterEllipsis
+        };
+        var thumbInfoLabel = new TextBlock
+        {
+            Text = "Caches decoded image, video (10 s frame), PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than 30 days or exceeding the 512 MB cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.",
+            FontSize = 11.2,
+            Foreground = muted,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        void UpdateProgressBarWidth()
+        {
+            if (lastSummary is not { } s || s.MaxDiskBytes <= 0)
+            {
+                thumbProgressFill.Width = 0;
+                return;
+            }
+            double trackW = thumbProgressTrack.Bounds.Width;
+            if (trackW <= 2) trackW = 540;
+            long totalBytes = Math.Max(0L, s.GridBytes + s.VideoPreviewBytes);
+            double ratio = Math.Clamp((double)totalBytes / s.MaxDiskBytes, 0.0, 1.0);
+            thumbProgressFill.Width = totalBytes > 0 ? Math.Max(4, trackW * ratio) : 0;
+            thumbProgressFill.Background = ratio > 0.80 ? warnFill : normalFill;
+        }
+        thumbProgressTrack.PropertyChanged += (_, e) =>
+        {
+            if (e.Property == Border.BoundsProperty)
+                UpdateProgressBarWidth();
+        };
+
+        var openCacheBtn = new Button
+        {
+            Content = "Open Cache Folder",
+            Padding = new Thickness(12, 5),
             CornerRadius = new CornerRadius(6),
             Background = surface2,
             BorderBrush = border,
             BorderThickness = new Thickness(1),
             Foreground = text,
             FontSize = 11.5,
-            IsEnabled = clearThumbCache is not null
+            IsEnabled = false
         };
-        clearThumbBtn.Click += (_, _) =>
+        var refreshCacheBtn = new Button
         {
-            clearThumbCache?.Invoke();
-            thumbStatsLabel.Text = "Disk cache cleared (0 files · 0 B)";
+            Content = "Refresh Size",
+            Padding = new Thickness(12, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text,
+            FontSize = 11.5,
+            IsEnabled = getThumbSummary is not null
         };
-        static string FormatThumbStats((int Files, long Bytes) st)
-            => $"{st.Files:N0} cached thumbnails · {DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, st.Bytes))} / 512 MB cap";
+        var clearThumbBtn = new Button
+        {
+            Content = "Reset & Delete Cache…",
+            Padding = new Thickness(12, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = dangerBg,
+            BorderBrush = dangerBorder,
+            BorderThickness = new Thickness(1),
+            Foreground = dangerFg,
+            FontSize = 11.5,
+            FontWeight = FontWeight.Medium,
+            IsEnabled = clearThumbCacheAsync is not null
+        };
+
+        void ApplySummary(ThumbnailCacheSummary s, string? overridePrimary = null)
+        {
+            lastSummary = s;
+            cacheRootPath = s.CacheRootPath;
+            long totalBytes = Math.Max(0L, s.GridBytes + s.VideoPreviewBytes);
+            long capBytes = Math.Max(1L, s.MaxDiskBytes);
+            double pct = Math.Clamp((double)totalBytes * 100.0 / capBytes, 0.0, 999.0);
+            string totalStr = DriveSpaceFormatter.FormatCompactBytes((ulong)totalBytes);
+            string capStr = DriveSpaceFormatter.FormatCompactBytes((ulong)capBytes);
+            string gridStr = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0L, s.GridBytes));
+            string videoStr = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0L, s.VideoPreviewBytes));
+
+            thumbPrimaryLabel.Text = overridePrimary ?? $"{totalStr} used of {capStr} cap ({pct:0.#}%)";
+            thumbBreakdownLabel.Text = $"{s.GridFiles:N0} grid & folder thumbnails ({gridStr}) · {s.VideoPreviewFiles:N0} video strip frames ({videoStr})";
+            if (!string.IsNullOrWhiteSpace(s.CacheRootPath))
+            {
+                thumbPathLabel.Text = $"Location: {s.CacheRootPath} (thumbs\\ & video-thumbs\\)";
+                ToolTip.SetTip(thumbPathLabel, s.CacheRootPath);
+            }
+            thumbInfoLabel.Text = $"Caches decoded image, video (10 s frame), PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than {s.MaxDiskAgeDays} days or exceeding the {capStr} cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.";
+            openCacheBtn.IsEnabled = openCacheFolder is not null && !string.IsNullOrWhiteSpace(s.CacheRootPath);
+            UpdateProgressBarWidth();
+        }
+
+        async Task RefreshThumbSummaryAsync(string? overridePrimary = null)
+        {
+            if (getThumbSummary is null) return;
+            refreshCacheBtn.IsEnabled = false;
+            try
+            {
+                var summary = await Task.Run(getThumbSummary);
+                Dispatcher.UIThread.Post(() => ApplySummary(summary, overridePrimary));
+            }
+            catch
+            {
+                Dispatcher.UIThread.Post(() => thumbPrimaryLabel.Text = "Unable to read disk cache statistics");
+            }
+            finally
+            {
+                Dispatcher.UIThread.Post(() => refreshCacheBtn.IsEnabled = true);
+            }
+        }
+
+        openCacheBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrWhiteSpace(cacheRootPath))
+            {
+                openCacheFolder?.Invoke(cacheRootPath);
+                onCancel?.Invoke();
+            }
+        };
+        refreshCacheBtn.Click += (_, _) => _ = RefreshThumbSummaryAsync();
+        clearThumbBtn.Click += async (_, _) =>
+        {
+            if (clearThumbCacheAsync is null) return;
+            var cur = lastSummary;
+            int totalFiles = cur is { } cs ? cs.GridFiles + cs.VideoPreviewFiles : 0;
+            long totalBytes = cur is { } cb ? Math.Max(0L, cb.GridBytes + cb.VideoPreviewBytes) : 0L;
+            string formattedBytes = DriveSpaceFormatter.FormatCompactBytes((ulong)totalBytes);
+
+            if (owner is not null)
+            {
+                string prompt = totalFiles > 0
+                    ? $"Delete {totalFiles:N0} cached thumbnail file(s) ({formattedBytes}) to free disk space?\n\nYour original files will not be touched. Thumbnails will regenerate automatically as you browse."
+                    : "Delete all cached thumbnail files to free disk space?\n\nYour original files will not be touched. Thumbnails will regenerate automatically as you browse.";
+                if (!await ShowConfirmAsync(owner, "Reset Thumbnail Cache", prompt, confirmLabel: "Delete Cache", isDanger: true))
+                    return;
+            }
+
+            clearThumbBtn.IsEnabled = false;
+            refreshCacheBtn.IsEnabled = false;
+            thumbPrimaryLabel.Text = "Deleting cached thumbnails…";
+            try
+            {
+                await clearThumbCacheAsync();
+                string note = totalBytes > 0
+                    ? $"Cache reset — freed {formattedBytes} (0 B used)"
+                    : "Cache reset (0 files · 0 B)";
+                await RefreshThumbSummaryAsync(note);
+                if (getThumbSummary is null)
+                    thumbPrimaryLabel.Text = note;
+            }
+            catch
+            {
+                thumbPrimaryLabel.Text = "Failed to clear some cache files";
+            }
+            finally
+            {
+                clearThumbBtn.IsEnabled = true;
+                refreshCacheBtn.IsEnabled = getThumbSummary is not null;
+            }
+        };
+
+        if (getThumbSummary is not null)
+            _ = RefreshThumbSummaryAsync();
 
         var chkCmd = new CheckBox { Content = "Allow address bar commands (fixed EXEC_EXTS)", IsChecked = settings.AddressCommands, Foreground = text, FontSize = 12.8 };
         var chkSpringFolders = new CheckBox { Content = "Spring-loaded folders during drag (700 ms hover to open)", IsChecked = settings.SpringLoadedFolders, Foreground = text, FontSize = 12.8 };
@@ -622,20 +864,6 @@ public static class AppDialogs
             chkInlineSizes,
             Hint("Computes folder sizes live in the background with hourglass indicators for active subfolders."));
 
-        var thumbCacheRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        thumbCacheRow.Children.Add(new StackPanel
-        {
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = "Thumbnail disk cache", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
-                thumbStatsLabel
-            }
-        });
-        Grid.SetColumn(clearThumbBtn, 1);
-        thumbCacheRow.Children.Add(clearThumbBtn);
-
         var opsCard = MakeCard(
             "FILE OPERATIONS & SAFETY",
             chkQueue,
@@ -643,9 +871,24 @@ public static class AppDialogs
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             verifyRow,
             dragRow,
-            chkWsl,
+            chkWsl);
+
+        var thumbButtonsRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 8,
+            Margin = new Thickness(0, 2, 0, 0),
+            Children = { openCacheBtn, refreshCacheBtn, clearThumbBtn }
+        };
+        var thumbCard = MakeCard(
+            "THUMBNAIL CACHE & STORAGE",
+            thumbPrimaryLabel,
+            thumbBreakdownLabel,
+            thumbProgressTrack,
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
-            thumbCacheRow);
+            thumbPathLabel,
+            thumbInfoLabel,
+            thumbButtonsRow);
 
         var navAnimRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         navAnimRow.Children.Add(new StackPanel
@@ -784,7 +1027,7 @@ public static class AppDialogs
             {
                 Spacing = 12,
                 Margin = new Thickness(20, 16),
-                Children = { appearanceCard, opsCard, navCard }
+                Children = { appearanceCard, opsCard, thumbCard, navCard }
             }
         };
 
@@ -813,8 +1056,9 @@ public static class AppDialogs
     public static async Task<bool> ShowSettingsDialogAsync(
         Window owner,
         AppSettings settings,
-        Func<(int Files, long Bytes)>? getThumbStats = null,
-        Action? clearThumbCache = null)
+        Func<ThumbnailCacheSummary>? getThumbSummary = null,
+        Func<Task>? clearThumbCacheAsync = null,
+        Action<string>? openCacheFolder = null)
     {
         bool saved = false;
         Window? dlg = null;
@@ -824,8 +1068,10 @@ public static class AppDialogs
             onCancel: () => dlg?.Close(),
             onSave: () => { saved = true; dlg?.Close(); },
             onHeaderPressed: e => dlg?.BeginMoveDrag(e),
-            getThumbStats: getThumbStats,
-            clearThumbCache: clearThumbCache);
+            owner: owner,
+            getThumbSummary: getThumbSummary,
+            clearThumbCacheAsync: clearThumbCacheAsync,
+            openCacheFolder: openCacheFolder);
 
         dlg = CreateStyledDialog("Settings — SharpExplorer", 650, 620, content, owner, canResize: true, padding: new Thickness(0));
         dlg.ExtendClientAreaToDecorationsHint = true;

@@ -1027,8 +1027,44 @@ public sealed partial class MainWindow : Window
         if (await AppDialogs.ShowSettingsDialogAsync(
                 this,
                 _settings,
-                getThumbStats: _thumbnails is null ? null : () => _thumbnails.GetDiskCacheStats(),
-                clearThumbCache: _thumbnails is null ? null : () => _thumbnails.ClearCache()))
+                getThumbSummary: () =>
+                {
+                    var grid = _thumbnails?.GetDiskCacheStats() ?? (0, 0L);
+                    var vid = _videoPreview.GetDiskCacheStats();
+                    string? root = null;
+                    if (!string.IsNullOrWhiteSpace(_thumbnails?.DiskCacheDirectory))
+                        root = Directory.GetParent(_thumbnails.DiskCacheDirectory)?.FullName;
+                    if (string.IsNullOrWhiteSpace(root) && !string.IsNullOrWhiteSpace(_videoPreview.DiskCacheDirectory))
+                        root = Directory.GetParent(_videoPreview.DiskCacheDirectory)?.FullName;
+                    return new ThumbnailCacheSummary(
+                        GridFiles: grid.FileCount,
+                        GridBytes: grid.TotalBytes,
+                        VideoPreviewFiles: vid.FileCount,
+                        VideoPreviewBytes: vid.TotalBytes,
+                        MaxDiskBytes: ThumbnailService.MaxDiskCacheBytes,
+                        MaxDiskAgeDays: ThumbnailService.MaxDiskCacheAgeDays,
+                        CacheRootPath: root);
+                },
+                clearThumbCacheAsync: async () =>
+                {
+                    await Task.Run(() =>
+                    {
+                        _thumbnails?.ClearCache();
+                        _videoPreview.ClearCache();
+                    });
+                    Canvas.InvalidateVisual();
+                    SecondaryCanvas.InvalidateVisual();
+                    StatusMessage.Text = "Thumbnail cache cleared.";
+                },
+                openCacheFolder: dir =>
+                {
+                    try
+                    {
+                        Directory.CreateDirectory(dir);
+                        AddTab(dir, navigate: true);
+                    }
+                    catch { }
+                }))
         {
             _queue.QueueFileOps = _settings.QueueFileOps;
             foreach (var tab in _tabs)

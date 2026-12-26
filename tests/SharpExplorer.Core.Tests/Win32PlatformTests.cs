@@ -647,4 +647,14 @@ public sealed class Win32PlatformTests
         var cancelled = q.EndViewportPass(owner);
         Assert.Contains(42UL, cancelled);
     }
+
+    [Fact]
+    public void VideoPreviewHelper_ComputeGridThumbnailTimestamp_UsesTenSecondsOrMidpointForShortClips()
+    {
+        Assert.Equal(10.0, VideoPreviewHelper.ComputeGridThumbnailTimestamp(0.0), 3);
+        Assert.Equal(10.0, VideoPreviewHelper.ComputeGridThumbnailTimestamp(120.0), 3);
+        Assert.Equal(10.0, VideoPreviewHelper.ComputeGridThumbnailTimestamp(10.0), 3);
+        Assert.Equal(3.0, VideoPreviewHelper.ComputeGridThumbnailTimestamp(6.0), 3);
+        Assert.Equal(0.0, VideoPreviewHelper.ComputeGridThumbnailTimestamp(0.05), 3);
+    }
 }

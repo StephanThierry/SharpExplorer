@@ -27,6 +27,8 @@ public sealed class ThumbnailService : IDisposable
     public const int StandardWidthPx = 240;
     public const int HighResWidthPx = 720;
     public const int FolderCellWidthPx = 180;
+    public const long MaxDiskCacheBytes = 512L * 1024 * 1024;
+    public const int MaxDiskCacheAgeDays = 30;
     private const int MaxBitmaps = 320;
     private const int MaxFolderPreviews = 128;
     private const int MaxFolderScanFiles = 64;
@@ -52,6 +54,8 @@ public sealed class ThumbnailService : IDisposable
     private sealed record BitmapEntry(ulong Key, Bitmap Bitmap);
     private sealed record FolderPreviewEntry(ulong Key, FolderPreviewResult Result);
 
+    public string? DiskCacheDirectory { get; }
+
     public ThumbnailService(VideoPreviewService? videoPreview = null, StaDispatcher? staDispatcher = null)
     {
         _videoPreview = videoPreview;
@@ -67,13 +71,14 @@ public sealed class ThumbnailService : IDisposable
         {
             diskDir = null;
         }
+        DiskCacheDirectory = diskDir;
 
         _cache = new ThumbnailCache(
             maxMemoryBytes: 8L * 1024 * 1024,
             diskCacheDir: diskDir,
             cacheInMemory: false,
-            maxDiskBytes: 512L * 1024 * 1024,
-            maxDiskAgeDays: 30);
+            maxDiskBytes: MaxDiskCacheBytes,
+            maxDiskAgeDays: MaxDiskCacheAgeDays);
         int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
         var disposeCt = _disposeCts.Token;
         for (int i = 0; i < workerCount; i++)
@@ -156,8 +161,13 @@ public sealed class ThumbnailService : IDisposable
         if (_disposed || string.IsNullOrWhiteSpace(fullPath))
             return false;
 
+        string ext = Path.GetExtension(fullPath);
+        bool isSvg = ThumbnailCache.IsSvgExtension(ext);
+        bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(ext);
+        string cacheId = isVideo ? fullPath + "#v10s" : fullPath;
+
         int targetWidth = requestedWidthPx > StandardWidthPx ? HighResWidthPx : StandardWidthPx;
-        ulong key = ThumbnailCache.ComputeKey(fullPath, modifiedUtcTicks, targetWidth);
+        ulong key = ThumbnailCache.ComputeKey(cacheId, modifiedUtcTicks, targetWidth);
         if (_bitmaps.TryGetValue(key, out var node))
         {
             _lru.Remove(node);
@@ -170,7 +180,7 @@ public sealed class ThumbnailService : IDisposable
         bool hasFallback = false;
         if (targetWidth == HighResWidthPx)
         {
-            ulong stdKey = ThumbnailCache.ComputeKey(fullPath, modifiedUtcTicks, StandardWidthPx);
+            ulong stdKey = ThumbnailCache.ComputeKey(cacheId, modifiedUtcTicks, StandardWidthPx);
             if (_bitmaps.TryGetValue(stdKey, out var stdNode))
             {
                 bitmap = stdNode.Value.Bitmap;
@@ -181,9 +191,6 @@ public sealed class ThumbnailService : IDisposable
         if (_failed.Contains(key))
             return hasFallback;
 
-        string ext = Path.GetExtension(fullPath);
-        bool isSvg = ThumbnailCache.IsSvgExtension(ext);
-        bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(ext);
         var workItem = new ThumbnailWorkItem(
             key,
             fullPath,
@@ -653,7 +660,8 @@ public sealed class ThumbnailService : IDisposable
     {
         try
         {
-            ulong childKey = ThumbnailCache.ComputeKey(cand.Path, cand.ModifiedTicks, FolderCellWidthPx);
+            string childCacheId = cand.IsVideo ? cand.Path + "#v10s" : cand.Path;
+            ulong childKey = ThumbnailCache.ComputeKey(childCacheId, cand.ModifiedTicks, FolderCellWidthPx);
             if (_cache.TryGet(childKey, out byte[] cachedBytes) && cachedBytes.Length > 0)
             {
                 using var ms = new MemoryStream(cachedBytes, writable: false);

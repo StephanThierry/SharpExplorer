@@ -18,6 +18,8 @@ public sealed class VideoPreviewService : IDisposable
     private readonly SemaphoreSlim _frameLimiter = new(2);
     private bool _disposed;
 
+    public string? DiskCacheDirectory { get; }
+
     public VideoPreviewService()
     {
         _ffmpegPath = ResolveToolPath("ffmpeg");
@@ -34,8 +36,17 @@ public sealed class VideoPreviewService : IDisposable
         {
             diskDir = null;
         }
+        DiskCacheDirectory = diskDir;
 
         _cache = new ThumbnailCache(maxMemoryBytes: 32L * 1024 * 1024, diskCacheDir: diskDir);
+    }
+
+    public (int FileCount, long TotalBytes) GetDiskCacheStats() => _cache.GetDiskCacheStats();
+
+    public void ClearCache()
+    {
+        if (!_disposed)
+            _cache.ClearDiskCache();
     }
 
     public bool IsAvailable => !_disposed && !string.IsNullOrEmpty(_ffmpegPath);
@@ -153,8 +164,22 @@ public sealed class VideoPreviewService : IDisposable
             if (ct.IsCancellationRequested) return null;
 
             int width = Math.Clamp(maxWidthPx, 120, 1280);
-            byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, 3.0, width, ct).ConfigureAwait(false);
-            if ((jpeg is null || jpeg.Length == 0) && !ct.IsCancellationRequested)
+            double duration = 0;
+            try
+            {
+                if (!MediaDurationReader.TryReadDurationSeconds(fullPath, out duration))
+                    duration = 0;
+            }
+            catch
+            {
+                duration = 0;
+            }
+
+            double seekSec = VideoPreviewHelper.ComputeGridThumbnailTimestamp(duration);
+            byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, seekSec, width, ct).ConfigureAwait(false);
+            if ((jpeg is null || jpeg.Length == 0) && seekSec > 2.0 && !ct.IsCancellationRequested)
+                jpeg = await RunFfmpegFrameAsync(fullPath, 2.0, width, ct).ConfigureAwait(false);
+            if ((jpeg is null || jpeg.Length == 0) && seekSec > 0.0 && !ct.IsCancellationRequested)
                 jpeg = await RunFfmpegFrameAsync(fullPath, 0.0, width, ct).ConfigureAwait(false);
 
             return jpeg is { Length: > 0 } ? jpeg : null;
