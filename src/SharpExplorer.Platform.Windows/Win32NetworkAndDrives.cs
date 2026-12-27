@@ -117,7 +117,8 @@ public readonly record struct DeviceChangeEvent(
 /// </summary>
 public sealed partial class Win32DriveProvider : IDriveProvider
 {
-    private const int NetworkDriveProbeTimeoutMs = 400;
+    private const int NetworkDriveProbeTimeoutMs = 2000;
+    private const int NetworkSmbTcpProbeTimeoutMs = 1500;
     private const uint WM_DEVICECHANGE = 0x0219;
     private const uint DBT_DEVNODES_CHANGED = 0x0007;
     private const uint DBT_DEVICEARRIVAL = 0x8000;
@@ -576,7 +577,7 @@ public sealed partial class Win32DriveProvider : IDriveProvider
                 if (smbHost is null)
                     return new DriveModel(letter, d.Name, networkLabel, "", 0, 0, kind, IsOffline: true);
 
-                bool reachable = await ProbeTcp445Async(smbHost, 350, ct).ConfigureAwait(false);
+                bool reachable = await ProbeTcp445Async(smbHost, NetworkSmbTcpProbeTimeoutMs, ct).ConfigureAwait(false);
                 if (!reachable)
                     return new DriveModel(letter, d.Name, networkLabel, "", 0, 0, kind, IsOffline: true);
             }

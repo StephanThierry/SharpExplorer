@@ -34,7 +34,7 @@ public sealed record CopyExecutionResult(
 /// Adaptive Windows copy/move engine implementing PLAN.md:
 /// - Storage-aware thread scaling (1 for same-volume rename / HDD / USB; 2 network; 4..8 SATA SSD; 4..16 NVMe).
 /// - Big-first (>= 8 MiB) + small-file round-robin ordering.
-/// - Atomic `.rfpart` temp replacement on copy/cross-volume move.
+/// - Atomic `.sharpexplorer.tmp` hidden temp replacement on copy/cross-volume move.
 /// - Mandatory Quick verification on moves (`Quick`/`Full` on copies).
 /// - Optional speed limiting and WSL `:Zone.Identifier` cleanup.
 /// - Blocked-`mkdir` whole-folder shell fallback (hands top-level sources whole to `IFileOperation` instead
@@ -195,9 +195,23 @@ public sealed class FastCopyEngine
                 if (blockedRoots.Count > 0 && BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(job.DestinationPath, blockedRoots))
                     return;
 
-                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip);
+                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip, out bool deleteSourceIfMove);
                 if (skip)
                 {
+                    if (deleteSourceIfMove && options.Kind == TransferKind.Move)
+                    {
+                        try
+                        {
+                            if (File.Exists(job.SourcePath))
+                                File.Delete(job.SourcePath);
+                            Interlocked.Add(ref bytesDone, job.SizeBytes);
+                        }
+                        catch (Exception ex)
+                        {
+                            failed.Add($"{job.SourcePath}: {ex.Message}");
+                            return;
+                        }
+                    }
                     Interlocked.Increment(ref filesDone);
                     journal?.MarkCompleted(job.SourcePath);
                     return;
@@ -287,9 +301,11 @@ public sealed class FastCopyEngine
         TransferJob job,
         IReadOnlyDictionary<string, ConflictChoice>? choices,
         IReadOnlyDictionary<string, string>? customNames,
-        out bool skip)
+        out bool skip,
+        out bool deleteSourceIfMove)
     {
         skip = false;
+        deleteSourceIfMove = false;
         if (!File.Exists(job.DestinationPath))
             return job.DestinationPath;
 
@@ -304,6 +320,16 @@ public sealed class FastCopyEngine
                 return job.DestinationPath;
             case ConflictChoice.KeepBoth:
                 return TransferPlanner.MakeKeepBothPath(job.DestinationPath);
+            case ConflictChoice.RenameNumbered:
+                return TransferPlanner.MakeNumberedPath(job.DestinationPath);
+            case ConflictChoice.KeepOneUnique:
+                if (TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
+                {
+                    skip = true;
+                    deleteSourceIfMove = true;
+                    return job.DestinationPath;
+                }
+                return TransferPlanner.MakeNumberedPath(job.DestinationPath);
             case ConflictChoice.Rename when customNames is not null && customNames.TryGetValue(job.DestinationPath, out var custom) && !string.IsNullOrWhiteSpace(custom):
                 return Path.Combine(Path.GetDirectoryName(job.DestinationPath) ?? "", custom);
             default:
@@ -355,7 +381,7 @@ public sealed class FastCopyEngine
         string? parent = Path.GetDirectoryName(dstPath);
         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
 
-        string tempPath = $"{dstPath}.rfpart";
+        string tempPath = $"{dstPath}{TransferJournal.TempFileExtension}";
         var srcInfo = new FileInfo(srcPath);
         var srcShare = srcInfo.Length >= TransferPlanner.SourceLockThresholdBytes ? FileShare.Read : FileShare.ReadWrite;
 
@@ -365,6 +391,15 @@ public sealed class FastCopyEngine
             using (var src = new FileStream(srcPath, FileMode.Open, FileAccess.Read, srcShare, CopyBufferSize, FileOptions.SequentialScan))
             using (var dst = new FileStream(tempPath, FileMode.Create, FileAccess.Write, FileShare.None, CopyBufferSize))
             {
+                try
+                {
+                    File.SetAttributes(tempPath, File.GetAttributes(tempPath) | FileAttributes.Hidden);
+                }
+                catch
+                {
+                    // Best effort on filesystems/shares that reject attribute updates
+                }
+
                 int read;
                 while ((read = src.Read(buffer, 0, buffer.Length)) > 0)
                 {
@@ -386,6 +421,17 @@ public sealed class FastCopyEngine
                 throw new IOException("Quick verification failed (copied data did not match source).");
             if (verify == CopyVerifyMode.Full && !TransferPlanner.VerifyFilesFull(srcPath, tempPath))
                 throw new IOException("Full SHA-256 verification failed (copied data did not match source).");
+
+            try
+            {
+                var attrs = File.GetAttributes(tempPath);
+                if ((attrs & FileAttributes.Hidden) != 0)
+                    File.SetAttributes(tempPath, attrs & ~FileAttributes.Hidden);
+            }
+            catch
+            {
+                // Best effort
+            }
 
             File.Move(tempPath, dstPath, overwrite: true);
             File.SetLastWriteTimeUtc(dstPath, srcInfo.LastWriteTimeUtc);

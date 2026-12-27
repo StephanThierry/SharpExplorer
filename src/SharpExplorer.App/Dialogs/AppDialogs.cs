@@ -187,13 +187,34 @@ public static class AppDialogs
         return merge;
     }
 
+    private static string FormatSizeInMb(long bytes)
+    {
+        if (bytes < 0) bytes = 0;
+        double mb = bytes / (1024.0 * 1024.0);
+        if (mb >= 1024.0)
+            return $"{(mb / 1024.0).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} GB ({mb.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} MB)";
+        if (mb >= 1.0)
+            return $"{mb.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} MB";
+        return $"{mb.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} MB";
+    }
+
     public static async Task<(bool Proceed, Dictionary<string, ConflictChoice> Choices)> ShowConflictDialogAsync(
         Window owner,
         IReadOnlyList<ConflictItem> conflicts)
     {
         bool proceed = false;
+        bool isDark = IsDarkActive(owner);
         var choices = new Dictionary<string, ConflictChoice>(StringComparer.OrdinalIgnoreCase);
+        var combos = new List<ComboBox>(conflicts.Count);
+        var hashBadges = new List<(ConflictItem Item, TextBlock Label, Border Pill)>(conflicts.Count);
         foreach (var c in conflicts) choices[c.DestinationPath] = ConflictChoice.Skip;
+
+        var identicalBg = new SolidColorBrush(Color.Parse(isDark ? "#123420" : "#DCFCE7"));
+        var identicalFg = new SolidColorBrush(Color.Parse(isDark ? "#4ADE80" : "#166534"));
+        var diffBg = new SolidColorBrush(Color.Parse(isDark ? "#452E0D" : "#FEF3C7"));
+        var diffFg = new SolidColorBrush(Color.Parse(isDark ? "#FBBF24" : "#92400E"));
+        var neutralBg = ResolveThemeBrush("SeSurface", owner);
+        var neutralFg = ResolveThemeBrush("SeMuted", owner);
 
         var list = new StackPanel { Spacing = 6 };
         foreach (var c in conflicts)
@@ -201,9 +222,10 @@ public static class AppDialogs
             string dst = c.DestinationPath;
             var combo = new ComboBox
             {
-                ItemsSource = new[] { "Skip", "Replace", "Keep both" },
+                ItemsSource = new[] { "Skip", "Replace", "Keep both (n)", "Rename (_01)", "Keep 1 unique" },
                 SelectedIndex = 0,
-                Width = 120
+                Width = 148,
+                VerticalAlignment = VerticalAlignment.Center
             };
             combo.SelectionChanged += (_, _) =>
             {
@@ -211,20 +233,45 @@ public static class AppDialogs
                 {
                     1 => ConflictChoice.Replace,
                     2 => ConflictChoice.KeepBoth,
+                    3 => ConflictChoice.RenameNumbered,
+                    4 => ConflictChoice.KeepOneUnique,
                     _ => ConflictChoice.Skip
                 };
             };
+            combos.Add(combo);
 
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            bool sameSize = c.SourceSize == c.DestinationSize;
+            var hashLabel = new TextBlock
+            {
+                Text = sameSize ? "Hashing SHA-256…" : "Different size",
+                FontSize = 10.2,
+                FontWeight = FontWeight.SemiBold,
+                Foreground = sameSize ? neutralFg : diffFg
+            };
+            var hashPill = new Border
+            {
+                CornerRadius = new CornerRadius(4),
+                Padding = new Thickness(6, 2),
+                Background = sameSize ? neutralBg : diffBg,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 3, 0, 0),
+                HorizontalAlignment = HorizontalAlignment.Left,
+                Child = hashLabel
+            };
+            hashBadges.Add((c, hashLabel, hashPill));
+
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,Auto") };
             row.Children.Add(new StackPanel
             {
+                Spacing = 2,
                 Children =
                 {
-                    new TextBlock { Text = Path.GetFileName(c.DestinationPath), FontWeight = FontWeight.SemiBold, FontSize = 12.5 },
-                    new TextBlock { Text = $"Source: {c.SourceSize} B  ·  Existing: {c.DestinationSize} B", FontSize = 11, Opacity = 0.7 }
+                    new TextBlock { Text = Path.GetFileName(c.DestinationPath), FontWeight = FontWeight.SemiBold, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis },
+                    new TextBlock { Text = $"Source: {FormatSizeInMb(c.SourceSize)}  ·  Existing: {FormatSizeInMb(c.DestinationSize)}", FontSize = 11, Opacity = 0.78 },
+                    hashPill
                 }
             });
-            Grid.SetColumn(combo, 1);
+            Grid.SetColumn(combo, 2);
             row.Children.Add(combo);
             list.Children.Add(new Border
             {
@@ -236,15 +283,46 @@ public static class AppDialogs
         }
 
         var root = new DockPanel { LastChildFill = true };
-        var header = new TextBlock
+        var topPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10) };
+        topPanel.Children.Add(new TextBlock
         {
             Text = $"{conflicts.Count} conflicting item(s) found — choose an action for each:",
             FontSize = 14,
+            FontWeight = FontWeight.SemiBold
+        });
+
+        var bulkRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,*") };
+        var keepUniqueAllBtn = new Button
+        {
+            Content = "Keep 1 copy of all unique files",
+            FontSize = 11.5,
             FontWeight = FontWeight.SemiBold,
-            Margin = new Thickness(0, 0, 0, 10)
+            Padding = new Thickness(12, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = ResolveThemeBrush("SeSurface2", owner),
+            BorderBrush = ResolveThemeBrush("SeBorder", owner),
+            BorderThickness = new Thickness(1)
         };
-        DockPanel.SetDock(header, Dock.Top);
-        root.Children.Add(header);
+        keepUniqueAllBtn.Click += (_, _) =>
+        {
+            for (int i = 0; i < combos.Count; i++)
+                combos[i].SelectedIndex = 4; // Keep 1 unique
+        };
+        bulkRow.Children.Add(keepUniqueAllBtn);
+        var bulkHint = new TextBlock
+        {
+            Text = "Identical files are skipped (source deleted on Move). Different files are kept with _01 suffix.",
+            FontSize = 10.8,
+            Foreground = neutralFg,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextWrapping = TextWrapping.Wrap
+        };
+        Grid.SetColumn(bulkHint, 2);
+        bulkRow.Children.Add(bulkHint);
+        topPanel.Children.Add(bulkRow);
+
+        DockPanel.SetDock(topPanel, Dock.Top);
+        root.Children.Add(topPanel);
 
         var footer = new StackPanel
         {
@@ -254,7 +332,9 @@ public static class AppDialogs
             Margin = new Thickness(0, 12, 0, 0)
         };
         DockPanel.SetDock(footer, Dock.Bottom);
-        var dlg = CreateStyledDialog("Resolve Conflicts", 560, 390, root, owner);
+        var dlg = CreateStyledDialog("Resolve Conflicts", 660, 440, root, owner, canResize: true);
+        dlg.MinWidth = 540;
+        dlg.MinHeight = 320;
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
         var apply = new Button
         {
@@ -268,6 +348,54 @@ public static class AppDialogs
         apply.Click += (_, _) => { proceed = true; dlg.Close(); };
         footer.Children.Add(cancel);
         footer.Children.Add(apply);
+
+        using var hashCts = new CancellationTokenSource();
+        dlg.Closed += (_, _) => { try { hashCts.Cancel(); } catch { } };
+        var hashToken = hashCts.Token;
+        _ = Task.Run(() =>
+        {
+            foreach (var (item, label, pill) in hashBadges)
+            {
+                if (hashToken.IsCancellationRequested) return;
+                if (item.SourceSize != item.DestinationSize) continue;
+
+                string resultText;
+                IBrush bg;
+                IBrush fg;
+                try
+                {
+                    bool identical = TransferPlanner.VerifyFilesFull(item.SourcePath, item.DestinationPath);
+                    if (hashToken.IsCancellationRequested) return;
+                    if (identical)
+                    {
+                        resultText = "Identical (SHA-256 match)";
+                        bg = identicalBg;
+                        fg = identicalFg;
+                    }
+                    else
+                    {
+                        resultText = "Different content (SHA-256 mismatch)";
+                        bg = diffBg;
+                        fg = diffFg;
+                    }
+                }
+                catch
+                {
+                    if (hashToken.IsCancellationRequested) return;
+                    resultText = "Could not hash";
+                    bg = neutralBg;
+                    fg = neutralFg;
+                }
+
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (hashToken.IsCancellationRequested) return;
+                    label.Text = resultText;
+                    label.Foreground = fg;
+                    pill.Background = bg;
+                });
+            }
+        }, hashToken);
         root.Children.Add(footer);
         root.Children.Add(new ScrollViewer { Content = list });
 
@@ -529,6 +657,25 @@ public static class AppDialogs
         var chkTree = new CheckBox { Content = "Show expandable folder tree in sidebar (Folder mode)", IsChecked = settings.SidebarFolderTree, Foreground = text, FontSize = 12.8 };
         var chkSpace = new CheckBox { Content = "Show drive space in sidebar", IsChecked = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.8 };
         var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree, IsEnabled = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.5, Margin = new Thickness(24, 0, 0, 0) };
+        var chkShowQa = new CheckBox { Content = "Show Quick Access section", IsChecked = settings.ShowQuickAccess, Foreground = text, FontSize = 12.8 };
+        var chkQaHome = new CheckBox { Content = "Home", IsChecked = settings.ShowQuickAccessHome, IsEnabled = settings.ShowQuickAccess, Foreground = text, FontSize = 12.2, Margin = new Thickness(0, 0, 14, 0) };
+        var chkQaDesktop = new CheckBox { Content = "Desktop", IsChecked = settings.ShowQuickAccessDesktop, IsEnabled = settings.ShowQuickAccess, Foreground = text, FontSize = 12.2, Margin = new Thickness(0, 0, 14, 0) };
+        var chkQaDocs = new CheckBox { Content = "Documents", IsChecked = settings.ShowQuickAccessDocuments, IsEnabled = settings.ShowQuickAccess, Foreground = text, FontSize = 12.2, Margin = new Thickness(0, 0, 14, 0) };
+        var chkQaDownloads = new CheckBox { Content = "Downloads", IsChecked = settings.ShowQuickAccessDownloads, IsEnabled = settings.ShowQuickAccess, Foreground = text, FontSize = 12.2, Margin = new Thickness(0, 0, 14, 0) };
+        var chkQaRecycle = new CheckBox { Content = "Recycle Bin", IsChecked = settings.ShowQuickAccessRecycleBin, IsEnabled = settings.ShowQuickAccess, Foreground = text, FontSize = 12.2 };
+        chkShowQa.IsCheckedChanged += (_, _) =>
+        {
+            bool enabled = chkShowQa.IsChecked == true;
+            chkQaHome.IsEnabled = enabled;
+            chkQaDesktop.IsEnabled = enabled;
+            chkQaDocs.IsEnabled = enabled;
+            chkQaDownloads.IsEnabled = enabled;
+            chkQaRecycle.IsEnabled = enabled;
+        };
+        var chkSecCloud = new CheckBox { Content = "Cloud", IsChecked = settings.ShowSidebarCloud, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
+        var chkSecWsl = new CheckBox { Content = "WSL", IsChecked = settings.ShowSidebarWsl, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
+        var chkSecLibraries = new CheckBox { Content = "Libraries", IsChecked = settings.ShowSidebarLibraries, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
+        var chkSecDevices = new CheckBox { Content = "Devices", IsChecked = settings.ShowSidebarDevices, Foreground = text, FontSize = 12.5 };
         var chkHidden = new CheckBox { Content = "Show hidden files and folders", IsChecked = settings.ShowHidden, Foreground = text, FontSize = 12.8 };
         var chkInlineSizes = new CheckBox { Content = "Show Folder Size Analyzer columns in Details view (Size, Allocated, % of Parent)", IsChecked = settings.ShowFolderSizeColumns, Foreground = text, FontSize = 12.8 };
 
@@ -864,6 +1011,26 @@ public static class AppDialogs
             chkInlineSizes,
             Hint("Computes folder sizes live in the background with hourglass indicators for active subfolders."));
 
+        var qaItemsRow = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(24, -2, 0, 2),
+            Children = { chkQaHome, chkQaDesktop, chkQaDocs, chkQaDownloads, chkQaRecycle }
+        };
+        var extraSectionsRow = new WrapPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Margin = new Thickness(0, 2, 0, 0),
+            Children = { chkSecCloud, chkSecWsl, chkSecLibraries, chkSecDevices }
+        };
+        var sidebarSectionsCard = MakeCard(
+            "SIDEBAR SECTIONS",
+            chkShowQa,
+            qaItemsRow,
+            new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
+            new TextBlock { Text = "Visible sections", FontSize = 12, FontWeight = FontWeight.Medium, Foreground = muted },
+            extraSectionsRow);
+
         var opsCard = MakeCard(
             "FILE OPERATIONS & SAFETY",
             chkQueue,
@@ -992,6 +1159,16 @@ public static class AppDialogs
             settings.SidebarFolderTree = chkTree.IsChecked == true;
             settings.SidebarDriveSpace = chkSpace.IsChecked == true;
             settings.SidebarDriveFree = chkFree.IsChecked == true;
+            settings.ShowQuickAccess = chkShowQa.IsChecked == true;
+            settings.ShowQuickAccessHome = chkQaHome.IsChecked == true;
+            settings.ShowQuickAccessDesktop = chkQaDesktop.IsChecked == true;
+            settings.ShowQuickAccessDocuments = chkQaDocs.IsChecked == true;
+            settings.ShowQuickAccessDownloads = chkQaDownloads.IsChecked == true;
+            settings.ShowQuickAccessRecycleBin = chkQaRecycle.IsChecked == true;
+            settings.ShowSidebarCloud = chkSecCloud.IsChecked == true;
+            settings.ShowSidebarWsl = chkSecWsl.IsChecked == true;
+            settings.ShowSidebarLibraries = chkSecLibraries.IsChecked == true;
+            settings.ShowSidebarDevices = chkSecDevices.IsChecked == true;
             settings.ShowHidden = chkHidden.IsChecked == true;
             settings.ShowFolderSizeColumns = chkInlineSizes.IsChecked == true;
             settings.QueueFileOps = chkQueue.IsChecked == true;
@@ -1027,7 +1204,7 @@ public static class AppDialogs
             {
                 Spacing = 12,
                 Margin = new Thickness(20, 16),
-                Children = { appearanceCard, opsCard, thumbCard, navCard }
+                Children = { appearanceCard, sidebarSectionsCard, opsCard, thumbCard, navCard }
             }
         };
 

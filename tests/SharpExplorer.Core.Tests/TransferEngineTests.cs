@@ -184,4 +184,60 @@ public sealed class TransferEngineTests
             if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
         }
     }
+
+    [Fact]
+    public void TransferJournal_CleanupInterruptedTempFiles_RemovesOrphansAndJournal()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"se-orphan-test-{Environment.ProcessId}-{Guid.NewGuid():N}");
+        string jrnDir = Path.Combine(root, "journals");
+        string dstDir = Path.Combine(root, "dst");
+        Directory.CreateDirectory(dstDir);
+
+        string doneDst = Path.Combine(dstDir, "done.bin");
+        string pendingDst = Path.Combine(dstDir, "pending.bin");
+        string pendingTmp = pendingDst + TransferJournal.TempFileExtension;
+        string legacyDst = Path.Combine(dstDir, "legacy.bin");
+        string legacyTmp = legacyDst + TransferJournal.LegacyTempFileExtension;
+        string doneTmp = doneDst + TransferJournal.TempFileExtension;
+
+        try
+        {
+            File.WriteAllText(doneDst, "done");
+            File.WriteAllText(doneTmp, "keep-not-orphan");
+            File.WriteAllText(pendingTmp, "orphan-new");
+            File.SetAttributes(pendingTmp, File.GetAttributes(pendingTmp) | FileAttributes.Hidden);
+            File.WriteAllText(legacyTmp, "orphan-legacy");
+
+            using (var j = new TransferJournal(jrnDir, new TransferJournalRecord
+            {
+                Id = "orphan01",
+                Kind = TransferKind.Copy,
+                OwnerPid = Environment.ProcessId,
+                DestinationDirectory = dstDir,
+                PlannedJobs =
+                [
+                    new JournalEntry(@"C:\src\done.bin", doneDst, 4),
+                    new JournalEntry(@"C:\src\pending.bin", pendingDst, 10),
+                    new JournalEntry(@"C:\src\legacy.bin", legacyDst, 13),
+                ]
+            }))
+            {
+                j.MarkCompleted(@"C:\src\done.bin");
+                j.FlushNow();
+            }
+
+            int deleted = TransferJournal.CleanupInterruptedTempFiles(jrnDir, Environment.ProcessId);
+
+            Assert.Equal(2, deleted);
+            Assert.False(File.Exists(pendingTmp));
+            Assert.False(File.Exists(legacyTmp));
+            Assert.True(File.Exists(doneDst));
+            Assert.True(File.Exists(doneTmp));
+            Assert.Empty(Directory.GetFiles(jrnDir, "*.jrn"));
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, recursive: true);
+        }
+    }
 }

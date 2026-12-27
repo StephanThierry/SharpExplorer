@@ -67,6 +67,12 @@ public static class LucideIcon
     public const string Trash = "M4 7H20M9 7V4H15V7M6 7L7 20H17L18 7";
     public const string Layers = "M12 3L3 8L12 13L21 8ZM3 12.5L12 17.5L21 12.5M3 16.5L12 21.5L21 16.5";
     public const string SidebarRail = "M4 4H20A2 2 0 0 1 22 6V18A2 2 0 0 1 20 20H4A2 2 0 0 1 2 18V6A2 2 0 0 1 4 4ZM9 4V20";
+    public const string Info = "M12 2A10 10 0 1 0 12 22A10 10 0 1 0 12 2ZM12 16.5V11M12 7.5H12.01";
+    public const string Pause = "M7 5H10V19H7ZM14 5H17V19H14Z";
+    public const string Play = "M7 4L19 12L7 20Z";
+    public const string Resume = "M5 5V19M9 5L19 12L9 19Z";
+    public const string Zap = "M13 2L3 14H12L11 22L21 10H12L13 2Z";
+    public const string RotateCcw = "M3 12A9 9 0 1 0 6 5.3L3 8M3 3V8H8";
 
     public static Viewbox Create(string data, double size, IBrush stroke, double strokeThickness = DefaultStroke)
     {

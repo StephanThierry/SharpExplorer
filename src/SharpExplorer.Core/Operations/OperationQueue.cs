@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using SharpExplorer.Core.Model;
 
 namespace SharpExplorer.Core.Operations;
@@ -28,10 +30,14 @@ public sealed class TrackedOperation
     public bool Serial { get; }
     public IReadOnlyList<string> Sources { get; }
     public string? DestinationDirectory { get; }
+    public string? MergeSourceFolder { get; set; }
     public OpPhase Phase { get; internal set; }
     public bool Paused { get; set; }
     public long BytesDone { get; set; }
     public long BytesTotal { get; set; }
+    public int FileCount { get; set; }
+    public bool StatsScanned { get; set; }
+    public double BytesPerSecond { get; set; }
     public string? CurrentItem { get; set; }
     public string? ErrorMessage { get; set; }
     public DateTimeOffset CreatedUtc { get; }
@@ -39,6 +45,7 @@ public sealed class TrackedOperation
     public DateTimeOffset? EndedUtc { get; internal set; }
 
     internal Action? StartCallback { get; set; }
+    public Action? CancelCallback { get; set; }
 
     public TrackedOperation(
         ulong id,
@@ -85,6 +92,45 @@ public sealed class OperationQueue
     public bool QueueFileOps { get; set; } = true;
     public IReadOnlyList<TrackedOperation> Operations => _ops;
     public int QueuedCount => _fifo.Count;
+
+    public List<ulong> GetQueuedOrder() => [.. _fifo];
+
+    /// <summary>Moves a queued operation to the back of the FIFO queue.</summary>
+    public bool Requeue(ulong id)
+    {
+        var node = _fifo.Find(id);
+        if (node is null) return false;
+        if (_fifo.Last == node) return false;
+        _fifo.Remove(node);
+        _fifo.AddLast(node);
+        return true;
+    }
+
+    /// <summary>Reorders a queued operation relative to another queued operation.</summary>
+    public bool MoveQueued(ulong draggedId, ulong targetId)
+    {
+        if (draggedId == targetId) return false;
+        var draggedNode = _fifo.Find(draggedId);
+        var targetNode = _fifo.Find(targetId);
+        if (draggedNode is null || targetNode is null) return false;
+
+        bool draggedBeforeTarget = false;
+        for (var cur = draggedNode.Next; cur is not null; cur = cur.Next)
+        {
+            if (cur == targetNode)
+            {
+                draggedBeforeTarget = true;
+                break;
+            }
+        }
+
+        _fifo.Remove(draggedNode);
+        if (draggedBeforeTarget)
+            _fifo.AddAfter(targetNode, draggedNode);
+        else
+            _fifo.AddBefore(targetNode, draggedNode);
+        return true;
+    }
 
     public int RunningCount
     {
@@ -148,6 +194,55 @@ public sealed class OperationQueue
         return op;
     }
 
+    public TrackedOperation EnqueuePaused(
+        OpKind kind,
+        string title,
+        IReadOnlyList<string> sources,
+        string? destinationDirectory = null,
+        Action? onStart = null,
+        long bytesTotal = 0,
+        int fileCount = 0,
+        bool statsScanned = false,
+        DateTimeOffset? nowOverride = null)
+    {
+        var now = nowOverride ?? DateTimeOffset.UtcNow;
+        ulong id = _nextId++;
+        var op = new TrackedOperation(
+            id, kind, title, serial: true, sources, destinationDirectory,
+            OpPhase.Queued, now, onStart)
+        {
+            Paused = false,
+            BytesTotal = bytesTotal,
+            FileCount = fileCount,
+            StatsScanned = statsScanned,
+            CurrentItem = "Saved from previous session — click Start queue"
+        };
+        _ops.Add(op);
+        _fifo.AddLast(id);
+        PruneHistory();
+        return op;
+    }
+
+    public List<SavedQueueItem> GetPendingForPersistence()
+    {
+        var result = new List<SavedQueueItem>();
+        for (int i = 0; i < _ops.Count; i++)
+        {
+            var op = _ops[i];
+            if (op.Phase == OpPhase.Running && op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory) && op.Sources.Count > 0)
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned));
+        }
+        var byId = new Dictionary<ulong, TrackedOperation>(_ops.Count);
+        for (int i = 0; i < _ops.Count; i++)
+            byId[_ops[i].Id] = _ops[i];
+        foreach (var qid in _fifo)
+        {
+            if (byId.TryGetValue(qid, out var op) && op.Phase == OpPhase.Queued && op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory) && op.Sources.Count > 0)
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned));
+        }
+        return result;
+    }
+
     /// <summary>Starts a specific queued operation immediately out of FIFO order.</summary>
     public bool RunNow(ulong id, DateTimeOffset? nowOverride = null)
     {
@@ -187,9 +282,12 @@ public sealed class OperationQueue
             var node = _fifo.Find(id);
             if (node is not null) _fifo.Remove(node);
         }
-        else if (op.Serial && !HasRunningSerial)
+        else
         {
-            StartNextQueued(nowOverride);
+            op.CancelCallback?.Invoke();
+            op.CancelCallback = null;
+            if (op.Serial && !HasRunningSerial)
+                StartNextQueued(nowOverride);
         }
 
         PruneHistory();
@@ -221,6 +319,19 @@ public sealed class OperationQueue
         }
     }
 
+    public bool Remove(ulong id)
+    {
+        for (int i = 0; i < _ops.Count; i++)
+        {
+            if (_ops[i].Id == id && _ops[i].Phase is not (OpPhase.Running or OpPhase.Queued))
+            {
+                _ops.RemoveAt(i);
+                return true;
+            }
+        }
+        return false;
+    }
+
     /// <summary>
     /// Computes SharpExplorer's in-list pending overlays for a given folder:
     /// - Queued copy/move -> `QueuedArrival` (greyed out + clock icon in destination folder)
@@ -240,6 +351,27 @@ public sealed class OperationQueue
 
             if (op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory))
             {
+                if (!string.IsNullOrEmpty(op.MergeSourceFolder))
+                {
+                    string mSrc = op.MergeSourceFolder.TrimEnd('\\', '/');
+                    string? mSrcParent = Path.GetDirectoryName(mSrc);
+                    if (!string.IsNullOrEmpty(mSrcParent) && string.Equals(NormalizeDir(mSrcParent), normFolder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string name = Path.GetFileName(mSrc);
+                        if (name.Length > 0)
+                            result.Add(new PendingListItem(name, mSrc, PendingItemMarker.Merging, op.Id));
+                    }
+
+                    string mDst = op.DestinationDirectory.TrimEnd('\\', '/');
+                    string? mDstParent = Path.GetDirectoryName(mDst);
+                    if (!string.IsNullOrEmpty(mDstParent) && string.Equals(NormalizeDir(mDstParent), normFolder, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string name = Path.GetFileName(mDst);
+                        if (name.Length > 0)
+                            result.Add(new PendingListItem(name, mDst, PendingItemMarker.Merging, op.Id));
+                    }
+                }
+
                 if (string.Equals(NormalizeDir(op.DestinationDirectory), normFolder, StringComparison.OrdinalIgnoreCase))
                 {
                     var marker = op.Phase == OpPhase.Queued ? PendingItemMarker.QueuedArrival : PendingItemMarker.Arriving;
@@ -271,15 +403,25 @@ public sealed class OperationQueue
 
     private void StartNextQueued(DateTimeOffset? nowOverride)
     {
-        while (_fifo.First is { } first)
+        var node = _fifo.First;
+        while (node is not null)
         {
-            ulong nextId = first.Value;
-            _fifo.RemoveFirst();
-
+            var nextNode = node.Next;
+            ulong nextId = node.Value;
             var op = Find(nextId);
             if (op is null || op.Phase != OpPhase.Queued)
+            {
+                _fifo.Remove(node);
+                node = nextNode;
                 continue;
+            }
+            if (op.Paused)
+            {
+                node = nextNode;
+                continue;
+            }
 
+            _fifo.Remove(node);
             op.Phase = OpPhase.Running;
             op.StartedUtc = nowOverride ?? DateTimeOffset.UtcNow;
             var cb = op.StartCallback;
@@ -383,5 +525,78 @@ public static class BlockedDirectoryFallbackPlanner
         for (int i = 0; i < list.Count; i++)
             if (string.Equals(list[i], value, StringComparison.OrdinalIgnoreCase)) return true;
         return false;
+    }
+}
+
+public sealed record SavedQueueItem(
+    OpKind Kind,
+    string Title,
+    List<string> Sources,
+    string? DestinationDirectory,
+    long BytesTotal,
+    int FileCount,
+    bool StatsScanned);
+
+public sealed class SavedQueueFile
+{
+    public List<SavedQueueItem> Items { get; set; } = [];
+}
+
+[JsonSourceGenerationOptions(WriteIndented = true, PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(SavedQueueFile))]
+public sealed partial class SavedQueueJsonContext : JsonSerializerContext;
+
+public static class SavedQueueStore
+{
+    public static void Save(string path, List<SavedQueueItem> items)
+    {
+        try
+        {
+            if (items.Count == 0)
+            {
+                Delete(path);
+                return;
+            }
+            string? dir = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(dir))
+                Directory.CreateDirectory(dir);
+            string json = JsonSerializer.Serialize(new SavedQueueFile { Items = items }, SavedQueueJsonContext.Default.SavedQueueFile);
+            string tmp = $"{path}.{Environment.ProcessId}.tmp";
+            File.WriteAllText(tmp, json);
+            File.Move(tmp, path, overwrite: true);
+        }
+        catch
+        {
+            // Best-effort persistence on exit
+        }
+    }
+
+    public static List<SavedQueueItem> LoadAndDelete(string path)
+    {
+        if (!File.Exists(path)) return [];
+        try
+        {
+            string json = File.ReadAllText(path);
+            var data = JsonSerializer.Deserialize(json, SavedQueueJsonContext.Default.SavedQueueFile);
+            Delete(path);
+            return data?.Items ?? [];
+        }
+        catch
+        {
+            Delete(path);
+            return [];
+        }
+    }
+
+    public static void Delete(string path)
+    {
+        try
+        {
+            if (File.Exists(path)) File.Delete(path);
+        }
+        catch
+        {
+            // Ignore cleanup failure
+        }
     }
 }

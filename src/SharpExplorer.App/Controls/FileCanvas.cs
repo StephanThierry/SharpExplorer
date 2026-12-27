@@ -83,6 +83,8 @@ public sealed class FileCanvas : Control
     private SortSpec _sortSpec = new();
     private IReadOnlyList<OverlayRow> _queuedArrivals = [];
     private Dictionary<string, PendingItemMarker> _nameMarkers = new(StringComparer.OrdinalIgnoreCase);
+    private HashSet<string>? _clipboardPaths;
+    private bool _clipboardIsCut;
     private IReadOnlyDictionary<string, GitFileStatus>? _gitStatuses;
     private bool _showFolderSizeColumns;
     private IReadOnlyDictionary<string, FolderSizeOverlay>? _folderSizes;
@@ -136,6 +138,12 @@ public sealed class FileCanvas : Control
     private int _dragCandidateIndex = -1;
     private bool _dragInProgress;
     private bool _leftDragStartedThisPress;
+    private bool _marqueeCandidate;
+    private bool _marqueeActive;
+    private Point _marqueeStart;
+    private Point _marqueeCurrent;
+    private HashSet<int>? _marqueeBaseSelection;
+    private const double DetailsLeftGutterWidth = 14.0;
     private readonly SlowRenameController _slowRename = new();
     private DispatcherTimer? _slowRenameTimer;
     private int _slowRenameTimerGen;
@@ -894,6 +902,58 @@ public sealed class FileCanvas : Control
             ScrollOffset = rBottom - rVp;
     }
 
+    public void SetClipboardState(IReadOnlyCollection<string>? paths, bool isCut)
+    {
+        if (paths is null || paths.Count == 0)
+        {
+            _clipboardPaths = null;
+            _clipboardIsCut = false;
+        }
+        else
+        {
+            var set = new HashSet<string>(paths.Count, StringComparer.OrdinalIgnoreCase);
+            foreach (var p in paths)
+            {
+                if (!string.IsNullOrWhiteSpace(p))
+                    set.Add(p.TrimEnd('\\', '/'));
+            }
+            _clipboardPaths = set.Count > 0 ? set : null;
+            _clipboardIsCut = isCut && _clipboardPaths is not null;
+        }
+        InvalidateVisual();
+    }
+
+    private bool TryGetClipboardMark(string name, out bool isCut)
+    {
+        isCut = false;
+        if (_clipboardPaths is null || _clipboardPaths.Count == 0 || string.IsNullOrEmpty(CurrentDirectory))
+            return false;
+        string full = Path.Combine(CurrentDirectory, name).TrimEnd('\\', '/');
+        if (_clipboardPaths.Contains(full))
+        {
+            isCut = _clipboardIsCut;
+            return true;
+        }
+        return false;
+    }
+
+    private void DrawClipboardPill(DrawingContext context, Rect rect, bool isCut, double fontSize = 9.5)
+    {
+        string label = isCut ? "CUT" : "COPY";
+        var pillBg = new SolidColorBrush(Color.Parse(isCut
+            ? (_isDark ? "#452E0D" : "#FEF3C7")
+            : (_isDark ? "#123420" : "#DCFCE7")));
+        var pillBorder = new Pen(new SolidColorBrush(Color.Parse(isCut
+            ? (_isDark ? "#D97706" : "#F59E0B")
+            : (_isDark ? "#16A34A" : "#22C55E"))), 1);
+        var pillFg = new SolidColorBrush(Color.Parse(isCut
+            ? (_isDark ? "#FBBF24" : "#92400E")
+            : (_isDark ? "#4ADE80" : "#166534")));
+        context.DrawRectangle(pillBg, pillBorder, rect, 4, 4);
+        var ft = new FormattedText(label, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, fontSize, pillFg);
+        context.DrawText(ft, new Point(rect.X + (rect.Width - ft.Width) / 2.0, rect.Y + (rect.Height - ft.Height) / 2.0));
+    }
+
     public override void Render(DrawingContext context)
     {
         var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
@@ -911,6 +971,12 @@ public sealed class FileCanvas : Control
         var altRow = Color.Parse(_isDark ? "#11161D" : "#FAFBFC");
         var deleteTint = Color.Parse(_isDark ? "#3A1E24" : "#FEECEC");
         var arrivingTint = Color.Parse(_isDark ? "#18283B" : "#EFF6FF");
+        var mergeTint = Color.Parse(_isDark ? "#281D3D" : "#F3EEFF");
+        var mergeAccent = Color.Parse(_isDark ? "#A78BFA" : "#7C3AED");
+        var copyTint = Color.Parse(_isDark ? "#132A1C" : "#E8F8EE");
+        var cutTint = Color.Parse(_isDark ? "#2F2211" : "#FEF5E7");
+        var copyAccent = Color.Parse(_isDark ? "#22C55E" : "#16A34A");
+        var cutAccent = Color.Parse(_isDark ? "#F59E0B" : "#D97706");
         var folderColor = Color.Parse(_isDark ? "#F5B942" : "#D98A16");
         var fileColor = Color.Parse(_isDark ? "#7CA5D6" : "#4A6FA5");
         var dangerColor = Color.Parse(_isDark ? "#F87171" : "#DC2626");
@@ -926,10 +992,17 @@ public sealed class FileCanvas : Control
         var altBrush = new SolidColorBrush(altRow);
         var deleteBrush = new SolidColorBrush(deleteTint);
         var arrivingBrush = new SolidColorBrush(arrivingTint);
+        var mergeBrush = new SolidColorBrush(mergeTint);
+        var mergeAccentBrush = new SolidColorBrush(mergeAccent);
+        var copyBrush = new SolidColorBrush(copyTint);
+        var cutBrush = new SolidColorBrush(cutTint);
+        var copyAccentBrush = new SolidColorBrush(copyAccent);
+        var cutAccentBrush = new SolidColorBrush(cutAccent);
         var folderBrush = new SolidColorBrush(folderColor);
         var fileBrush = new SolidColorBrush(fileColor);
         var dangerBrush = new SolidColorBrush(dangerColor);
         var queuedBrush = new SolidColorBrush(Color.FromArgb(145, text.R, text.G, text.B));
+        var cutTextBrush = new SolidColorBrush(Color.FromArgb(185, text.R, text.G, text.B));
 
         context.FillRectangle(bgBrush, bounds);
 
@@ -978,7 +1051,7 @@ public sealed class FileCanvas : Control
         // Grid Tiles View Mode
         if (IsGridMode)
         {
-            RenderGridMode(context, bounds, bgBrush, cardBrush: headerBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush);
+            RenderGridMode(context, bounds, bgBrush, cardBrush: headerBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush, copyBrush, cutBrush, copyAccentBrush, cutAccentBrush, cutTextBrush, mergeBrush, mergeAccentBrush);
             return;
         }
 
@@ -987,7 +1060,7 @@ public sealed class FileCanvas : Control
         // Compact Multi-Column List View Mode
         if (IsListMode)
         {
-            RenderListMode(context, bounds, bgBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush);
+            RenderListMode(context, bounds, bgBrush, borderPen, textBrush, mutedBrush, accentBrush, selBrush, hoverBrush, deleteBrush, arrivingBrush, folderBrush, fileBrush, dangerBrush, queuedBrush, copyBrush, cutBrush, copyAccentBrush, cutAccentBrush, cutTextBrush, mergeBrush, mergeAccentBrush);
             return;
         }
 
@@ -1068,6 +1141,7 @@ public sealed class FileCanvas : Control
                     string name = _catalog.GetNameString(in entry);
                     string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                     _nameMarkers.TryGetValue(name, out var marker);
+                    bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
 
                     // Row background
                     bool isSelected = IsIndexSelected(r);
@@ -1075,8 +1149,12 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(selBrush, rowRect);
                     else if (marker == PendingItemMarker.QueuedDelete)
                         context.FillRectangle(deleteBrush, rowRect);
+                    else if (marker == PendingItemMarker.Merging)
+                        context.FillRectangle(mergeBrush, rowRect);
                     else if (marker == PendingItemMarker.Arriving)
                         context.FillRectangle(arrivingBrush, rowRect);
+                    else if (isClipMarked)
+                        context.FillRectangle(isCutMark ? cutBrush : copyBrush, rowRect);
                     else if (r == _hoverIndex)
                         context.FillRectangle(hoverBrush, rowRect);
                     else if ((r & 1) == 1)
@@ -1084,6 +1162,10 @@ public sealed class FileCanvas : Control
 
                     if (isSelected)
                         context.FillRectangle(accentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
+                    else if (marker == PendingItemMarker.Merging)
+                        context.FillRectangle(mergeAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
+                    else if (isClipMarked)
+                        context.FillRectangle(isCutMark ? cutAccentBrush : copyAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
 
                     double cy = y + _rowHeight / 2.0;
                     double nameColRight = compact ? xSize : xType;
@@ -1115,6 +1197,10 @@ public sealed class FileCanvas : Control
                     // Proportional icon glyph scaled to row height
                     if (marker == PendingItemMarker.QueuedDelete)
                         DrawClockIcon(context, iconCx, cy, rowIconSize, dangerBrush);
+                    else if (marker == PendingItemMarker.Merging)
+                        DrawClockIcon(context, iconCx, cy, rowIconSize, mergeAccentBrush);
+                    else if (marker == PendingItemMarker.Renaming)
+                        DrawHourglassBadge(context, iconCx, cy, _isDark);
                     else if (marker == PendingItemMarker.QueuedArrival)
                         DrawClockIcon(context, iconCx, cy, rowIconSize, mutedBrush);
                     else if (entry.IsDirectory)
@@ -1130,7 +1216,9 @@ public sealed class FileCanvas : Control
                             DrawWarningBadge(context, iconCx + 5, cy + 2, _isDark);
                     }
 
-                    var nameBrush = marker == PendingItemMarker.QueuedArrival ? queuedBrush : textBrush;
+                    var nameBrush = marker == PendingItemMarker.QueuedArrival
+                        ? queuedBrush
+                        : (isClipMarked && isCutMark ? cutTextBrush : textBrush);
                     var typeStr = entry.IsDirectory
                         ? "Folder"
                         : (entry.ExtensionId == 0 ? "File" : ext.ToUpperInvariant() + " File");
@@ -1142,16 +1230,27 @@ public sealed class FileCanvas : Control
                         : DriveSpaceFormatter.FormatCompactBytes((ulong)allocBytes);
                     var modStr = marker == PendingItemMarker.QueuedDelete
                         ? "Queued delete"
-                        : (entry.ModifiedUtcTicks > 0
-                            ? new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
-                            : "—");
+                        : (marker == PendingItemMarker.Merging
+                            ? "Merging…"
+                            : (marker == PendingItemMarker.Renaming
+                                ? "Renaming…"
+                                : (entry.ModifiedUtcTicks > 0
+                                    ? new DateTime(entry.ModifiedUtcTicks, DateTimeKind.Utc).ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture)
+                                    : "—")));
 
                     GitFileStatus gitStatus = GitFileStatus.Clean;
                     bool hasGitBadge = _gitStatuses is not null
                         && _gitStatuses.TryGetValue(name, out gitStatus)
                         && gitStatus != GitFileStatus.Clean;
-                    double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0));
+                    double clipBadgeW = isClipMarked ? (isCutMark ? 34 : 42) : 0;
+                    double clipBadgeReserve = isClipMarked ? clipBadgeW + 6 : 0;
+                    double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0) - clipBadgeReserve);
                     DrawCellText(context, name, nameStartX, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
+                    if (isClipMarked)
+                    {
+                        double bx = nameColRight - (hasGitBadge ? 28 : 6) - clipBadgeW;
+                        DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), isCutMark);
+                    }
                     if (hasGitBadge)
                     {
                         var (glyph, bgHex, fgHex) = gitStatus switch
@@ -1189,7 +1288,7 @@ public sealed class FileCanvas : Control
                         context.DrawText(pctFt, new Point(pctRect.X + (pctRect.Width - pctFt.Width) / 2.0, cy - pctFt.Height / 2.0));
                     }
                     DrawCellText(context, modStr, xMod + 8, y, modW - 8,
-                        marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush, _typeface);
+                        marker == PendingItemMarker.QueuedDelete ? dangerBrush : (marker == PendingItemMarker.Merging ? mergeAccentBrush : mutedBrush), _typeface);
                 }
                 else
                 {
@@ -1218,12 +1317,15 @@ public sealed class FileCanvas : Control
         if (totalRows == 0)
             DrawEmptyStateMessage(context, w, HeaderHeight + 48, mutedBrush);
         DrawDropTargetHighlight(context, accentBrush);
+        DrawMarqueeSelection(context, accent);
     }
 
     private void RenderListMode(
         DrawingContext context, Rect bounds, IBrush bgBrush, Pen borderPen,
         IBrush textBrush, IBrush mutedBrush, IBrush accentBrush, IBrush selBrush, IBrush hoverBrush,
-        IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush)
+        IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush,
+        IBrush copyBrush, IBrush cutBrush, IBrush copyAccentBrush, IBrush cutAccentBrush, IBrush cutTextBrush,
+        IBrush mergeBrush, IBrush mergeAccentBrush)
     {
         context.FillRectangle(bgBrush, bounds);
         var lm = GetListMetrics(bounds.Width);
@@ -1249,32 +1351,46 @@ public sealed class FileCanvas : Control
                 string name = _catalog.GetNameString(in entry);
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
+                bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
 
                 bool isSelected = IsIndexSelected(i);
                 IBrush? fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
+                    : marker == PendingItemMarker.Merging ? mergeBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
+                    : isClipMarked ? (isCutMark ? cutBrush : copyBrush)
                     : i == _hoverIndex ? hoverBrush : null;
 
                 if (fill is not null)
                     context.DrawRectangle(fill, null, rect, 5, 5);
                 if (isSelected)
                     context.FillRectangle(accentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
+                else if (marker == PendingItemMarker.Merging)
+                    context.FillRectangle(mergeAccentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
+                else if (isClipMarked)
+                    context.FillRectangle(isCutMark ? cutAccentBrush : copyAccentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
 
                 if (marker == PendingItemMarker.QueuedDelete)
                     DrawClockIcon(context, iconCx, cy, iconSize, dangerBrush);
+                else if (marker == PendingItemMarker.Merging)
+                    DrawClockIcon(context, iconCx, cy, iconSize, mergeAccentBrush);
+                else if (marker == PendingItemMarker.Renaming)
+                    DrawHourglassBadge(context, iconCx, cy, _isDark);
                 else if (entry.IsDirectory)
                     DrawFolderIcon(context, iconCx, cy, iconSize, folderBrush, _isDark);
                 else
                     DrawFileIcon(context, iconCx, cy, iconSize, ext, fileBrush, borderPen, _isDark);
 
                 string rightText = marker == PendingItemMarker.QueuedDelete ? "Delete"
+                    : marker == PendingItemMarker.Merging ? "Merge"
+                    : marker == PendingItemMarker.Renaming ? "…"
                     : entry.IsDirectory ? ""
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
-                double rightReserve = string.IsNullOrEmpty(rightText) ? 8 : 66;
+                double clipBadgeW = isClipMarked ? (isCutMark ? 32 : 40) : 0;
+                double rightReserve = (string.IsNullOrEmpty(rightText) ? 8 : 66) + (isClipMarked ? clipBadgeW + 6 : 0);
                 double maxNameW = Math.Max(40, lm.ColW - 31 - rightReserve);
 
-                var nft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12.2, textBrush)
+                var nft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12.2, isClipMarked && isCutMark ? cutTextBrush : textBrush)
                 {
                     MaxTextWidth = maxNameW,
                     MaxLineCount = 1,
@@ -1282,10 +1398,16 @@ public sealed class FileCanvas : Control
                 };
                 context.DrawText(nft, new Point(nameX, cy - nft.Height / 2.0));
 
+                if (isClipMarked)
+                {
+                    double bx = rect.Right - (string.IsNullOrEmpty(rightText) ? 8 : 66) - clipBadgeW;
+                    DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), isCutMark, fontSize: 9.0);
+                }
+
                 if (!string.IsNullOrEmpty(rightText))
                 {
                     var sft = new FormattedText(rightText, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _mono, 10.5,
-                        marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
+                        marker == PendingItemMarker.QueuedDelete ? dangerBrush : (marker == PendingItemMarker.Merging ? mergeAccentBrush : mutedBrush));
                     context.DrawText(sft, new Point(rect.Right - sft.Width - 8, cy - sft.Height / 2.0));
                 }
             }
@@ -1321,7 +1443,9 @@ public sealed class FileCanvas : Control
     private void RenderGridMode(
         DrawingContext context, Rect bounds, IBrush bgBrush, IBrush cardBrush, Pen borderPen,
         IBrush textBrush, IBrush mutedBrush, IBrush accentBrush, IBrush selBrush, IBrush hoverBrush,
-        IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush)
+        IBrush deleteBrush, IBrush arrivingBrush, IBrush folderBrush, IBrush fileBrush, IBrush dangerBrush, IBrush queuedBrush,
+        IBrush copyBrush, IBrush cutBrush, IBrush copyAccentBrush, IBrush cutAccentBrush, IBrush cutTextBrush,
+        IBrush mergeBrush, IBrush mergeAccentBrush)
     {
         context.FillRectangle(bgBrush, bounds);
         var m = GetGridMetrics(bounds.Width);
@@ -1364,14 +1488,21 @@ public sealed class FileCanvas : Control
                 string name = _catalog.GetNameString(in entry);
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
+                bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
 
                 bool isSelected = IsIndexSelected(i);
                 IBrush fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
+                    : marker == PendingItemMarker.Merging ? mergeBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
+                    : isClipMarked ? (isCutMark ? cutBrush : copyBrush)
                     : i == _hoverIndex ? hoverBrush : cardBrush;
 
-                context.DrawRectangle(fill, isSelected ? new Pen(accentBrush, 1.8) : borderPen, rect, 9, 9);
+                Pen tilePen = isSelected ? new Pen(accentBrush, 1.8)
+                    : marker == PendingItemMarker.Merging ? new Pen(mergeAccentBrush, 1.4)
+                    : isClipMarked ? new Pen(isCutMark ? cutAccentBrush : copyAccentBrush, 1.4)
+                    : borderPen;
+                context.DrawRectangle(fill, tilePen, rect, 9, 9);
                 context.DrawRectangle(stageFill, null, stageRect, 6, 6);
 
                 FolderPreviewResult? folderPreview = null;
@@ -1453,8 +1584,18 @@ public sealed class FileCanvas : Control
 
                 if (marker == PendingItemMarker.QueuedDelete)
                     DrawClockIcon(context, cornerX, cornerY, cornerBadgeSize, dangerBrush, drawBackdrop: true, backdropBrush: badgeBg);
+                else if (marker == PendingItemMarker.Merging)
+                    DrawClockIcon(context, cornerX, cornerY, cornerBadgeSize, mergeAccentBrush, drawBackdrop: true, backdropBrush: badgeBg);
+                else if (marker == PendingItemMarker.Renaming)
+                    DrawHourglassBadge(context, cornerX, cornerY, _isDark);
 
-                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, textBrush)
+                if (isClipMarked)
+                {
+                    double pillW = isCutMark ? 32 : 40;
+                    DrawClipboardPill(context, new Rect(rect.Right - pillW - 6, rect.Y + 6, pillW, 16), isCutMark, fontSize: 9.0);
+                }
+
+                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, isClipMarked && isCutMark ? cutTextBrush : textBrush)
                 {
                     MaxTextWidth = tileW - 14,
                     MaxLineCount = (isSmall || isLarge) ? 1 : 2,
@@ -1465,12 +1606,15 @@ public sealed class FileCanvas : Control
                 context.DrawText(ft, new Point(x + 7, nameTop));
 
                 string sub = marker == PendingItemMarker.QueuedDelete ? "Queued delete"
+                    : marker == PendingItemMarker.Merging ? "Merging…"
+                    : marker == PendingItemMarker.Renaming ? "Renaming…"
                     : entry.IsDirectory
                         ? (folderPreview is { HasMedia: true, TotalMediaCount: > 0 }
                             ? $"Folder · {folderPreview.TotalMediaCount}{(folderPreview.HasMore ? "+" : "")} media"
                             : "Folder")
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
-                var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize, marker == PendingItemMarker.QueuedDelete ? dangerBrush : mutedBrush);
+                var sft = new FormattedText(sub, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typeface, subFontSize,
+                    marker == PendingItemMarker.QueuedDelete ? dangerBrush : (marker == PendingItemMarker.Merging ? mergeAccentBrush : mutedBrush));
                 double subY = isLarge
                     ? nameTop + ft.Height + 2
                     : Math.Max(nameTop + ft.Height + 3, y + tileH - (isSmall ? 18 : 22));
@@ -2043,8 +2187,36 @@ public sealed class FileCanvas : Control
             return;
         }
 
-        int div = HitTestHeaderDivider(pt);
         var moveProps = e.GetCurrentPoint(this).Properties;
+        if (_marqueeCandidate || _marqueeActive)
+        {
+            if (moveProps.IsLeftButtonPressed)
+            {
+                _marqueeCurrent = pt;
+                double mdx = pt.X - _marqueeStart.X;
+                double mdy = pt.Y - _marqueeStart.Y;
+                if (!_marqueeActive && mdx * mdx + mdy * mdy >= 16.0)
+                {
+                    _marqueeActive = true;
+                    e.Pointer.Capture(this);
+                }
+                if (_marqueeActive)
+                {
+                    ApplyMarqueeSelection();
+                    e.Handled = true;
+                    return;
+                }
+            }
+            else
+            {
+                _marqueeCandidate = false;
+                _marqueeActive = false;
+                _marqueeBaseSelection = null;
+                InvalidateVisual();
+            }
+        }
+
+        int div = HitTestHeaderDivider(pt);
         bool leftDrag = _dragCandidate && !_dragInProgress && moveProps.IsLeftButtonPressed;
         bool rightHeld = moveProps.IsRightButtonPressed
             || (OperatingSystem.IsWindows() && Win32DragDropHelper.IsLogicalRightMouseButtonDown());
@@ -2088,14 +2260,19 @@ public sealed class FileCanvas : Control
         }
         else if (IsGrouped)
         {
-            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
-            int rowIdx = pt.Y < HeaderHeight ? -1 : _groupMap.FindDetailsRowIndexAtY(pt.Y - HeaderHeight + _scrollOffset);
-            next = rowIdx >= 0 && !_groupMap.DetailsRows[rowIdx].IsHeader ? _groupMap.DetailsRows[rowIdx].VisibleIndex : -1;
-            if (next >= TotalDisplayRows) next = -1;
+            if (pt.X < DetailsLeftGutterWidth || pt.Y < HeaderHeight)
+                next = -1;
+            else
+            {
+                EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+                int rowIdx = _groupMap.FindDetailsRowIndexAtY(pt.Y - HeaderHeight + _scrollOffset);
+                next = rowIdx >= 0 && !_groupMap.DetailsRows[rowIdx].IsHeader ? _groupMap.DetailsRows[rowIdx].VisibleIndex : -1;
+                if (next >= TotalDisplayRows) next = -1;
+            }
         }
         else
         {
-            next = pt.Y < HeaderHeight ? -1 : (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
+            next = pt.Y < HeaderHeight || pt.X < DetailsLeftGutterWidth ? -1 : (int)((pt.Y - HeaderHeight + _scrollOffset) / _rowHeight);
             if (next >= TotalDisplayRows) next = -1;
         }
         if (hoverGrp != _hoverGroupIndex || next != _hoverIndex)
@@ -2111,7 +2288,7 @@ public sealed class FileCanvas : Control
     {
         if (IsGridMode) return HitTestGridIndex(pt);
         if (IsListMode) return HitTestListIndex(pt);
-        if (pt.Y < HeaderHeight) return -1;
+        if (pt.Y < HeaderHeight || pt.X < DetailsLeftGutterWidth) return -1;
         if (IsGrouped)
         {
             EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
@@ -2129,6 +2306,20 @@ public sealed class FileCanvas : Control
         base.OnPointerReleased(e);
         if (e.InitialPressMouseButton == MouseButton.Left)
         {
+            if (_marqueeCandidate || _marqueeActive)
+            {
+                bool wasMarquee = _marqueeActive;
+                _marqueeCandidate = false;
+                _marqueeActive = false;
+                _marqueeBaseSelection = null;
+                if (wasMarquee)
+                {
+                    e.Pointer.Capture(null);
+                    InvalidateVisual();
+                    e.Handled = true;
+                    return;
+                }
+            }
             var relPt = e.GetPosition(this);
             bool ctrlHeld = e.KeyModifiers.HasFlag(KeyModifiers.Control);
             bool shiftHeld = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
@@ -2399,16 +2590,111 @@ public sealed class FileCanvas : Control
                 _slowRename.OnPointerPressed(idx, e.ClickCount, wasFocused, wasSoleSelected, ctrlHeld || shiftHeld, IsInSlowRenameHitArea(pt));
             }
         }
-        else if (!ctrlHeld && !shiftHeld)
-        {
-            CancelSlowRename();
-            _dragCandidate = false;
-            ClearSelection();
-        }
         else
         {
             CancelSlowRename();
+            _dragCandidate = false;
+            if (!ctrlHeld && !shiftHeld)
+            {
+                ClearSelection();
+                _marqueeBaseSelection = null;
+            }
+            else
+            {
+                _marqueeBaseSelection = new HashSet<int>(_selectedIndices);
+            }
+            _marqueeCandidate = true;
+            _marqueeActive = false;
+            _marqueeStart = pt;
+            _marqueeCurrent = pt;
         }
+    }
+
+    private Rect GetMarqueeRect()
+    {
+        double x = Math.Min(_marqueeStart.X, _marqueeCurrent.X);
+        double y = Math.Min(_marqueeStart.Y, _marqueeCurrent.Y);
+        double w = Math.Abs(_marqueeCurrent.X - _marqueeStart.X);
+        double h = Math.Abs(_marqueeCurrent.Y - _marqueeStart.Y);
+        return new Rect(x, y, w, h);
+    }
+
+    private void ApplyMarqueeSelection()
+    {
+        var marquee = GetMarqueeRect();
+        _selectedIndices.Clear();
+        if (_marqueeBaseSelection is not null)
+        {
+            foreach (var b in _marqueeBaseSelection)
+                _selectedIndices.Add(b);
+        }
+
+        int lastHit = -1;
+        if (IsGridMode || IsListMode)
+        {
+            for (int i = 0; i < _catalog.VisibleCount; i++)
+            {
+                if (GetItemBounds(i) is { } r && r.Intersects(marquee))
+                {
+                    _selectedIndices.Add(i);
+                    lastHit = i;
+                }
+            }
+        }
+        else if (IsGrouped)
+        {
+            EnsureGroupLayoutCurrent(Math.Max(1, Bounds.Width));
+            for (int rowIdx = 0; rowIdx < _groupMap.DetailsRows.Count; rowIdx++)
+            {
+                var grow = _groupMap.DetailsRows[rowIdx];
+                if (grow.IsHeader || grow.VisibleIndex >= _catalog.VisibleCount) continue;
+                double ry = HeaderHeight + grow.YTop - _scrollOffset;
+                var rowRect = new Rect(DetailsLeftGutterWidth, ry, Math.Max(1, Bounds.Width - DetailsLeftGutterWidth), _rowHeight);
+                if (rowRect.Intersects(marquee))
+                {
+                    _selectedIndices.Add(grow.VisibleIndex);
+                    lastHit = grow.VisibleIndex;
+                }
+            }
+        }
+        else
+        {
+            double contentTop = Math.Max(HeaderHeight, marquee.Top);
+            double contentBottom = marquee.Bottom;
+            if (contentBottom > HeaderHeight && marquee.Right >= 0)
+            {
+                int first = Math.Max(0, (int)Math.Floor((contentTop - HeaderHeight + _scrollOffset) / _rowHeight));
+                int last = Math.Min(_catalog.VisibleCount - 1, (int)Math.Floor((contentBottom - HeaderHeight + _scrollOffset) / _rowHeight));
+                for (int i = first; i <= last; i++)
+                {
+                    _selectedIndices.Add(i);
+                    lastHit = i;
+                }
+            }
+        }
+
+        if (lastHit >= 0)
+        {
+            _selectedIndex = lastHit;
+            _selectionAnchor = lastHit;
+        }
+        else if (_selectedIndices.Count == 0)
+        {
+            _selectedIndex = -1;
+        }
+        SelectionChanged?.Invoke(_selectedIndex);
+        InvalidateVisual();
+    }
+
+    private void DrawMarqueeSelection(DrawingContext context, Color accent)
+    {
+        if (!_marqueeActive) return;
+        var rect = GetMarqueeRect();
+        if (rect.Width < 1 && rect.Height < 1) return;
+        var fill = new SolidColorBrush(Color.FromArgb(46, accent.R, accent.G, accent.B));
+        var pen = new Pen(new SolidColorBrush(Color.FromArgb(200, accent.R, accent.G, accent.B)), 1);
+        context.FillRectangle(fill, rect);
+        context.DrawRectangle(null, pen, rect);
     }
 
     private Rect? GetItemBounds(int visibleIndex)
@@ -2719,7 +3005,9 @@ public sealed class FileCanvas : Control
         if (string.IsNullOrEmpty(targetLabel)) targetLabel = CurrentDirectory;
 
         bool copyOnly = InternalDragSession.IsActive && InternalDragSession.IsCopyOnly;
-        var allowed = ToAllowedEffects(e.DragEffects);
+        var allowed = (InternalDragSession.IsActive && !copyOnly)
+            ? (DragDropAllowedEffects.Copy | DragDropAllowedEffects.Move | DragDropAllowedEffects.Link)
+            : ToAllowedEffects(e.DragEffects);
         bool ctrl = e.KeyModifiers.HasFlag(KeyModifiers.Control);
         bool shift = e.KeyModifiers.HasFlag(KeyModifiers.Shift);
         bool alt = e.KeyModifiers.HasFlag(KeyModifiers.Alt);
@@ -2845,7 +3133,9 @@ public sealed class FileCanvas : Control
         bool isRightDrag = _dragOverWasRightButton || InternalDragSession.IsRightButton;
         bool copyOnly = InternalDragSession.IsActive && InternalDragSession.IsCopyOnly;
         int targetIdx = _dropTargetIndex;
-        var allowed = ToAllowedEffects(e.DragEffects);
+        var allowed = (InternalDragSession.IsActive && !copyOnly)
+            ? (DragDropAllowedEffects.Copy | DragDropAllowedEffects.Move | DragDropAllowedEffects.Link)
+            : ToAllowedEffects(e.DragEffects);
         var sources = ExtractDragSources(e).ToList();
         var pt = e.GetPosition(this);
 
@@ -3008,7 +3298,7 @@ public sealed class FileCanvas : Control
             SelectIndex(Math.Max(0, _selectedIndex) - step);
             e.Handled = true;
         }
-        else if (e.Key == Key.Enter && _selectedIndex >= 0)
+        else if (e.Key == Key.Enter && _selectedIndex >= 0 && !e.KeyModifiers.HasFlag(KeyModifiers.Alt))
         {
             ItemActivated?.Invoke(_selectedIndex);
             e.Handled = true;

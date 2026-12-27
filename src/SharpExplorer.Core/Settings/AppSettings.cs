@@ -45,6 +45,7 @@ public enum NavAnimMode : byte
 public sealed class AppSettings
 {
     public bool QueueFileOps { get; set; } = true;
+    public bool SaveQueueOnExit { get; set; } = false;
     public bool RunInBackground { get; set; } = false;
     public bool FastFileOps { get; set; } = true;
     public bool FastRecycle { get; set; } = true;
@@ -58,6 +59,16 @@ public sealed class AppSettings
     public bool SidebarDriveFree { get; set; } = false;
     public bool SidebarFolderTree { get; set; } = true;
     public bool SidebarIconRail { get; set; } = false;
+    public bool ShowQuickAccess { get; set; } = true;
+    public bool ShowQuickAccessHome { get; set; } = true;
+    public bool ShowQuickAccessDesktop { get; set; } = true;
+    public bool ShowQuickAccessDocuments { get; set; } = true;
+    public bool ShowQuickAccessDownloads { get; set; } = true;
+    public bool ShowQuickAccessRecycleBin { get; set; } = true;
+    public bool ShowSidebarCloud { get; set; } = true;
+    public bool ShowSidebarWsl { get; set; } = true;
+    public bool ShowSidebarLibraries { get; set; } = true;
+    public bool ShowSidebarDevices { get; set; } = true;
     public List<SidebarGroup> SidebarGroups { get; set; } = [];
     public List<string> CollapsedSidebarSections { get; set; } = [];
     [JsonIgnore]
@@ -84,6 +95,7 @@ public sealed class AppSettings
     public AppSettings Clone() => new()
     {
         QueueFileOps = QueueFileOps,
+        SaveQueueOnExit = SaveQueueOnExit,
         RunInBackground = RunInBackground,
         FastFileOps = FastFileOps,
         FastRecycle = FastRecycle,
@@ -97,6 +109,16 @@ public sealed class AppSettings
         SidebarDriveFree = SidebarDriveFree,
         SidebarFolderTree = SidebarFolderTree,
         SidebarIconRail = SidebarIconRail,
+        ShowQuickAccess = ShowQuickAccess,
+        ShowQuickAccessHome = ShowQuickAccessHome,
+        ShowQuickAccessDesktop = ShowQuickAccessDesktop,
+        ShowQuickAccessDocuments = ShowQuickAccessDocuments,
+        ShowQuickAccessDownloads = ShowQuickAccessDownloads,
+        ShowQuickAccessRecycleBin = ShowQuickAccessRecycleBin,
+        ShowSidebarCloud = ShowSidebarCloud,
+        ShowSidebarWsl = ShowSidebarWsl,
+        ShowSidebarLibraries = ShowSidebarLibraries,
+        ShowSidebarDevices = ShowSidebarDevices,
         SidebarGroups = SidebarGroups.Select(g => g.Clone()).ToList(),
         CollapsedSidebarSections = [.. CollapsedSidebarSections],
         ShowFolderSizeColumns = ShowFolderSizeColumns,

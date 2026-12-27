@@ -29,6 +29,8 @@ public enum ConflictChoice : byte
     Skip = 2,
     KeepBoth = 3,
     Rename = 4,
+    RenameNumbered = 5,
+    KeepOneUnique = 6,
 }
 
 public sealed record ConflictItem(
@@ -199,6 +201,21 @@ public static class TransferPlanner
         return Path.Combine(dir, $"{name} ({Guid.NewGuid():N}){ext}");
     }
 
+    public static string MakeNumberedPath(string destinationPath, bool isDirectory = false)
+    {
+        string trimmed = destinationPath.TrimEnd('\\', '/');
+        string dir = Path.GetDirectoryName(trimmed) ?? "";
+        string name = isDirectory ? Path.GetFileName(trimmed) : Path.GetFileNameWithoutExtension(trimmed);
+        string ext = isDirectory ? "" : Path.GetExtension(trimmed);
+        for (int i = 1; i < 10_000; i++)
+        {
+            string candidate = Path.Combine(dir, $"{name}_{i:00}{ext}");
+            if (!Path.Exists(candidate))
+                return candidate;
+        }
+        return Path.Combine(dir, $"{name}_{Guid.NewGuid():N}{ext}");
+    }
+
     public static bool IsWslDestination(string path)
     {
         string p = path.Replace('/', '\\');
@@ -295,6 +312,9 @@ public sealed partial class TransferJournalJsonContext : JsonSerializerContext;
 /// </summary>
 public sealed class TransferJournal : IDisposable
 {
+    public const string TempFileExtension = ".sharpexplorer.tmp";
+    public const string LegacyTempFileExtension = ".rfpart";
+
     private readonly string _path;
     private readonly TransferJournalRecord _record;
     private readonly object _lock = new();
@@ -372,6 +392,51 @@ public sealed class TransferJournal : IDisposable
             }
         }
         return found;
+    }
+
+    public static int CleanupInterruptedTempFiles(string journalDir, int currentPid)
+    {
+        int deletedCount = 0;
+        foreach (var (journalPath, rec) in FindInterrupted(journalDir, currentPid))
+        {
+            foreach (var entry in rec.PlannedJobs)
+            {
+                if (rec.CompletedSources.Contains(entry.SourcePath))
+                    continue;
+
+                if (TryDeleteFile(entry.DestinationPath + TempFileExtension))
+                    deletedCount++;
+                if (TryDeleteFile(entry.DestinationPath + LegacyTempFileExtension))
+                    deletedCount++;
+            }
+
+            TryDeleteFile(journalPath);
+        }
+        return deletedCount;
+    }
+
+    private static bool TryDeleteFile(string path)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            try
+            {
+                var attrs = File.GetAttributes(path);
+                if ((attrs & (FileAttributes.Hidden | FileAttributes.ReadOnly)) != 0)
+                    File.SetAttributes(path, attrs & ~(FileAttributes.Hidden | FileAttributes.ReadOnly));
+            }
+            catch
+            {
+                // Best effort before delete
+            }
+            File.Delete(path);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static bool IsProcessAlive(int pid)

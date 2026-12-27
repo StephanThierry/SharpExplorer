@@ -50,6 +50,7 @@ public sealed class IncrementalWatcher : IDisposable
             if (_disposed) return;
             try
             {
+                if (!Directory.Exists(watchPath)) return;
                 var watcher = new FileSystemWatcher(watchPath)
                 {
                     IncludeSubdirectories = false,
@@ -146,17 +147,27 @@ public sealed class IncrementalWatcher : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
-        FileSystemWatcher? w;
-        lock (_watcherLock)
-        {
-            w = _watcher;
-            _watcher = null;
-        }
-        if (w is not null)
-        {
-            w.EnableRaisingEvents = false;
-            w.Dispose();
-        }
         _timer.Dispose();
+        _ = Task.Run(() =>
+        {
+            FileSystemWatcher? w;
+            lock (_watcherLock)
+            {
+                w = _watcher;
+                _watcher = null;
+            }
+            if (w is not null)
+            {
+                try
+                {
+                    w.EnableRaisingEvents = false;
+                    w.Dispose();
+                }
+                catch
+                {
+                    // Ignore disposal errors on disconnected network shares
+                }
+            }
+        });
     }
 }
