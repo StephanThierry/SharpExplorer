@@ -937,9 +937,9 @@ public sealed class FileCanvas : Control
         return false;
     }
 
-    private void DrawClipboardPill(DrawingContext context, Rect rect, bool isCut, double fontSize = 9.5)
+    private void DrawClipboardPill(DrawingContext context, Rect rect, bool isCut, double fontSize = 9.5, string? labelOverride = null)
     {
-        string label = isCut ? "CUT" : "COPY";
+        string label = labelOverride ?? (isCut ? "CUT" : "COPY");
         var pillBg = new SolidColorBrush(Color.Parse(isCut
             ? (_isDark ? "#452E0D" : "#FEF3C7")
             : (_isDark ? "#123420" : "#DCFCE7")));
@@ -1141,7 +1141,11 @@ public sealed class FileCanvas : Control
                     string name = _catalog.GetNameString(in entry);
                     string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                     _nameMarkers.TryGetValue(name, out var marker);
+                    bool isPendingTransferSrc = marker is PendingItemMarker.QueuedCopy or PendingItemMarker.QueuedMove;
                     bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
+                    bool showTransferBadge = isPendingTransferSrc || isClipMarked;
+                    bool badgeIsCutOrMove = isPendingTransferSrc ? marker == PendingItemMarker.QueuedMove : isCutMark;
+                    string? badgeLabel = isPendingTransferSrc ? (marker == PendingItemMarker.QueuedMove ? "MOVE" : "COPY") : null;
 
                     // Row background
                     bool isSelected = IsIndexSelected(r);
@@ -1153,8 +1157,8 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(mergeBrush, rowRect);
                     else if (marker == PendingItemMarker.Arriving)
                         context.FillRectangle(arrivingBrush, rowRect);
-                    else if (isClipMarked)
-                        context.FillRectangle(isCutMark ? cutBrush : copyBrush, rowRect);
+                    else if (showTransferBadge)
+                        context.FillRectangle(badgeIsCutOrMove ? cutBrush : copyBrush, rowRect);
                     else if (r == _hoverIndex)
                         context.FillRectangle(hoverBrush, rowRect);
                     else if ((r & 1) == 1)
@@ -1164,8 +1168,8 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(accentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
                     else if (marker == PendingItemMarker.Merging)
                         context.FillRectangle(mergeAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
-                    else if (isClipMarked)
-                        context.FillRectangle(isCutMark ? cutAccentBrush : copyAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
+                    else if (showTransferBadge)
+                        context.FillRectangle(badgeIsCutOrMove ? cutAccentBrush : copyAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
 
                     double cy = y + _rowHeight / 2.0;
                     double nameColRight = compact ? xSize : xType;
@@ -1242,14 +1246,14 @@ public sealed class FileCanvas : Control
                     bool hasGitBadge = _gitStatuses is not null
                         && _gitStatuses.TryGetValue(name, out gitStatus)
                         && gitStatus != GitFileStatus.Clean;
-                    double clipBadgeW = isClipMarked ? (isCutMark ? 34 : 42) : 0;
-                    double clipBadgeReserve = isClipMarked ? clipBadgeW + 6 : 0;
+                    double clipBadgeW = showTransferBadge ? (badgeLabel == "MOVE" ? 42 : (badgeIsCutOrMove ? 34 : 42)) : 0;
+                    double clipBadgeReserve = showTransferBadge ? clipBadgeW + 6 : 0;
                     double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0) - clipBadgeReserve);
                     DrawCellText(context, name, nameStartX, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
-                    if (isClipMarked)
+                    if (showTransferBadge)
                     {
                         double bx = nameColRight - (hasGitBadge ? 28 : 6) - clipBadgeW;
-                        DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), isCutMark);
+                        DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), badgeIsCutOrMove, labelOverride: badgeLabel);
                     }
                     if (hasGitBadge)
                     {
@@ -1351,14 +1355,18 @@ public sealed class FileCanvas : Control
                 string name = _catalog.GetNameString(in entry);
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
+                bool isPendingTransferSrc = marker is PendingItemMarker.QueuedCopy or PendingItemMarker.QueuedMove;
                 bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
+                bool showTransferBadge = isPendingTransferSrc || isClipMarked;
+                bool badgeIsCutOrMove = isPendingTransferSrc ? marker == PendingItemMarker.QueuedMove : isCutMark;
+                string? badgeLabel = isPendingTransferSrc ? (marker == PendingItemMarker.QueuedMove ? "MOVE" : "COPY") : null;
 
                 bool isSelected = IsIndexSelected(i);
                 IBrush? fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
                     : marker == PendingItemMarker.Merging ? mergeBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
-                    : isClipMarked ? (isCutMark ? cutBrush : copyBrush)
+                    : showTransferBadge ? (badgeIsCutOrMove ? cutBrush : copyBrush)
                     : i == _hoverIndex ? hoverBrush : null;
 
                 if (fill is not null)
@@ -1367,8 +1375,8 @@ public sealed class FileCanvas : Control
                     context.FillRectangle(accentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
                 else if (marker == PendingItemMarker.Merging)
                     context.FillRectangle(mergeAccentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
-                else if (isClipMarked)
-                    context.FillRectangle(isCutMark ? cutAccentBrush : copyAccentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
+                else if (showTransferBadge)
+                    context.FillRectangle(badgeIsCutOrMove ? cutAccentBrush : copyAccentBrush, new Rect(x, y + 4, 3, lm.RowH - 10));
 
                 if (marker == PendingItemMarker.QueuedDelete)
                     DrawClockIcon(context, iconCx, cy, iconSize, dangerBrush);
@@ -1386,11 +1394,11 @@ public sealed class FileCanvas : Control
                     : marker == PendingItemMarker.Renaming ? "…"
                     : entry.IsDirectory ? ""
                     : DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, entry.Size));
-                double clipBadgeW = isClipMarked ? (isCutMark ? 32 : 40) : 0;
-                double rightReserve = (string.IsNullOrEmpty(rightText) ? 8 : 66) + (isClipMarked ? clipBadgeW + 6 : 0);
+                double clipBadgeW = showTransferBadge ? (badgeLabel == "MOVE" ? 40 : (badgeIsCutOrMove ? 32 : 40)) : 0;
+                double rightReserve = (string.IsNullOrEmpty(rightText) ? 8 : 66) + (showTransferBadge ? clipBadgeW + 6 : 0);
                 double maxNameW = Math.Max(40, lm.ColW - 31 - rightReserve);
 
-                var nft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12.2, isClipMarked && isCutMark ? cutTextBrush : textBrush)
+                var nft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, 12.2, showTransferBadge && badgeIsCutOrMove ? cutTextBrush : textBrush)
                 {
                     MaxTextWidth = maxNameW,
                     MaxLineCount = 1,
@@ -1398,10 +1406,10 @@ public sealed class FileCanvas : Control
                 };
                 context.DrawText(nft, new Point(nameX, cy - nft.Height / 2.0));
 
-                if (isClipMarked)
+                if (showTransferBadge)
                 {
                     double bx = rect.Right - (string.IsNullOrEmpty(rightText) ? 8 : 66) - clipBadgeW;
-                    DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), isCutMark, fontSize: 9.0);
+                    DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), badgeIsCutOrMove, fontSize: 9.0, labelOverride: badgeLabel);
                 }
 
                 if (!string.IsNullOrEmpty(rightText))
@@ -1488,19 +1496,23 @@ public sealed class FileCanvas : Control
                 string name = _catalog.GetNameString(in entry);
                 string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                 _nameMarkers.TryGetValue(name, out var marker);
+                bool isPendingTransferSrc = marker is PendingItemMarker.QueuedCopy or PendingItemMarker.QueuedMove;
                 bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
+                bool showTransferBadge = isPendingTransferSrc || isClipMarked;
+                bool badgeIsCutOrMove = isPendingTransferSrc ? marker == PendingItemMarker.QueuedMove : isCutMark;
+                string? badgeLabel = isPendingTransferSrc ? (marker == PendingItemMarker.QueuedMove ? "MOVE" : "COPY") : null;
 
                 bool isSelected = IsIndexSelected(i);
                 IBrush fill = isSelected ? selBrush
                     : marker == PendingItemMarker.QueuedDelete ? deleteBrush
                     : marker == PendingItemMarker.Merging ? mergeBrush
                     : marker == PendingItemMarker.Arriving ? arrivingBrush
-                    : isClipMarked ? (isCutMark ? cutBrush : copyBrush)
+                    : showTransferBadge ? (badgeIsCutOrMove ? cutBrush : copyBrush)
                     : i == _hoverIndex ? hoverBrush : cardBrush;
 
                 Pen tilePen = isSelected ? new Pen(accentBrush, 1.8)
                     : marker == PendingItemMarker.Merging ? new Pen(mergeAccentBrush, 1.4)
-                    : isClipMarked ? new Pen(isCutMark ? cutAccentBrush : copyAccentBrush, 1.4)
+                    : showTransferBadge ? new Pen(badgeIsCutOrMove ? cutAccentBrush : copyAccentBrush, 1.4)
                     : borderPen;
                 context.DrawRectangle(fill, tilePen, rect, 9, 9);
                 context.DrawRectangle(stageFill, null, stageRect, 6, 6);
@@ -1589,13 +1601,13 @@ public sealed class FileCanvas : Control
                 else if (marker == PendingItemMarker.Renaming)
                     DrawHourglassBadge(context, cornerX, cornerY, _isDark);
 
-                if (isClipMarked)
+                if (showTransferBadge)
                 {
-                    double pillW = isCutMark ? 32 : 40;
-                    DrawClipboardPill(context, new Rect(rect.Right - pillW - 6, rect.Y + 6, pillW, 16), isCutMark, fontSize: 9.0);
+                    double pillW = badgeLabel == "MOVE" ? 40 : (badgeIsCutOrMove ? 32 : 40);
+                    DrawClipboardPill(context, new Rect(rect.Right - pillW - 6, rect.Y + 6, pillW, 16), badgeIsCutOrMove, fontSize: 9.0, labelOverride: badgeLabel);
                 }
 
-                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, isClipMarked && isCutMark ? cutTextBrush : textBrush)
+                var ft = new FormattedText(name, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, entry.IsDirectory ? _typefaceBold : _typeface, nameFontSize, showTransferBadge && badgeIsCutOrMove ? cutTextBrush : textBrush)
                 {
                     MaxTextWidth = tileW - 14,
                     MaxLineCount = (isSmall || isLarge) ? 1 : 2,

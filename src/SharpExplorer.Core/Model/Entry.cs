@@ -34,6 +34,8 @@ public enum PendingItemMarker : byte
     QueuedDelete = 3,
     Merging = 4,
     Renaming = 5,
+    QueuedCopy = 6,
+    QueuedMove = 7,
 }
 
 /// <summary>

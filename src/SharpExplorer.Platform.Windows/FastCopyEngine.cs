@@ -12,7 +12,8 @@ public sealed record CopyExecutionOptions(
     long SpeedLimitBytesPerSec = 0,
     bool StripWslZoneIdentifier = true,
     string? JournalDirectory = null,
-    int MaxThreadsOverride = 0);
+    int MaxThreadsOverride = 0,
+    Func<ReadOnlyPolicy>? ReadOnlyMode = null);
 
 public sealed record CopyExecutionProgress(
     long BytesDone,
@@ -195,15 +196,30 @@ public sealed class FastCopyEngine
                 if (blockedRoots.Count > 0 && BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(job.DestinationPath, blockedRoots))
                     return;
 
+                bool isReadOnly = options.Kind == TransferKind.Move && IsReadOnlyFile(job.SourcePath);
+                var roPolicy = isReadOnly
+                    ? (options.ReadOnlyMode?.Invoke() ?? ReadOnlyPolicy.RemoveAttribute)
+                    : ReadOnlyPolicy.RemoveAttribute;
+
+                if (roPolicy == ReadOnlyPolicy.Skip)
+                {
+                    long total = Interlocked.Add(ref bytesDone, job.SizeBytes);
+                    int fd = Interlocked.Increment(ref filesDone);
+                    journal?.MarkCompleted(job.SourcePath);
+                    onProgress?.Invoke(new CopyExecutionProgress(total, plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath)));
+                    return;
+                }
+
+                bool keepReadOnlySource = roPolicy == ReadOnlyPolicy.CopyKeepSource;
+
                 string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip, out bool deleteSourceIfMove);
                 if (skip)
                 {
-                    if (deleteSourceIfMove && options.Kind == TransferKind.Move)
+                    if (deleteSourceIfMove && options.Kind == TransferKind.Move && !keepReadOnlySource)
                     {
                         try
                         {
-                            if (File.Exists(job.SourcePath))
-                                File.Delete(job.SourcePath);
+                            DeleteSourceFileSafe(job.SourcePath);
                             Interlocked.Add(ref bytesDone, job.SizeBytes);
                         }
                         catch (Exception ex)
@@ -219,7 +235,7 @@ public sealed class FastCopyEngine
 
                 try
                 {
-                    if (job.SameVolumeMove && string.Equals(Path.GetPathRoot(job.SourcePath), Path.GetPathRoot(finalDst), StringComparison.OrdinalIgnoreCase))
+                    if (job.SameVolumeMove && !keepReadOnlySource && string.Equals(Path.GetPathRoot(job.SourcePath), Path.GetPathRoot(finalDst), StringComparison.OrdinalIgnoreCase))
                     {
                         string? parent = Path.GetDirectoryName(finalDst);
                         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
@@ -247,8 +263,8 @@ public sealed class FastCopyEngine
                             },
                             cancellationToken);
 
-                        if (options.Kind == TransferKind.Move)
-                            File.Delete(job.SourcePath);
+                        if (options.Kind == TransferKind.Move && !keepReadOnlySource)
+                            DeleteSourceFileSafe(job.SourcePath);
                     }
 
                     completed.Add((job.SourcePath, finalDst));
@@ -272,8 +288,8 @@ public sealed class FastCopyEngine
                 return new CopyExecutionResult(false, true, filesDone, [.. failed], blockedWhole, [.. completed]);
             }
 
-            // Clean up empty source folders after a Move
-            if (options.Kind == TransferKind.Move && failed.IsEmpty)
+            // Clean up empty source folders after a Move (leaves non-empty folders untouched)
+            if (options.Kind == TransferKind.Move)
             {
                 foreach (var src in plan.Sources)
                 {
@@ -434,7 +450,14 @@ public sealed class FastCopyEngine
             }
 
             File.Move(tempPath, dstPath, overwrite: true);
-            File.SetLastWriteTimeUtc(dstPath, srcInfo.LastWriteTimeUtc);
+            try
+            {
+                File.SetLastWriteTimeUtc(dstPath, srcInfo.LastWriteTimeUtc);
+            }
+            catch
+            {
+                // Best effort: never abort a completed move if destination rejects timestamp updates
+            }
 
             if (stripWslZone && TransferPlanner.IsWslDestination(dstPath))
                 TryRemoveZoneIdentifier(dstPath);
@@ -448,6 +471,45 @@ public sealed class FastCopyEngine
         {
             ArrayPool<byte>.Shared.Return(buffer);
         }
+    }
+
+    public static int CountReadOnlySources(TransferPlan plan)
+    {
+        int count = 0;
+        for (int i = 0; i < plan.Jobs.Count; i++)
+        {
+            if (IsReadOnlyFile(plan.Jobs[i].SourcePath))
+                count++;
+        }
+        return count;
+    }
+
+    private static bool IsReadOnlyFile(string path)
+    {
+        try
+        {
+            return File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReadOnly) != 0;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void DeleteSourceFileSafe(string path)
+    {
+        if (!File.Exists(path)) return;
+        try
+        {
+            var attrs = File.GetAttributes(path);
+            if ((attrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(path, attrs & ~FileAttributes.ReadOnly);
+        }
+        catch
+        {
+            // Best effort before delete
+        }
+        File.Delete(path);
     }
 
     private static void ScanFolder(

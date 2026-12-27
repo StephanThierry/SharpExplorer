@@ -654,6 +654,12 @@ public static class AppDialogs
             SelectedIndex = (int)settings.Theme,
             Width = 170
         };
+        var defaultFolderCombo = new ComboBox
+        {
+            ItemsSource = new[] { "First pinned", "First folder", "Restore all tabs & active" },
+            SelectedIndex = Math.Clamp((int)settings.DefaultFolder, 0, 2),
+            Width = 210
+        };
         var chkTree = new CheckBox { Content = "Show expandable folder tree in sidebar (Folder mode)", IsChecked = settings.SidebarFolderTree, Foreground = text, FontSize = 12.8 };
         var chkSpace = new CheckBox { Content = "Show drive space in sidebar", IsChecked = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.8 };
         var chkFree = new CheckBox { Content = "Show free / total instead of used / total", IsChecked = settings.SidebarDriveFree, IsEnabled = settings.SidebarDriveSpace, Foreground = text, FontSize = 12.5, Margin = new Thickness(24, 0, 0, 0) };
@@ -971,6 +977,20 @@ public static class AppDialogs
         Grid.SetColumn(themeCombo, 1);
         themeRow.Children.Add(themeCombo);
 
+        var defaultFolderRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        defaultFolderRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Default folder", FontSize = 12.8, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Location opened on startup", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(defaultFolderCombo, 1);
+        defaultFolderRow.Children.Add(defaultFolderCombo);
+
         var verifyRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         verifyRow.Children.Add(new StackPanel
         {
@@ -1002,6 +1022,7 @@ public static class AppDialogs
         var appearanceCard = MakeCard(
             "APPEARANCE & SIDEBAR",
             themeRow,
+            defaultFolderRow,
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             chkTree,
             Hint("Switch between expandable folder tree and drive cards anytime from the sidebar header."),
@@ -1156,6 +1177,7 @@ public static class AppDialogs
         saveBtn.Click += (_, _) =>
         {
             settings.Theme = (ThemePreference)Math.Clamp(themeCombo.SelectedIndex, 0, 2);
+            settings.DefaultFolder = (StartupFolderMode)Math.Clamp(defaultFolderCombo.SelectedIndex, 0, 2);
             settings.SidebarFolderTree = chkTree.IsChecked == true;
             settings.SidebarDriveSpace = chkSpace.IsChecked == true;
             settings.SidebarDriveFree = chkFree.IsChecked == true;

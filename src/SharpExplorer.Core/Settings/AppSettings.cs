@@ -42,6 +42,13 @@ public enum NavAnimMode : byte
     Off = 2,
 }
 
+public enum StartupFolderMode : byte
+{
+    FirstPinned = 0,
+    FirstFolder = 1,
+    RestoreTabs = 2,
+}
+
 public sealed class AppSettings
 {
     public bool QueueFileOps { get; set; } = true;
@@ -87,6 +94,11 @@ public sealed class AppSettings
     public double LargeThumbnailScale { get; set; } = 1.0;
     public double SidebarWidth { get; set; } = 264.0;
     public ThemePreference Theme { get; set; } = ThemePreference.System;
+    public StartupFolderMode DefaultFolder { get; set; } = StartupFolderMode.FirstFolder;
+    public List<string> SavedTabs { get; set; } = [];
+    public List<string> SavedTabFilters { get; set; } = [];
+    public int SavedActiveTabIndex { get; set; } = 0;
+    public List<string> AddressHistory { get; set; } = [];
     public ViewMode DefaultView { get; set; } = ViewMode.Details;
     public Dictionary<string, string> Aliases { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> CopyDiskKinds { get; set; } = new(StringComparer.OrdinalIgnoreCase);
@@ -136,6 +148,11 @@ public sealed class AppSettings
         LargeThumbnailScale = LargeThumbnailScale,
         SidebarWidth = SidebarWidth,
         Theme = Theme,
+        DefaultFolder = DefaultFolder,
+        SavedTabs = [.. SavedTabs],
+        SavedTabFilters = [.. SavedTabFilters],
+        SavedActiveTabIndex = SavedActiveTabIndex,
+        AddressHistory = [.. AddressHistory],
         DefaultView = DefaultView,
         Aliases = new Dictionary<string, string>(Aliases, StringComparer.OrdinalIgnoreCase),
         CopyDiskKinds = new Dictionary<string, string>(CopyDiskKinds, StringComparer.OrdinalIgnoreCase),

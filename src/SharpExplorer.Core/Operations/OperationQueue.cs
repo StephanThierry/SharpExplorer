@@ -22,6 +22,13 @@ public enum OpPhase : byte
     Failed = 4,
 }
 
+public enum ReadOnlyPolicy
+{
+    CopyKeepSource = 0,
+    RemoveAttribute = 1,
+    Skip = 2,
+}
+
 public sealed class TrackedOperation
 {
     public ulong Id { get; }
@@ -37,9 +44,13 @@ public sealed class TrackedOperation
     public long BytesTotal { get; set; }
     public int FileCount { get; set; }
     public bool StatsScanned { get; set; }
+    public int ReadOnlyCount { get; set; }
+    public ReadOnlyPolicy ReadOnlyMode { get; set; } = ReadOnlyPolicy.RemoveAttribute;
+    public bool IsPermanentDelete { get; set; }
     public double BytesPerSecond { get; set; }
     public string? CurrentItem { get; set; }
     public string? ErrorMessage { get; set; }
+    public IReadOnlyList<string> FailedItems { get; set; } = [];
     public DateTimeOffset CreatedUtc { get; }
     public DateTimeOffset? StartedUtc { get; internal set; }
     public DateTimeOffset? EndedUtc { get; internal set; }
@@ -103,6 +114,27 @@ public sealed class OperationQueue
         if (_fifo.Last == node) return false;
         _fifo.Remove(node);
         _fifo.AddLast(node);
+        return true;
+    }
+
+    /// <summary>Stops a running operation and places it back at the end of the FIFO queue.</summary>
+    public bool ReturnToQueue(ulong id, Action? newStartCallback)
+    {
+        var op = Find(id);
+        if (op is null || op.Phase != OpPhase.Running) return false;
+
+        var cancel = op.CancelCallback;
+        op.CancelCallback = null;
+        op.Phase = OpPhase.Queued;
+        op.Paused = false;
+        op.BytesPerSecond = 0;
+        op.CurrentItem = "Waiting in queue";
+        op.StartedUtc = null;
+        op.StartCallback = newStartCallback;
+        if (_fifo.Find(id) is null)
+            _fifo.AddLast(id);
+
+        cancel?.Invoke();
         return true;
     }
 
@@ -203,6 +235,8 @@ public sealed class OperationQueue
         long bytesTotal = 0,
         int fileCount = 0,
         bool statsScanned = false,
+        int readOnlyCount = 0,
+        ReadOnlyPolicy readOnlyMode = ReadOnlyPolicy.RemoveAttribute,
         DateTimeOffset? nowOverride = null)
     {
         var now = nowOverride ?? DateTimeOffset.UtcNow;
@@ -215,6 +249,8 @@ public sealed class OperationQueue
             BytesTotal = bytesTotal,
             FileCount = fileCount,
             StatsScanned = statsScanned,
+            ReadOnlyCount = readOnlyCount,
+            ReadOnlyMode = readOnlyMode,
             CurrentItem = "Saved from previous session — click Start queue"
         };
         _ops.Add(op);
@@ -226,19 +262,24 @@ public sealed class OperationQueue
     public List<SavedQueueItem> GetPendingForPersistence()
     {
         var result = new List<SavedQueueItem>();
+        static bool IsPersistable(TrackedOperation op)
+            => op.Sources.Count > 0
+               && ((op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory))
+                   || op.Kind == OpKind.Delete);
+
         for (int i = 0; i < _ops.Count; i++)
         {
             var op = _ops[i];
-            if (op.Phase == OpPhase.Running && op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory) && op.Sources.Count > 0)
-                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned));
+            if (op.Phase == OpPhase.Running && IsPersistable(op))
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode));
         }
         var byId = new Dictionary<ulong, TrackedOperation>(_ops.Count);
         for (int i = 0; i < _ops.Count; i++)
             byId[_ops[i].Id] = _ops[i];
         foreach (var qid in _fifo)
         {
-            if (byId.TryGetValue(qid, out var op) && op.Phase == OpPhase.Queued && op.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(op.DestinationDirectory) && op.Sources.Count > 0)
-                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned));
+            if (byId.TryGetValue(qid, out var op) && op.Phase == OpPhase.Queued && IsPersistable(op))
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode));
         }
         return result;
     }
@@ -380,6 +421,23 @@ public sealed class OperationQueue
                         string name = Path.GetFileName(op.Sources[s].TrimEnd('\\', '/'));
                         if (name.Length > 0)
                             result.Add(new PendingListItem(name, Path.Combine(folderPath, name), marker, op.Id));
+                    }
+                }
+
+                // Mark source items in their parent folder as COPY / MOVE while queued or running
+                if (string.IsNullOrEmpty(op.MergeSourceFolder))
+                {
+                    var srcMarker = op.Kind == OpKind.Move ? PendingItemMarker.QueuedMove : PendingItemMarker.QueuedCopy;
+                    for (int s = 0; s < op.Sources.Count; s++)
+                    {
+                        string src = op.Sources[s].TrimEnd('\\', '/');
+                        string? parent = Path.GetDirectoryName(src);
+                        if (!string.IsNullOrEmpty(parent) && string.Equals(NormalizeDir(parent), normFolder, StringComparison.OrdinalIgnoreCase))
+                        {
+                            string name = Path.GetFileName(src);
+                            if (name.Length > 0)
+                                result.Add(new PendingListItem(name, src, srcMarker, op.Id));
+                        }
                     }
                 }
             }
@@ -535,7 +593,11 @@ public sealed record SavedQueueItem(
     string? DestinationDirectory,
     long BytesTotal,
     int FileCount,
-    bool StatsScanned);
+    bool StatsScanned,
+    bool IsPermanentDelete = false,
+    int ReadOnlyCount = 0,
+    bool SkipReadOnly = true,
+    ReadOnlyPolicy? ReadOnlyMode = null);
 
 public sealed class SavedQueueFile
 {
@@ -568,6 +630,21 @@ public static class SavedQueueStore
         catch
         {
             // Best-effort persistence on exit
+        }
+    }
+
+    public static List<SavedQueueItem> Load(string path)
+    {
+        if (!File.Exists(path)) return [];
+        try
+        {
+            string json = File.ReadAllText(path);
+            var data = JsonSerializer.Deserialize(json, SavedQueueJsonContext.Default.SavedQueueFile);
+            return data?.Items ?? [];
+        }
+        catch
+        {
+            return [];
         }
     }
 
