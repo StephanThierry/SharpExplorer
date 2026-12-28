@@ -116,14 +116,24 @@ public static partial class FastDeleteEngine
         }
     }
 
-    public static string ToExtendedDeletePath(string path)
+    public static string ToExtendedDeletePath(string path, bool forceExtended = false)
     {
         if (path.StartsWith(@"\\?\", StringComparison.Ordinal))
             return path;
 
+        // Wine/Proton symlinks (e.g. `dosdevices\c:`) or trailing dots/spaces must bypass Win32 path normalization.
+        bool hasColonInName = path.Length >= 3 && path.IndexOf(':', 2) >= 0;
+        bool hasTrailingDotOrSpace = path.EndsWith('.') || path.EndsWith(' ');
+        if (forceExtended || hasColonInName || hasTrailingDotOrSpace)
+        {
+            return path.StartsWith(@"\\", StringComparison.Ordinal)
+                ? @"\\?\UNC\" + path[2..]
+                : @"\\?\" + path;
+        }
+
         string full = Path.GetFullPath(path);
         string stem = Path.GetFileNameWithoutExtension(full);
-        if (full.Length >= 240 || DeviceNames.Contains(stem))
+        if (full.Length >= 240 || DeviceNames.Contains(stem) || full.IndexOf(':', 2) >= 0 || full.EndsWith('.') || full.EndsWith(' '))
         {
             return full.StartsWith(@"\\", StringComparison.Ordinal)
                 ? @"\\?\UNC\" + full[2..]
@@ -392,10 +402,11 @@ public static partial class FastDeleteEngine
     private static void ClearReadOnlyAndDeleteTree(string dir, CancellationToken ct, ref int deleted)
     {
         ct.ThrowIfCancellationRequested();
-        foreach (var rawEntry in Directory.EnumerateFileSystemEntries(dir))
+        string extDir = ToExtendedDeletePath(dir, forceExtended: true);
+        foreach (var rawEntry in Directory.EnumerateFileSystemEntries(extDir))
         {
             ct.ThrowIfCancellationRequested();
-            string entry = ToExtendedDeletePath(rawEntry);
+            string entry = ToExtendedDeletePath(rawEntry, forceExtended: true);
             var attrs = File.GetAttributes(entry);
             bool isDir = (attrs & FileAttributes.Directory) != 0;
             bool isLink = (attrs & FileAttributes.ReparsePoint) != 0;
@@ -419,10 +430,10 @@ public static partial class FastDeleteEngine
             }
         }
 
-        var dirAttrs = File.GetAttributes(dir);
+        var dirAttrs = File.GetAttributes(extDir);
         if ((dirAttrs & FileAttributes.ReadOnly) != 0)
-            File.SetAttributes(dir, dirAttrs & ~FileAttributes.ReadOnly);
-        Directory.Delete(dir, recursive: false);
+            File.SetAttributes(extDir, dirAttrs & ~FileAttributes.ReadOnly);
+        Directory.Delete(extDir, recursive: false);
         Interlocked.Increment(ref deleted);
     }
 }

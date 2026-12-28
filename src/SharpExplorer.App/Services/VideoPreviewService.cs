@@ -15,6 +15,7 @@ public sealed class VideoPreviewService : IDisposable
     private readonly string? _ffmpegPath;
     private readonly string? _ffprobePath;
     private readonly ThumbnailCache _cache;
+    public double GridThumbnailSeekSeconds { get; set; } = VideoPreviewHelper.GridThumbnailSeekSeconds;
     private readonly SemaphoreSlim _frameLimiter = new(2);
     private bool _disposed;
 
@@ -175,7 +176,7 @@ public sealed class VideoPreviewService : IDisposable
                 duration = 0;
             }
 
-            double seekSec = VideoPreviewHelper.ComputeGridThumbnailTimestamp(duration);
+            double seekSec = VideoPreviewHelper.ComputeGridThumbnailTimestamp(duration, GridThumbnailSeekSeconds);
             byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, seekSec, width, ct).ConfigureAwait(false);
             if ((jpeg is null || jpeg.Length == 0) && seekSec > 2.0 && !ct.IsCancellationRequested)
                 jpeg = await RunFfmpegFrameAsync(fullPath, 2.0, width, ct).ConfigureAwait(false);

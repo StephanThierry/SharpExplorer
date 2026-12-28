@@ -10,21 +10,22 @@ public readonly record struct VideoMetadata(double DurationSeconds, int Width, i
 /// </summary>
 public static class VideoPreviewHelper
 {
-    public const double GridThumbnailSeekSeconds = 10.0;
+    public const double GridThumbnailSeekSeconds = 12.0;
 
     public static readonly int[] DefaultSamplePercents = [20, 40, 60, 80];
 
     private static readonly double[] UnknownDurationFallbacks = [2.0, 10.0, 30.0, 60.0];
 
     /// <summary>
-    /// Computes the seek timestamp for a video grid thumbnail: 10 seconds by default, or the
-    /// midpoint (clamped inside the clip) when a known duration is shorter than 10 seconds.
+    /// Computes the seek timestamp for a video grid thumbnail: configured seek seconds (default 12 s),
+    /// or the 50% midpoint (clamped inside the clip) when a known duration is shorter than the target.
     /// </summary>
-    public static double ComputeGridThumbnailTimestamp(double knownDurationSeconds)
+    public static double ComputeGridThumbnailTimestamp(double knownDurationSeconds, double seekSeconds = GridThumbnailSeekSeconds)
     {
-        if (double.IsFinite(knownDurationSeconds) && knownDurationSeconds > 0 && knownDurationSeconds < GridThumbnailSeekSeconds)
+        double target = double.IsFinite(seekSeconds) && seekSeconds >= 0 ? seekSeconds : GridThumbnailSeekSeconds;
+        if (double.IsFinite(knownDurationSeconds) && knownDurationSeconds > 0 && knownDurationSeconds < target)
             return Math.Max(0.0, Math.Min(knownDurationSeconds - 0.1, knownDurationSeconds * 0.5));
-        return GridThumbnailSeekSeconds;
+        return target;
     }
 
     public static VideoMetadata ParseFfprobeKeyValue(string stdout)

@@ -755,11 +755,34 @@ public static class AppDialogs
         };
         var thumbInfoLabel = new TextBlock
         {
-            Text = "Caches decoded image, video (10 s frame), PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than 30 days or exceeding the 512 MB cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.",
+            Text = "Caches decoded image, video, PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than 30 days or exceeding the 512 MB cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.",
             FontSize = 11.2,
             Foreground = muted,
             TextWrapping = TextWrapping.Wrap
         };
+        var videoSeekInput = new NumericUpDown
+        {
+            Minimum = 0,
+            Maximum = 3600,
+            Increment = 1,
+            FormatString = "0",
+            Value = Math.Clamp(settings.VideoThumbnailSeekSeconds, 0, 3600),
+            Width = 110,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var videoSeekRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        videoSeekRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Video thumbnail frame (seconds)", FontSize = 12.6, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Default: 12 s. Shorter clips automatically use the 50% midpoint.", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(videoSeekInput, 1);
+        videoSeekRow.Children.Add(videoSeekInput);
 
         void UpdateProgressBarWidth()
         {
@@ -1070,6 +1093,8 @@ public static class AppDialogs
         };
         var thumbCard = MakeCard(
             "THUMBNAIL CACHE & STORAGE",
+            videoSeekRow,
+            new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             thumbPrimaryLabel,
             thumbBreakdownLabel,
             thumbProgressTrack,
@@ -1197,6 +1222,7 @@ public static class AppDialogs
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
             settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
+            settings.VideoThumbnailSeekSeconds = (int)Math.Clamp((double)(videoSeekInput.Value ?? 12m), 0, 3600);
             settings.AddressCommands = chkCmd.IsChecked == true;
             settings.SpringLoadedFolders = chkSpringFolders.IsChecked == true;
             settings.NavAnimation = (NavAnimMode)Math.Clamp(navAnimCombo.SelectedIndex, 0, 2);

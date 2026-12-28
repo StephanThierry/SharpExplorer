@@ -92,6 +92,7 @@ public sealed class AppSettings
     public bool WslStripZoneIdentifier { get; set; } = true;
     public int DetailsRowHeight { get; set; } = 28;
     public double LargeThumbnailScale { get; set; } = 1.0;
+    public int VideoThumbnailSeekSeconds { get; set; } = 12;
     public double SidebarWidth { get; set; } = 264.0;
     public ThemePreference Theme { get; set; } = ThemePreference.System;
     public StartupFolderMode DefaultFolder { get; set; } = StartupFolderMode.FirstFolder;
@@ -146,6 +147,7 @@ public sealed class AppSettings
         WslStripZoneIdentifier = WslStripZoneIdentifier,
         DetailsRowHeight = DetailsRowHeight,
         LargeThumbnailScale = LargeThumbnailScale,
+        VideoThumbnailSeekSeconds = VideoThumbnailSeekSeconds,
         SidebarWidth = SidebarWidth,
         Theme = Theme,
         DefaultFolder = DefaultFolder,
