@@ -93,6 +93,7 @@ public sealed class AppSettings
     public int DetailsRowHeight { get; set; } = 28;
     public double LargeThumbnailScale { get; set; } = 1.0;
     public int VideoThumbnailSeekSeconds { get; set; } = 12;
+    public bool DismissedFfmpegPrompt { get; set; } = false;
     public double SidebarWidth { get; set; } = 264.0;
     public ThemePreference Theme { get; set; } = ThemePreference.System;
     public StartupFolderMode DefaultFolder { get; set; } = StartupFolderMode.FirstFolder;
@@ -148,6 +149,7 @@ public sealed class AppSettings
         DetailsRowHeight = DetailsRowHeight,
         LargeThumbnailScale = LargeThumbnailScale,
         VideoThumbnailSeekSeconds = VideoThumbnailSeekSeconds,
+        DismissedFfmpegPrompt = DismissedFfmpegPrompt,
         SidebarWidth = SidebarWidth,
         Theme = Theme,
         DefaultFolder = DefaultFolder,

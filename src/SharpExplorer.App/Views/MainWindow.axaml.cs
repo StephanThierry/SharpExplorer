@@ -319,6 +319,10 @@ public sealed partial class MainWindow : Window
             {
                 _isInitializingQueueUi = false;
             }
+            if (!_videoPreview.IsAvailable && !_settings.DismissedFfmpegPrompt)
+            {
+                Dispatcher.UIThread.Post(() => _ = PromptInstallFfmpegOnceAsync(), DispatcherPriority.ApplicationIdle);
+            }
             if (settings.ShowPreviewPane)
                 TogglePreviewPane(forceState: true);
         }
@@ -8397,6 +8401,134 @@ public sealed partial class MainWindow : Window
         PreviewPaneMetaFooter.IsVisible = PreviewPaneMetaHost.Children.Count > 0;
     }
 
+    private bool _ffmpegDownloadInFlight;
+
+    private async Task PromptInstallFfmpegOnceAsync()
+    {
+        if (_demoMode || _videoPreview.IsAvailable || _settings.DismissedFfmpegPrompt)
+            return;
+
+        _settings.DismissedFfmpegPrompt = true;
+        SettingsStore.Save(App.SettingsPath, _settings);
+
+        bool accept = await AppDialogs.ShowConfirmAsync(
+            this,
+            "Video Thumbnails & Previews",
+            "FFmpeg was not found on this PC. Would you like SharpExplorer to download a local copy (~80 MB) to enable video thumbnails and preview screenshots?\n\nYou won't be asked again — a Download button will stay available in the Preview Pane when a video is selected.",
+            confirmLabel: "Download FFmpeg",
+            isDanger: false);
+
+        if (accept)
+            await DownloadAndInstallFfmpegFromUiAsync();
+    }
+
+    private async Task DownloadAndInstallFfmpegFromUiAsync(Action<string>? onStatus = null)
+    {
+        if (_ffmpegDownloadInFlight) return;
+        _ffmpegDownloadInFlight = true;
+        try
+        {
+            var progress = new Progress<string>(msg =>
+            {
+                StatusMessage.Text = msg;
+                onStatus?.Invoke(msg);
+            });
+            var (ok, message) = await VideoPreviewService.DownloadAndInstallFfmpegAsync(progress);
+            StatusMessage.Text = message;
+            onStatus?.Invoke(message);
+            if (ok)
+            {
+                _videoPreview.RefreshToolPaths();
+                Canvas.InvalidateVisual();
+                if (_dualPaneOpen) SecondaryCanvas.InvalidateVisual();
+                if (_previewPaneOpen) UpdatePreviewPane();
+            }
+        }
+        finally
+        {
+            _ffmpegDownloadInFlight = false;
+        }
+    }
+
+    private void ShowFfmpegMissingInPreviewPane(string videoName)
+    {
+        PreviewPaneStageBorder.IsVisible = false;
+        PreviewPaneVideoScroll.IsVisible = true;
+        PreviewPaneVideoHost.Children.Clear();
+        PreviewPaneVideoHost.ColumnDefinitions = new ColumnDefinitions("*");
+        PreviewPaneVideoHost.RowDefinitions = new RowDefinitions("Auto");
+        PreviewPaneIcon.Data = Geometry.Parse(LucideIcon.Video);
+        PreviewPaneIcon.Stroke = new SolidColorBrush(Color.Parse(_isDark ? "#A78BFA" : "#7C3AED"));
+
+        var statusLabel = new TextBlock
+        {
+            Text = "FFmpeg is not installed on this PC.",
+            FontSize = 11.8,
+            Foreground = AppDialogs.ResolveThemeBrush("SeMuted", this),
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        var dlBtn = new Button
+        {
+            Content = _ffmpegDownloadInFlight ? "Downloading…" : "Download FFmpeg",
+            IsEnabled = !_ffmpegDownloadInFlight,
+            Padding = new Thickness(14, 6),
+            CornerRadius = new CornerRadius(6),
+            Background = AppDialogs.ResolveThemeBrush("SeAccent", this),
+            Foreground = Brushes.White,
+            FontSize = 11.8,
+            HorizontalAlignment = HorizontalAlignment.Center
+        };
+        dlBtn.Click += async (_, _) =>
+        {
+            dlBtn.IsEnabled = false;
+            dlBtn.Content = "Downloading…";
+            await DownloadAndInstallFfmpegFromUiAsync(msg => statusLabel.Text = msg);
+            if (!_videoPreview.IsAvailable)
+            {
+                dlBtn.IsEnabled = true;
+                dlBtn.Content = "Download FFmpeg";
+            }
+        };
+
+        var card = new Border
+        {
+            Background = AppDialogs.ResolveThemeBrush("SeSurface2", this),
+            BorderBrush = AppDialogs.ResolveThemeBrush("SeBorder", this),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(16, 14),
+            Margin = new Thickness(0, 8, 0, 0),
+            Child = new StackPanel
+            {
+                Spacing = 8,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                Children =
+                {
+                    new TextBlock
+                    {
+                        Text = "Video preview unavailable",
+                        FontSize = 13,
+                        FontWeight = FontWeight.SemiBold,
+                        Foreground = AppDialogs.ResolveThemeBrush("SeText", this),
+                        HorizontalAlignment = HorizontalAlignment.Center
+                    },
+                    new TextBlock
+                    {
+                        Text = "Download FFmpeg once (~80 MB) to enable video thumbnails and screenshot previews.",
+                        FontSize = 11.3,
+                        Foreground = AppDialogs.ResolveThemeBrush("SeMuted", this),
+                        TextWrapping = TextWrapping.Wrap,
+                        TextAlignment = TextAlignment.Center
+                    },
+                    dlBtn,
+                    statusLabel
+                }
+            }
+        };
+        PreviewPaneVideoHost.Children.Add(card);
+    }
+
     private void ShowPreviewPlaceholder(string title, string subtitle, string message, bool isDirectory = false, IEnumerable<(string Label, string Value, bool Mono)>? meta = null)
     {
         DisposePreviewPaneBitmap();
@@ -8734,7 +8866,8 @@ public sealed partial class MainWindow : Window
         {
             if (!_videoPreview.IsAvailable)
             {
-                ShowPreviewPlaceholder(name, subtitle, "Install FFmpeg to enable video screenshot previews.", isDirectory: false, meta);
+                ShowPreviewPlaceholder(name, subtitle, "", isDirectory: false, meta);
+                ShowFfmpegMissingInPreviewPane(name);
                 return;
             }
 

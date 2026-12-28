@@ -1,5 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
+using System.Net.Http;
 using SharpExplorer.Core.Cache;
 
 namespace SharpExplorer.App.Services;
@@ -11,15 +13,105 @@ namespace SharpExplorer.App.Services;
 public sealed class VideoPreviewService : IDisposable
 {
     public const int FrameWidthPx = 640;
+    private const string WindowsFfmpegDownloadUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 
-    private readonly string? _ffmpegPath;
-    private readonly string? _ffprobePath;
+    private string? _ffmpegPath;
+    private string? _ffprobePath;
     private readonly ThumbnailCache _cache;
     public double GridThumbnailSeekSeconds { get; set; } = VideoPreviewHelper.GridThumbnailSeekSeconds;
     private readonly SemaphoreSlim _frameLimiter = new(2);
     private bool _disposed;
 
     public string? DiskCacheDirectory { get; }
+
+    public static string LocalFfmpegDirectory
+        => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "SharpExplorer", "ffmpeg");
+
+    public void RefreshToolPaths()
+    {
+        _ffmpegPath = ResolveToolPath("ffmpeg");
+        _ffprobePath = ResolveToolPath("ffprobe");
+    }
+
+    public static async Task<(bool Succeeded, string Message)> DownloadAndInstallFfmpegAsync(
+        IProgress<string>? progress = null,
+        CancellationToken ct = default)
+    {
+        if (!OperatingSystem.IsWindows())
+            return (false, "Automatic FFmpeg download is currently supported on Windows only. Please install ffmpeg via your package manager.");
+
+        string targetDir = LocalFfmpegDirectory;
+        string tempZip = Path.Combine(targetDir, $"ffmpeg-download-{Environment.ProcessId}.zip");
+        try
+        {
+            Directory.CreateDirectory(targetDir);
+            progress?.Report("Downloading FFmpeg…");
+
+            using var http = new HttpClient { Timeout = TimeSpan.FromMinutes(10) };
+            using var resp = await http.GetAsync(WindowsFfmpegDownloadUrl, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            resp.EnsureSuccessStatusCode();
+
+            long total = resp.Content.Headers.ContentLength ?? -1;
+            long received = 0;
+            int lastPct = -1;
+
+            await using (var src = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false))
+            await using (var dst = new FileStream(tempZip, FileMode.Create, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            {
+                var buf = new byte[81920];
+                int read;
+                while ((read = await src.ReadAsync(buf, ct).ConfigureAwait(false)) > 0)
+                {
+                    await dst.WriteAsync(buf.AsMemory(0, read), ct).ConfigureAwait(false);
+                    received += read;
+                    if (total > 0)
+                    {
+                        int pct = (int)(received * 100 / total);
+                        if (pct != lastPct && pct % 2 == 0)
+                        {
+                            lastPct = pct;
+                            progress?.Report($"Downloading FFmpeg… {pct}%");
+                        }
+                    }
+                }
+            }
+
+            progress?.Report("Extracting FFmpeg…");
+            bool gotFfmpeg = false;
+            using (var zip = ZipFile.OpenRead(tempZip))
+            {
+                foreach (var entry in zip.Entries)
+                {
+                    string fileName = Path.GetFileName(entry.FullName);
+                    if (!fileName.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase)
+                        && !fileName.Equals("ffprobe.exe", StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string outPath = Path.Combine(targetDir, fileName);
+                    entry.ExtractToFile(outPath, overwrite: true);
+                    if (fileName.Equals("ffmpeg.exe", StringComparison.OrdinalIgnoreCase))
+                        gotFfmpeg = true;
+                }
+            }
+
+            if (!gotFfmpeg)
+                return (false, "Downloaded archive did not contain ffmpeg.exe.");
+
+            return (true, "FFmpeg installed successfully.");
+        }
+        catch (OperationCanceledException)
+        {
+            return (false, "FFmpeg download cancelled.");
+        }
+        catch (Exception ex)
+        {
+            return (false, $"FFmpeg download failed: {ex.Message}");
+        }
+        finally
+        {
+            try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
+        }
+    }
 
     public VideoPreviewService()
     {
@@ -285,7 +377,16 @@ public sealed class VideoPreviewService : IDisposable
         if (!OperatingSystem.IsWindows())
             return null;
 
-        // 2. Check WinGet Gyan.FFmpeg packages folder
+        // 2. Check SharpExplorer's local downloaded FFmpeg folder
+        try
+        {
+            string localTool = Path.Combine(LocalFfmpegDirectory, exeName);
+            if (File.Exists(localTool))
+                return localTool;
+        }
+        catch { }
+
+        // 3. Check WinGet Gyan.FFmpeg packages folder
         try
         {
             string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
