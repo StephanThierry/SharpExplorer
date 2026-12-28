@@ -49,6 +49,7 @@ public sealed class SortSpec
 
     public SortColumn Primary { get; set; } = new(SortKey.Name, false);
     public FolderOrder FolderOrder { get; set; } = FolderOrder.FoldersFirst;
+    public bool MixFoldersWhenSortingBySize { get; set; }
     private readonly SortColumn[] _secondary = new SortColumn[MaxSecondaryColumns];
     public int SecondaryCount { get; private set; }
 
@@ -633,7 +634,9 @@ public sealed class FolderCatalog
             ref readonly var ea = ref catalog._entries[a];
             ref readonly var eb = ref catalog._entries[b];
 
-            if (_spec.FolderOrder != FolderOrder.Mixed && ea.IsDirectory != eb.IsDirectory)
+            bool effectiveMixed = _spec.FolderOrder == FolderOrder.Mixed
+                || (_spec.MixFoldersWhenSortingBySize && _spec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent);
+            if (!effectiveMixed && ea.IsDirectory != eb.IsDirectory)
             {
                 bool aFirst = _spec.FolderOrder == FolderOrder.FoldersFirst ? ea.IsDirectory : !ea.IsDirectory;
                 return aFirst ? -1 : 1;

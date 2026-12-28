@@ -117,6 +117,10 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _sizeScanCts;
     private FolderSizeNode? _sizeScanRoot;
     private readonly Dictionary<string, FolderSizeNode> _sizeNodeCache = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (FolderSizeNode Root, CancellationTokenSource Cts, Stopwatch Sw)> _activeSizeScans = new(StringComparer.OrdinalIgnoreCase);
+    private readonly List<(Border B1, Border B2, Border B3)> _tabScanBars = [];
+    private DispatcherTimer? _tabScanAnimTimer;
+    private double _tabScanAnimPhase;
     private DispatcherTimer? _sizeScanTimer;
     private DispatcherTimer? _watcherSizeRescanTimer;
     private string _watcherSizeRescanPath = "";
@@ -3657,9 +3661,41 @@ public sealed partial class MainWindow : Window
         BindActiveTab();
     }
 
+    private void EnsureTabScanAnimTimer()
+    {
+        if (_tabScanBars.Count == 0)
+        {
+            _tabScanAnimTimer?.Stop();
+            return;
+        }
+        if (_tabScanAnimTimer is null)
+        {
+            _tabScanAnimTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(90) };
+            _tabScanAnimTimer.Tick += (_, _) =>
+            {
+                if (_tabScanBars.Count == 0)
+                {
+                    _tabScanAnimTimer?.Stop();
+                    return;
+                }
+                _tabScanAnimPhase += 0.55;
+                for (int i = 0; i < _tabScanBars.Count; i++)
+                {
+                    var (b1, b2, b3) = _tabScanBars[i];
+                    b1.Height = 3.5 + (Math.Sin(_tabScanAnimPhase) + 1.0) * 3.8;
+                    b2.Height = 3.5 + (Math.Sin(_tabScanAnimPhase + 2.1) + 1.0) * 3.8;
+                    b3.Height = 3.5 + (Math.Sin(_tabScanAnimPhase + 4.2) + 1.0) * 3.8;
+                }
+            };
+        }
+        if (!_tabScanAnimTimer.IsEnabled)
+            _tabScanAnimTimer.Start();
+    }
+
     private void RenderTabs()
     {
         TabsHost.Children.Clear();
+        _tabScanBars.Clear();
         var activeBg = new SolidColorBrush(Color.Parse(_isDark ? "#161B22" : "#FFFFFF"));
         var inactiveBg = new SolidColorBrush(Color.Parse(_isDark ? "#121720" : "#D8E1EC"));
         var activeBorder = new SolidColorBrush(Color.Parse(_isDark ? "#2C3542" : "#CBD5E1"));
@@ -3691,12 +3727,19 @@ public sealed partial class MainWindow : Window
             int idx = i;
             bool active = i == _activeTabIndex;
 
-            var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto") };
+            var inner = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,8,*,Auto,Auto") };
             var tabFolder = LucideIcon.Create(LucideIcon.Folder, 14, folderBrush);
             tabFolder.Opacity = active ? 1.0 : 0.82;
             inner.Children.Add(tabFolder);
 
             var tabItem = _tabs[i];
+            bool isTabSizeScanning = false;
+            if (_settings.ShowFolderSizeColumns && !string.IsNullOrWhiteSpace(tabItem.Path))
+            {
+                string tKey = NormalizeSizeCacheKey(tabItem.Path);
+                lock (_sizeNodeCache)
+                    isTabSizeScanning = _activeSizeScans.ContainsKey(tKey);
+            }
             bool showSplitTitle = tabItem.DualPaneOpen && tabItem.SecondaryTab is not null && !string.IsNullOrWhiteSpace(tabItem.SecondaryTab.Path);
             string displayTitle = showSplitTitle
                 ? $"{tabItem.Title}  ⇄  {GetTabTitle(tabItem.SecondaryTab!.Path)}"
@@ -3713,6 +3756,26 @@ public sealed partial class MainWindow : Window
             };
             Grid.SetColumn(titleText, 2);
             inner.Children.Add(titleText);
+
+            if (isTabSizeScanning)
+            {
+                var b1 = new Border { Width = 2.2, Height = 6, CornerRadius = new CornerRadius(1), Background = dropAccentBrush, VerticalAlignment = VerticalAlignment.Bottom };
+                var b2 = new Border { Width = 2.2, Height = 10, CornerRadius = new CornerRadius(1), Background = dropAccentBrush, VerticalAlignment = VerticalAlignment.Bottom };
+                var b3 = new Border { Width = 2.2, Height = 5, CornerRadius = new CornerRadius(1), Background = dropAccentBrush, VerticalAlignment = VerticalAlignment.Bottom };
+                _tabScanBars.Add((b1, b2, b3));
+                var barsHost = new StackPanel
+                {
+                    Orientation = Orientation.Horizontal,
+                    Spacing = 1.6,
+                    Height = 12,
+                    Margin = new Thickness(6, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Children = { b1, b2, b3 }
+                };
+                ToolTip.SetTip(barsHost, "Analyzing folder sizes…");
+                Grid.SetColumn(barsHost, 3);
+                inner.Children.Add(barsHost);
+            }
 
             if (_tabs.Count > 1)
             {
@@ -3731,7 +3794,7 @@ public sealed partial class MainWindow : Window
                     e.Handled = true;
                     CloseTab(idx);
                 };
-                Grid.SetColumn(closeIcon, 3);
+                Grid.SetColumn(closeIcon, 4);
                 inner.Children.Add(closeIcon);
             }
 
@@ -3900,6 +3963,7 @@ public sealed partial class MainWindow : Window
             tabSlot.Children.Add(rightDropLine);
             TabsHost.Children.Add(tabSlot);
         }
+        EnsureTabScanAnimTimer();
     }
 
     private void BuildQuickAccess()
@@ -5368,6 +5432,7 @@ public sealed partial class MainWindow : Window
         bool needsInitialLoad = !_demoMode && !tab.HasLoaded && !tab.IsLoading && !string.IsNullOrWhiteSpace(tab.Path);
         if (needsInitialLoad)
             tab.IsLoading = true;
+        tab.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
         Canvas.IsLoading = tab.IsLoading;
         Canvas.ErrorMessage = tab.ErrorMessage;
         Canvas.CurrentDirectory = tab.Path;
@@ -8294,10 +8359,22 @@ public sealed partial class MainWindow : Window
         _settings.ShowFolderSizeColumns = !_settings.ShowFolderSizeColumns;
         Canvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
         SecondaryCanvas.ShowFolderSizeColumns = _settings.ShowFolderSizeColumns;
+        for (int ti = 0; ti < _tabs.Count; ti++)
+        {
+            _tabs[ti].SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
+            if (_tabs[ti].SecondaryTab is { } st)
+                st.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
+        }
         if (_settings.ShowFolderSizeColumns && Canvas.ViewMode != ViewMode.Details)
             SetViewSelection(ViewMode.Details);
         if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
         UpdateToolbarIcons();
+        if (ActiveTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
+        {
+            ActiveTab.Catalog.Sort(ActiveTab.SortSpec);
+            ActiveTab.Catalog.ApplyFilter(ActiveTab.Filter, recompile: false);
+            Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        }
         if (_settings.ShowFolderSizeColumns)
         {
             StartIntegratedSizeScan(ActiveTab.Path);
@@ -9250,12 +9327,16 @@ public sealed partial class MainWindow : Window
 
     private void StopIntegratedSizeScan()
     {
-        _sizeScanTimer?.Stop();
-        _sizeScanCts?.Cancel();
-        _sizeScanCts?.Dispose();
-        _sizeScanCts = null;
-        _sizeScanRoot = null;
-        _sizeScanPath = "";
+        DetachActiveSizeView();
+        lock (_sizeNodeCache)
+        {
+            foreach (var kv in _activeSizeScans)
+            {
+                try { kv.Value.Cts.Cancel(); kv.Value.Cts.Dispose(); } catch { }
+            }
+            _activeSizeScans.Clear();
+        }
+        RenderTabs();
     }
 
     private static string NormalizeSizeCacheKey(string path) => path.Replace('/', '\\').TrimEnd('\\');
@@ -9305,6 +9386,7 @@ public sealed partial class MainWindow : Window
         }
 
         ActiveTab.Catalog.ApplyFolderSizes(sizeMap);
+        ActiveTab.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
         if (ActiveTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
         {
             ActiveTab.Catalog.Sort(ActiveTab.SortSpec);
@@ -9325,7 +9407,19 @@ public sealed partial class MainWindow : Window
             string? cur = path;
             while (!string.IsNullOrWhiteSpace(cur))
             {
-                _sizeNodeCache.Remove(NormalizeSizeCacheKey(cur));
+                string key = NormalizeSizeCacheKey(cur);
+                _sizeNodeCache.Remove(key);
+                if (_activeSizeScans.Remove(key, out var active))
+                {
+                    try { active.Cts.Cancel(); active.Cts.Dispose(); } catch { }
+                    if (ReferenceEquals(_sizeScanRoot, active.Root))
+                    {
+                        _sizeScanTimer?.Stop();
+                        _sizeScanRoot = null;
+                        _sizeScanCts = null;
+                        _sizeScanPath = "";
+                    }
+                }
                 string? parent = null;
                 try { parent = Path.GetDirectoryName(cur.TrimEnd('\\', '/')); } catch { }
                 if (string.IsNullOrEmpty(parent) || string.Equals(parent, cur, StringComparison.OrdinalIgnoreCase))
@@ -9360,30 +9454,59 @@ public sealed partial class MainWindow : Window
             StartIntegratedSizeScan(path);
     }
 
+    private void DetachActiveSizeView()
+    {
+        _sizeScanTimer?.Stop();
+        _sizeScanRoot = null;
+        _sizeScanCts = null;
+        _sizeScanPath = "";
+    }
+
     private void StartIntegratedSizeScan(string dirPath)
     {
-        StopIntegratedSizeScan();
+        // Detach the UI timer from the previously viewed tab WITHOUT cancelling its background scan,
+        // so opening a new tab or switching tabs never resets in-flight folder size calculations.
+        DetachActiveSizeView();
         if (!_settings.ShowFolderSizeColumns || _demoMode || string.IsNullOrWhiteSpace(dirPath))
         {
             Canvas.SetFolderSizes(null, 0);
             return;
         }
 
+        string key = NormalizeSizeCacheKey(dirPath);
         lock (_sizeNodeCache)
         {
-            if (_sizeNodeCache.TryGetValue(NormalizeSizeCacheKey(dirPath), out var cached) && !cached.IsScanning)
+            if (_sizeNodeCache.TryGetValue(key, out var cached) && !cached.IsScanning)
             {
                 ApplyCachedFolderSizeNode(cached);
+                return;
+            }
+
+            if (_activeSizeScans.TryGetValue(key, out var existing) && !existing.Cts.IsCancellationRequested)
+            {
+                _sizeScanRoot = existing.Root;
+                _sizeScanPath = dirPath;
+                _sizeScanCts = existing.Cts;
+                PushIntegratedSizeSnapshot(isFinal: false);
+                _sizeScanTimer ??= new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(140) };
+                _sizeScanTimer.Tick -= OnSizeScanTick;
+                _sizeScanTimer.Tick += OnSizeScanTick;
+                _sizeScanTimer.Start();
                 return;
             }
         }
 
         var root = FolderSizeScanner.CreateRoot(dirPath);
+        var cts = new CancellationTokenSource();
+        var sw = Stopwatch.StartNew();
         _sizeScanRoot = root;
         _sizeScanPath = dirPath;
-        _sizeScanCts = new CancellationTokenSource();
-        var ct = _sizeScanCts.Token;
+        _sizeScanCts = cts;
         _sizeScanSw.Restart();
+        var ct = cts.Token;
+        lock (_sizeNodeCache)
+            _activeSizeScans[key] = (root, cts, sw);
+        RenderTabs();
 
         // Seed instant hourglass overlays for every visible folder so feedback is immediate
         var seed = new Dictionary<string, FolderSizeOverlay>(StringComparer.OrdinalIgnoreCase);
@@ -9406,15 +9529,37 @@ public sealed partial class MainWindow : Window
 
         _ = Task.Run(async () =>
         {
-            await FolderSizeScanner.ScanAsync(root, ct).ConfigureAwait(false);
-            if (ct.IsCancellationRequested) return;
-            await Dispatcher.UIThread.InvokeAsync(() =>
+            try
             {
-                if (ct.IsCancellationRequested || !ReferenceEquals(_sizeScanRoot, root)) return;
-                _sizeScanTimer?.Stop();
-                _sizeScanSw.Stop();
-                PushIntegratedSizeSnapshot(isFinal: true);
-            });
+                await FolderSizeScanner.ScanAsync(root, ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested) return;
+                sw.Stop();
+                CacheFolderSizeTree(root);
+                await Dispatcher.UIThread.InvokeAsync(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    if (ReferenceEquals(_sizeScanRoot, root))
+                    {
+                        _sizeScanTimer?.Stop();
+                        _sizeScanSw.Stop();
+                        PushIntegratedSizeSnapshot(isFinal: true);
+                    }
+                });
+            }
+            finally
+            {
+                bool removed = false;
+                lock (_sizeNodeCache)
+                {
+                    if (_activeSizeScans.TryGetValue(key, out var cur) && ReferenceEquals(cur.Root, root))
+                    {
+                        _activeSizeScans.Remove(key);
+                        removed = true;
+                    }
+                }
+                if (removed)
+                    Dispatcher.UIThread.Post(RenderTabs);
+            }
         });
     }
 
@@ -9447,6 +9592,7 @@ public sealed partial class MainWindow : Window
         }
 
         ActiveTab.Catalog.ApplyFolderSizes(sizeMap);
+        ActiveTab.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
         if (ActiveTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
         {
             ActiveTab.Catalog.Sort(ActiveTab.SortSpec);
@@ -9490,6 +9636,7 @@ public sealed partial class MainWindow : Window
         }
 
         _secondaryTab.Catalog.ApplyFolderSizes(sizeMap);
+        _secondaryTab.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
         if (_secondaryTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
         {
             _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);
@@ -9590,6 +9737,7 @@ public sealed partial class MainWindow : Window
         }
 
         _secondaryTab.Catalog.ApplyFolderSizes(sizeMap);
+        _secondaryTab.SortSpec.MixFoldersWhenSortingBySize = _settings.ShowFolderSizeColumns;
         if (_secondaryTab.SortSpec.Primary.Key is SortKey.Size or SortKey.Allocated or SortKey.Percent)
         {
             _secondaryTab.Catalog.Sort(_secondaryTab.SortSpec);

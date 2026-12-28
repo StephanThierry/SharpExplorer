@@ -135,7 +135,7 @@
         <!-- Action Icons: Folder Size Columns, Dual Pane, Preview Pane, Bulk Rename, Theme, Settings -->
         <StackPanel Grid.Column="4" Orientation="Horizontal" Spacing="2" Margin="8,0,0,0" VerticalAlignment="Center">
           <Border Width="1" Height="18" Background="{DynamicResource SeBorder}" Margin="0,0,6,0" />
-          <Button x:Name="GroupByButton" Classes="icon-btn" Width="30" Height="30" Padding="0" ToolTip.Tip="Group By (12 modes) — Ctrl+Shift+G to collapse/expand all">
+          <Button x:Name="GroupByButton" Classes="icon-btn" Width="30" Height="30" Padding="0" ToolTip.Tip="Group By — Ctrl+Shift+G to collapse/expand all">
             <Viewbox Width="16" Height="16" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M12 3L3 8L12 13L21 8ZM3 12.5L12 17.5L21 12.5M3 16.5L12 21.5L21 16.5" Stroke="{DynamicResource SeText}" StrokeThickness="1.6" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
           </Button>
           <Button x:Name="FolderSizeToggleButton" Classes="icon-btn" Width="30" Height="30" Padding="0" ToolTip.Tip="Toggle Integrated Folder Size Columns (Size, Allocated, % of Parent) — switches to Details view">
