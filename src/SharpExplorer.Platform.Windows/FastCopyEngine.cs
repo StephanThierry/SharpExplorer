@@ -20,7 +20,10 @@ public sealed record CopyExecutionProgress(
     long BytesTotal,
     int FilesDone,
     int FilesTotal,
-    string CurrentItem);
+    string CurrentItem,
+    long CurrentFileBytesDone = 0,
+    long CurrentFileBytesTotal = 0,
+    long CurrentFileElapsedMs = 0);
 
 public sealed record CopyExecutionResult(
     bool Succeeded,
@@ -244,6 +247,8 @@ public sealed class FastCopyEngine
                     }
                     else
                     {
+                        long fileBytesDone = 0;
+                        long fileStartTick = Environment.TickCount64;
                         CopyAtomicWithVerify(
                             job.SourcePath,
                             finalDst,
@@ -253,12 +258,13 @@ public sealed class FastCopyEngine
                             isPaused,
                             b =>
                             {
+                                fileBytesDone += b;
                                 long total = Interlocked.Add(ref bytesDone, b);
                                 long now = Environment.TickCount64;
                                 long prev = Interlocked.Read(ref lastProgressTick);
                                 if (onProgress is not null && now - prev >= 50 && Interlocked.CompareExchange(ref lastProgressTick, now, prev) == prev)
                                 {
-                                    onProgress(new CopyExecutionProgress(total, plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath)));
+                                    onProgress(new CopyExecutionProgress(total, plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath), fileBytesDone, job.SizeBytes, now - fileStartTick));
                                 }
                             },
                             cancellationToken);
@@ -270,7 +276,7 @@ public sealed class FastCopyEngine
                     completed.Add((job.SourcePath, finalDst));
                     journal?.MarkCompleted(job.SourcePath);
                     int fd = Interlocked.Increment(ref filesDone);
-                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath)));
+                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath), job.SizeBytes, job.SizeBytes, 0));
                 }
                 catch (OperationCanceledException)
                 {

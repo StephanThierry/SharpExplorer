@@ -49,6 +49,9 @@ public sealed class TrackedOperation
     public bool IsPermanentDelete { get; set; }
     public double BytesPerSecond { get; set; }
     public string? CurrentItem { get; set; }
+    public long CurrentFileBytesDone { get; set; }
+    public long CurrentFileBytesTotal { get; set; }
+    public long CurrentFileElapsedMs { get; set; }
     public string? ErrorMessage { get; set; }
     public IReadOnlyList<string> FailedItems { get; set; } = [];
     public DateTimeOffset CreatedUtc { get; }

@@ -1877,61 +1877,131 @@ public sealed class FileCanvas : Control
         Pen borderPen,
         bool isDark)
     {
-        double tabW = Math.Clamp(stageRect.Width * 0.36, 48, 86);
-        double tabH = 8.5;
-        var tabBrush = new SolidColorBrush(isDark ? Color.FromArgb(205, 245, 158, 11) : Color.FromArgb(220, 217, 119, 6));
-        context.DrawRectangle(tabBrush, null, new Rect(stageRect.X + 2, stageRect.Y + 1, tabW, tabH + 4), 4, 4);
+        // Designed for 3.5x (up to 16 crisp overlapping photos in a 4x4 mosaic),
+        // gracefully scaling down to 3x3 (9), 3x2 (6), or 2x2 (4) on smaller tiles.
+        var outerRect = new Rect(
+            stageRect.X + 1.0,
+            stageRect.Y + 1.0,
+            Math.Max(16, stageRect.Width - 2.0),
+            Math.Max(16, stageRect.Height - 2.0));
 
-        var bodyRect = new Rect(
-            stageRect.X + 1,
-            stageRect.Y + 6.5,
-            Math.Max(16, stageRect.Width - 2),
-            Math.Max(16, stageRect.Height - 7.5));
-        var frameBg = new SolidColorBrush(isDark ? Color.Parse("#141922") : Color.Parse("#E2E8F0"));
-        var framePen = new Pen(new SolidColorBrush(isDark ? Color.FromArgb(150, 245, 158, 11) : Color.FromArgb(165, 217, 119, 6)), 1.25);
-        context.DrawRectangle(frameBg, framePen, bodyRect, 6, 6);
+        int available = preview.Bitmaps.Length;
+        int maxForTile = outerRect.Width >= 460 ? 16
+            : outerRect.Width >= 300 ? 9
+            : outerRect.Width >= 195 ? 6
+            : 4;
+        int count = Math.Min(available, maxForTile);
 
-        var inner = bodyRect.Deflate(3.0);
-        var cells = FolderGalleryLayout.ComputeCellRects(
-            preview.Bitmaps.Length,
-            inner.X,
-            inner.Y,
-            inner.Width,
-            inner.Height,
-            gap: 2.5);
+        var cardShadow = new SolidColorBrush(Color.FromArgb(isDark ? (byte)110 : (byte)48, 0, 0, 0));
+        var cardFramePen = new Pen(new SolidColorBrush(isDark ? Color.FromArgb(140, 255, 255, 255) : Color.FromArgb(225, 255, 255, 255)), 1.4);
+        var cellBg = new SolidColorBrush(isDark ? Color.Parse("#0F141B") : Color.Parse("#1E242E"));
 
-        for (int idx = 0; idx < cells.Length; idx++)
+        var rects = new Rect[count];
+        double pad = 6.0;
+        double usableW = Math.Max(20, outerRect.Width - pad * 2.0);
+        double usableH = Math.Max(20, outerRect.Height - pad * 2.0);
+        const double maxNativeW = 180.0;
+        const double maxNativeH = 135.0;
+
+        if (count == 1)
+        {
+            double cw = Math.Min(usableW * 0.80, Math.Min(maxNativeW, Math.Max(40, preview.Bitmaps[0].PixelSize.Width)));
+            double ch = Math.Min(usableH * 0.82, Math.Min(maxNativeH, Math.Max(32, preview.Bitmaps[0].PixelSize.Height)));
+            rects[0] = new Rect(outerRect.Center.X - cw / 2.0, outerRect.Center.Y - ch / 2.0, cw, ch);
+        }
+        else if (count == 2)
+        {
+            double cw = Math.Min(usableW * 0.62, maxNativeW);
+            double ch = Math.Min(usableH * 0.68, maxNativeH);
+            double stepX = cw * 0.62;
+            double stepY = ch * 0.42;
+            double startX = outerRect.Center.X - (cw + stepX) / 2.0;
+            double startY = outerRect.Center.Y - (ch + stepY) / 2.0;
+            rects[0] = new Rect(startX, startY, cw, ch);
+            rects[1] = new Rect(startX + stepX, startY + stepY, cw, ch);
+        }
+        else if (count == 3)
+        {
+            double cw = Math.Min(usableW * 0.56, maxNativeW);
+            double ch = Math.Min(usableH * 0.60, maxNativeH);
+            double stepX = cw * 0.68;
+            double stepY = ch * 0.52;
+            double startX = outerRect.Center.X - (cw + stepX) / 2.0;
+            double startY = outerRect.Center.Y - (ch + stepY) / 2.0;
+            rects[0] = new Rect(startX, startY, cw, ch);
+            rects[1] = new Rect(startX + stepX, startY + stepY * 0.25, cw, ch);
+            rects[2] = new Rect(outerRect.Center.X - cw / 2.0, startY + stepY, cw, ch);
+        }
+        else
+        {
+            // Grid-adaptive overlapping stack: 2x2 (4), 3x2 (5-6), 3x3 (7-9), 4x4 (10-16)
+            int cols = count >= 10 ? 4 : (count >= 5 ? 3 : 2);
+            int rows = (int)Math.Ceiling((double)count / cols);
+            double stepFracX = cols >= 4 ? 0.86 : 0.82;
+            double stepFracY = rows >= 4 ? 0.82 : 0.78;
+            double maxCwForCols = usableW / (1.0 + (cols - 1) * stepFracX);
+            double maxChForRows = usableH / (1.0 + (rows - 1) * stepFracY);
+            double cw = Math.Min(maxCwForCols, maxNativeW);
+            double ch = Math.Min(maxChForRows, Math.Min(maxNativeH, cw * 0.75));
+            cw = Math.Min(cw, ch / 0.75);
+
+            double stepX = cw * stepFracX;
+            double stepY = ch * stepFracY;
+            double clusterH = ch + (rows - 1) * stepY;
+            double startY = outerRect.Center.Y - clusterH / 2.0;
+
+            int idxPlaced = 0;
+            for (int r = 0; r < rows && idxPlaced < count; r++)
+            {
+                int inRow = Math.Min(cols, count - idxPlaced);
+                double rowW = cw + (inRow - 1) * stepX;
+                double rowStartX = outerRect.Center.X - rowW / 2.0;
+                double y = startY + r * stepY;
+                for (int c = 0; c < inRow; c++)
+                {
+                    double yJitter = ((r + c) % 2 == 1) ? 2.5 : -1.5;
+                    rects[idxPlaced++] = new Rect(rowStartX + c * stepX, y + yJitter, cw, ch);
+                }
+            }
+        }
+
+        for (int idx = 0; idx < count; idx++)
         {
             var bmp = preview.Bitmaps[idx];
             if (bmp.PixelSize.Width <= 0 || bmp.PixelSize.Height <= 0)
                 continue;
 
-            var cellRect = new Rect(cells[idx].X, cells[idx].Y, cells[idx].Width, cells[idx].Height);
+            var cellRect = rects[idx];
+            // Soft drop shadow for clean overlapping depth
+            context.DrawRectangle(cardShadow, null, new Rect(cellRect.X + 1.5, cellRect.Y + 2.5, cellRect.Width, cellRect.Height), 5.0, 5.0);
+
             var crop = FolderGalleryLayout.ComputeCenterCropSourceRect(
                 bmp.PixelSize.Width,
                 bmp.PixelSize.Height,
                 cellRect.Width,
                 cellRect.Height);
 
-            using (context.PushClip(new RoundedRect(cellRect, 3.5)))
+            using (context.PushClip(new RoundedRect(cellRect, 4.5)))
             {
+                context.FillRectangle(cellBg, cellRect);
                 context.DrawImage(bmp, new Rect(crop.X, crop.Y, crop.Width, crop.Height), cellRect);
             }
+            context.DrawRectangle(null, cardFramePen, cellRect, 4.5, 4.5);
 
             if (idx < preview.IsVideo.Length && preview.IsVideo[idx])
             {
-                double radius = Math.Clamp(Math.Min(cellRect.Width, cellRect.Height) * 0.18, 7.0, 14.0);
+                double radius = Math.Clamp(Math.Min(cellRect.Width, cellRect.Height) * 0.16, 6.0, 11.0);
                 double cx = cellRect.Center.X;
                 double cy = cellRect.Center.Y;
                 context.DrawEllipse(
-                    new SolidColorBrush(Color.FromArgb(185, 11, 16, 24)),
-                    new Pen(new SolidColorBrush(Color.FromArgb(215, 255, 255, 255)), 1.1),
+                    new SolidColorBrush(Color.FromArgb(175, 15, 23, 42)),
+                    new Pen(new SolidColorBrush(Color.FromArgb(190, 255, 255, 255)), 1.0),
                     new Point(cx, cy),
                     radius,
                     radius);
-                double triH = radius * 0.85;
-                double triW = triH * 0.86;
-                double ox = radius * 0.10;
+                double triH = radius * 0.80;
+                double triW = triH * 0.84;
+                double ox = radius * 0.11;
                 var tri = new StreamGeometry();
                 using (var g = tri.Open())
                 {
@@ -1944,7 +2014,19 @@ public sealed class FileCanvas : Control
             }
         }
 
-        int overflow = preview.TotalMediaCount - preview.Bitmaps.Length;
+        // Crisp translucent folder badge in top-left corner (matching the bottom-right +N pill style)
+        var badgeRect = new Rect(outerRect.X + 4, outerRect.Y + 4, 22, 18);
+        context.DrawRectangle(
+            new SolidColorBrush(Color.FromArgb(190, 11, 16, 24)),
+            new Pen(new SolidColorBrush(Color.FromArgb(110, 255, 255, 255)), 0.8),
+            badgeRect,
+            5,
+            5);
+        DrawFolderIcon(context, badgeRect.Center.X, badgeRect.Center.Y, 12.0, folderBrush, isDark: true);
+
+        var inner = outerRect;
+
+        int overflow = preview.TotalMediaCount - count;
         if (overflow > 0)
         {
             string label = $"+{overflow}{(preview.HasMore ? "+" : "")}";

@@ -543,9 +543,9 @@ public sealed class ThumbnailService : IDisposable
                 }
 
                 totalMediaCount++;
-                if ((isImage || isSvg) && imageCandidates.Count < 4)
+                if ((isImage || isSvg) && imageCandidates.Count < 16)
                     imageCandidates.Add(new FolderCandidate(filePath, fi.LastWriteTimeUtc.Ticks, isSvg, IsVideo: false));
-                else if (isVideo && videoCandidates.Count < 4)
+                else if (isVideo && videoCandidates.Count < 16)
                     videoCandidates.Add(new FolderCandidate(filePath, fi.LastWriteTimeUtc.Ticks, IsSvg: false, IsVideo: true));
             }
         }
@@ -577,12 +577,12 @@ public sealed class ThumbnailService : IDisposable
         if (ct.IsCancellationRequested)
             return;
 
-        List<FolderCandidate> picks = new(4);
-        for (int i = 0; i < imageCandidates.Count && picks.Count < 4; i++)
+        List<FolderCandidate> picks = new(16);
+        for (int i = 0; i < imageCandidates.Count && picks.Count < 16; i++)
             picks.Add(imageCandidates[i]);
         if (_videoPreview is { IsAvailable: true })
         {
-            for (int i = 0; i < videoCandidates.Count && picks.Count < 4; i++)
+            for (int i = 0; i < videoCandidates.Count && picks.Count < 16; i++)
                 picks.Add(videoCandidates[i]);
         }
 

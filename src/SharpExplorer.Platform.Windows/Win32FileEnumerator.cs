@@ -14,7 +14,7 @@ namespace SharpExplorer.Platform.Windows;
 public sealed partial class Win32FileEnumerator : IFileEnumerator
 {
     private const int BatchSize = 256;
-    private const int SmbProbeTimeoutMs = 2000;
+    private const int SmbProbeTimeoutMs = 5000;
 
     private static readonly nint InvalidHandleValue = new(-1);
 

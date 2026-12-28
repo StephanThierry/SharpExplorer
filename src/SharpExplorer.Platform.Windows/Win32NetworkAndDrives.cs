@@ -117,8 +117,8 @@ public readonly record struct DeviceChangeEvent(
 /// </summary>
 public sealed partial class Win32DriveProvider : IDriveProvider
 {
-    private const int NetworkDriveProbeTimeoutMs = 2000;
-    private const int NetworkSmbTcpProbeTimeoutMs = 1500;
+    private const int NetworkDriveProbeTimeoutMs = 5000;
+    private const int NetworkSmbTcpProbeTimeoutMs = 5000;
     private const uint WM_DEVICECHANGE = 0x0219;
     private const uint DBT_DEVNODES_CHANGED = 0x0007;
     private const uint DBT_DEVICEARRIVAL = 0x8000;

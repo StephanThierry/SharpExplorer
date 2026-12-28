@@ -130,7 +130,7 @@ public sealed partial class MainWindow : Window
     private readonly ThumbnailService? _thumbnails;
     private DispatcherTimer? _hoverTimer;
     private DispatcherTimer? _statusCenterTimer;
-    private readonly Dictionary<ulong, (TextBlock PhaseText, TextBlock FileText, ProgressBar Progress)> _statusCardRefs = [];
+    private readonly Dictionary<ulong, (TextBlock PhaseText, TextBlock FileText, ProgressBar Progress, ProgressBar FileProgress)> _statusCardRefs = [];
     private string _lastStatusSignature = "";
     private bool _statusFinishedCollapsed = true;
     private bool _isInitializingQueueUi;
@@ -849,7 +849,7 @@ public sealed partial class MainWindow : Window
                     queuedRef.StatsScanned = true;
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (StatusCenterPanel.IsVisible && !_queueDragInFlight)
+                        if (StatusCenterPanel.IsVisible && !_queueDragInFlight && BuildStatusCenterSignature() != _lastStatusSignature)
                             RenderStatusCenter();
                     });
                 }
@@ -1632,11 +1632,20 @@ public sealed partial class MainWindow : Window
             {
                 refs.PhaseText.Text = BuildRunningSummary(op);
                 bool hasFile = !string.IsNullOrEmpty(op.CurrentItem);
+                bool showFileProgress = hasFile
+                    && op.CurrentFileBytesTotal > 0
+                    && op.CurrentFileElapsedMs >= 1000;
                 refs.FileText.IsVisible = hasFile;
                 if (hasFile)
                 {
-                    refs.FileText.Text = $"File: {op.CurrentItem}";
+                    refs.FileText.Text = FormatCurrentFileText(op, showFileProgress);
                     ToolTip.SetTip(refs.FileText, op.CurrentItem);
+                }
+                refs.FileProgress.IsVisible = showFileProgress;
+                if (showFileProgress)
+                {
+                    refs.FileProgress.Maximum = Math.Max(1, op.CurrentFileBytesTotal);
+                    refs.FileProgress.Value = Math.Clamp(op.CurrentFileBytesDone, 0, Math.Max(1, op.CurrentFileBytesTotal));
                 }
                 bool hasTotal = op.BytesTotal > 0;
                 refs.Progress.IsVisible = hasTotal;
@@ -1706,7 +1715,7 @@ public sealed partial class MainWindow : Window
                     }
                     Dispatcher.UIThread.Post(() =>
                     {
-                        if (StatusCenterPanel.IsVisible && !_queueDragInFlight)
+                        if (StatusCenterPanel.IsVisible && !_queueDragInFlight && BuildStatusCenterSignature() != _lastStatusSignature)
                             RenderStatusCenter();
                     });
                 }
@@ -1913,7 +1922,7 @@ public sealed partial class MainWindow : Window
         var ordered = GetOrderedStatusOperations();
         var diskWarnings = ComputeDiskSpaceWarnings(ordered);
         foreach (var kv in diskWarnings)
-            sb.Append('|').Append(kv.Key).Append(':').Append(kv.Value.OverflowBytes);
+            sb.Append('|').Append(kv.Key).Append(':').Append(kv.Value.VolumeRoot);
         return sb.ToString();
     }
 
@@ -2355,19 +2364,6 @@ public sealed partial class MainWindow : Window
             var phaseBlock = new TextBlock { Text = phaseText, FontSize = 11.2, Foreground = mutedBrush, TextTrimming = TextTrimming.CharacterEllipsis };
             cardBody.Children.Add(phaseBlock);
 
-            var fileBlock = new TextBlock
-            {
-                Text = isRunning && !string.IsNullOrEmpty(op.CurrentItem) ? $"File: {op.CurrentItem}" : "",
-                IsVisible = isRunning && !string.IsNullOrEmpty(op.CurrentItem),
-                FontSize = 10.8,
-                Foreground = mutedBrush,
-                Opacity = 0.88,
-                TextTrimming = TextTrimming.CharacterEllipsis
-            };
-            if (!string.IsNullOrEmpty(op.CurrentItem))
-                ToolTip.SetTip(fileBlock, op.CurrentItem);
-            cardBody.Children.Add(fileBlock);
-
             var progressBar = new ProgressBar
             {
                 Minimum = 0,
@@ -2377,6 +2373,35 @@ public sealed partial class MainWindow : Window
                 IsVisible = isRunning && op.BytesTotal > 0
             };
             cardBody.Children.Add(progressBar);
+
+            bool showFileProgressInitial = isRunning
+                && !string.IsNullOrEmpty(op.CurrentItem)
+                && op.CurrentFileBytesTotal > 0
+                && op.CurrentFileElapsedMs >= 1000;
+
+            var fileBlock = new TextBlock
+            {
+                Text = isRunning && !string.IsNullOrEmpty(op.CurrentItem) ? FormatCurrentFileText(op, showFileProgressInitial) : "",
+                IsVisible = isRunning && !string.IsNullOrEmpty(op.CurrentItem),
+                FontSize = 10.6,
+                Foreground = mutedBrush,
+                Opacity = 0.88,
+                TextTrimming = TextTrimming.CharacterEllipsis
+            };
+            if (!string.IsNullOrEmpty(op.CurrentItem))
+                ToolTip.SetTip(fileBlock, op.CurrentItem);
+            cardBody.Children.Add(fileBlock);
+
+            var fileProgressBar = new ProgressBar
+            {
+                Minimum = 0,
+                Maximum = Math.Max(1, op.CurrentFileBytesTotal),
+                Value = Math.Clamp(op.CurrentFileBytesDone, 0, Math.Max(1, op.CurrentFileBytesTotal)),
+                Height = 3,
+                Opacity = 0.82,
+                IsVisible = showFileProgressInitial
+            };
+            cardBody.Children.Add(fileProgressBar);
 
             if ((isRunning || isQueued) && diskWarnings.TryGetValue(opId, out var dw))
             {
@@ -2501,13 +2526,15 @@ public sealed partial class MainWindow : Window
                 });
             }
 
-            _statusCardRefs[opId] = (phaseBlock, fileBlock, progressBar);
+            _statusCardRefs[opId] = (phaseBlock, fileBlock, progressBar, fileProgressBar);
 
             bool hasFailure = !isRunning && !isQueued && (op.Phase == OpPhase.Failed || op.FailedItems.Count > 0);
             bool isSelectedQueued = isQueued && _selectedQueuedIds.Contains(opId);
             var cardBorderBrush = hasFailure
                 ? new SolidColorBrush(Color.Parse(_isDark ? "#EF4444" : "#DC2626"))
-                : (isRunning || isSelectedQueued) ? accentBrush : borderBrush;
+                : isRunning
+                    ? new SolidColorBrush(Color.Parse(_isDark ? "#22C55E" : "#16A34A"))
+                    : isSelectedQueued ? accentBrush : borderBrush;
             var cardBgBrush = isSelectedQueued
                 ? new SolidColorBrush(Color.Parse(_isDark ? "#1B2E4B" : "#E8F1FE"))
                 : surface2Brush;
@@ -2705,6 +2732,18 @@ public sealed partial class MainWindow : Window
         {
             Dispatcher.UIThread.Post(() => AnimateActiveCardsFromPreviousPositions(prevYByOpId), DispatcherPriority.Loaded);
         }
+    }
+
+    private static string FormatCurrentFileText(TrackedOperation op, bool showProgress)
+    {
+        if (showProgress && op.CurrentFileBytesTotal > 0)
+        {
+            long pct = Math.Clamp(op.CurrentFileBytesDone * 100 / Math.Max(1, op.CurrentFileBytesTotal), 0, 100);
+            string done = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, op.CurrentFileBytesDone));
+            string total = DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, op.CurrentFileBytesTotal));
+            return $"File: {op.CurrentItem}  ({pct}% · {done} / {total})";
+        }
+        return $"File: {op.CurrentItem}";
     }
 
     private static string BuildQueuedSummary(TrackedOperation op)
@@ -3218,7 +3257,18 @@ public sealed partial class MainWindow : Window
 
                         tracked.BytesDone = prog.BytesDone;
                         tracked.BytesTotal = prog.BytesTotal;
-                        tracked.CurrentItem = prog.CurrentItem;
+                        // Prefer keeping the displayed file locked on the active slow/large file instead of
+                        // ping-ponging across parallel worker threads copying tiny files alongside it.
+                        bool sameFile = string.Equals(tracked.CurrentItem, prog.CurrentItem, StringComparison.Ordinal);
+                        bool curFinished = tracked.CurrentFileBytesTotal > 0 && tracked.CurrentFileBytesDone >= tracked.CurrentFileBytesTotal;
+                        bool curIsSlow = tracked.CurrentFileElapsedMs >= 1000;
+                        if (sameFile || curFinished || !curIsSlow || prog.CurrentFileElapsedMs >= 1000)
+                        {
+                            tracked.CurrentItem = prog.CurrentItem;
+                            tracked.CurrentFileBytesDone = prog.CurrentFileBytesDone;
+                            tracked.CurrentFileBytesTotal = prog.CurrentFileBytesTotal;
+                            tracked.CurrentFileElapsedMs = prog.CurrentFileElapsedMs;
+                        }
                     },
                     cts.Token);
 
@@ -9273,6 +9323,7 @@ public sealed partial class MainWindow : Window
         long totalBytes = root.LogicalBytes;
         Canvas.SetFolderSizes(overlayMap, totalBytes);
         Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        UpdateStatusBar();
 
         if (isFinal)
             CacheFolderSizeTree(root);
@@ -9899,10 +9950,27 @@ public sealed partial class MainWindow : Window
             : $"{tab.Catalog.VisibleCount} of {tab.Catalog.TotalCount} items (filtered)";
         var activeCanvas = useSec ? SecondaryCanvas : Canvas;
         int selCount = activeCanvas.SelectedCount;
-        if (selCount > 1)
-            items += $"  ·  Selected: {selCount} items";
-        else if (selCount == 1 && activeCanvas.GetSelectedName() is { } sel)
-            items += $"  ·  Selected: {sel}";
+        if (selCount > 0)
+        {
+            long selectedBytes = 0;
+            bool includeFolders = _settings.ShowFolderSizeColumns;
+            var selIndices = activeCanvas.GetSelectedIndices();
+            for (int i = 0; i < selIndices.Count; i++)
+            {
+                int vi = selIndices[i];
+                if (vi < 0 || vi >= tab.Catalog.VisibleCount) continue;
+                ref readonly var entry = ref tab.Catalog.GetVisibleEntry(vi);
+                if (!entry.IsDirectory || includeFolders)
+                    selectedBytes += Math.Max(0, entry.Size);
+            }
+            string sizeSuffix = selectedBytes > 0
+                ? $" ({DriveSpaceFormatter.FormatCompactBytes((ulong)selectedBytes)})"
+                : "";
+            if (selCount > 1)
+                items += $"  ·  Selected: {selCount} items{sizeSuffix}";
+            else if (activeCanvas.GetSelectedName() is { } sel)
+                items += $"  ·  Selected: {sel}{sizeSuffix}";
+        }
         StatusItems.Text = items;
 
         int running = _queue.RunningCount;
