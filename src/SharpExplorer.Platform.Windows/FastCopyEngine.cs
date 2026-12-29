@@ -122,13 +122,17 @@ public sealed class FastCopyEngine
         IReadOnlyDictionary<string, string>? conflictCustomNames,
         Func<bool> isPaused,
         Action<CopyExecutionProgress>? onProgress,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Action<string>? onLog = null)
     {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
         var effectiveVerify = TransferPlanner.EffectiveVerifyMode(options.Kind, options.RequestedVerify);
         bool allSameVolMove = plan.Jobs.Count > 0 && plan.Jobs.All(j => j.SameVolumeMove);
         int threads = options.MaxThreadsOverride > 0
             ? options.MaxThreadsOverride
             : TransferPlanner.RecommendedThreads(options.Kind, allSameVolMove, options.TargetDisk);
+
+        onLog?.Invoke($"Execute started: kind={options.Kind}, verify={effectiveVerify}, disk={options.TargetDisk}, threads={threads}, sameVolMove={allSameVolMove}, dirs={plan.DirectoriesToCreate.Count}, jobs={plan.Jobs.Count}, bytes={plan.TotalBytes}");
 
         // Phase 1: Create planned directories, tracking blocked roots for whole-folder shell elevation fallback
         var blockedDirs = new List<string>();
@@ -140,11 +144,13 @@ public sealed class FastCopyEngine
             {
                 Directory.CreateDirectory(dir);
             }
-            catch (Exception) when (!Directory.Exists(dir))
+            catch (Exception ex) when (!Directory.Exists(dir))
             {
                 blockedDirs.Add(dir);
+                onLog?.Invoke($"Blocked dir: {dir} ({ex.Message})");
             }
         }
+        onLog?.Invoke($"Phase 1 done in {sw.ElapsedMilliseconds}ms (blockedDirs={blockedDirs.Count})");
 
         var blockedWhole = BlockedDirectoryFallbackPlanner.WholeSourcesForBlockedDirs(
             plan.Sources, plan.DestinationDirectory, [], blockedDirs);
@@ -215,7 +221,7 @@ public sealed class FastCopyEngine
 
                 bool keepReadOnlySource = roPolicy == ReadOnlyPolicy.CopyKeepSource;
 
-                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip, out bool deleteSourceIfMove);
+                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip, out bool deleteSourceIfMove, onLog);
                 if (skip)
                 {
                     if (deleteSourceIfMove && options.Kind == TransferKind.Move && !keepReadOnlySource)
@@ -228,11 +234,13 @@ public sealed class FastCopyEngine
                         catch (Exception ex)
                         {
                             failed.Add($"{job.SourcePath}: {ex.Message}");
+                            onLog?.Invoke($"FAILED delete source after skip: {job.SourcePath} ({ex.Message})");
                             return;
                         }
                     }
-                    Interlocked.Increment(ref filesDone);
+                    int fdSkip = Interlocked.Increment(ref filesDone);
                     journal?.MarkCompleted(job.SourcePath);
+                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fdSkip, totalFiles, Path.GetFileName(job.SourcePath)));
                     return;
                 }
 
@@ -242,6 +250,7 @@ public sealed class FastCopyEngine
                     {
                         string? parent = Path.GetDirectoryName(finalDst);
                         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                        onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath)));
                         File.Move(job.SourcePath, finalDst, overwrite: true);
                         Interlocked.Add(ref bytesDone, job.SizeBytes);
                     }
@@ -285,18 +294,21 @@ public sealed class FastCopyEngine
                 catch (Exception ex)
                 {
                     failed.Add($"{job.SourcePath}: {ex.Message}");
+                    onLog?.Invoke($"FAILED: {job.SourcePath} -> {finalDst} ({ex.Message})");
                 }
             });
 
             if (cancellationToken.IsCancellationRequested)
             {
                 journal?.FlushNow();
+                onLog?.Invoke($"Execute cancelled after {sw.ElapsedMilliseconds}ms (filesDone={filesDone}, failed={failed.Count})");
                 return new CopyExecutionResult(false, true, filesDone, [.. failed], blockedWhole, [.. completed]);
             }
 
             // Clean up empty source folders after a Move (leaves non-empty folders untouched)
             if (options.Kind == TransferKind.Move)
             {
+                onLog?.Invoke($"Cleaning up empty source folders ({plan.Sources.Count} roots)...");
                 foreach (var src in plan.Sources)
                 {
                     if (Directory.Exists(src) && !blockedWhole.Contains(src, StringComparer.OrdinalIgnoreCase))
@@ -305,6 +317,7 @@ public sealed class FastCopyEngine
             }
 
             journal?.DeleteOnFinish();
+            onLog?.Invoke($"Execute finished in {sw.ElapsedMilliseconds}ms (filesDone={filesDone}, failed={failed.Count})");
             return new CopyExecutionResult(failed.IsEmpty, false, filesDone, [.. failed], blockedWhole, [.. completed],
                 failed.IsEmpty ? null : $"{failed.Count} item(s) failed.");
         }
@@ -324,7 +337,8 @@ public sealed class FastCopyEngine
         IReadOnlyDictionary<string, ConflictChoice>? choices,
         IReadOnlyDictionary<string, string>? customNames,
         out bool skip,
-        out bool deleteSourceIfMove)
+        out bool deleteSourceIfMove,
+        Action<string>? onLog = null)
     {
         skip = false;
         deleteSourceIfMove = false;
@@ -345,6 +359,7 @@ public sealed class FastCopyEngine
             case ConflictChoice.RenameNumbered:
                 return TransferPlanner.MakeNumberedPath(job.DestinationPath);
             case ConflictChoice.KeepOneUnique:
+                onLog?.Invoke($"KeepOneUnique SHA-256 compare: {job.SourcePath} vs {job.DestinationPath}");
                 if (TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
                 {
                     skip = true;

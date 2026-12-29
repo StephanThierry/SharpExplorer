@@ -713,7 +713,7 @@ public static class AppDialogs
 
         var thumbPrimaryLabel = new TextBlock
         {
-            Text = getThumbSummary is not null ? "Calculating cache size…" : "Disk cache cap: 512 MB (FNV-1a verified)",
+            Text = getThumbSummary is not null ? "Calculating cache size…" : "Disk cache cap: 1 GB (FNV-1a verified)",
             FontSize = 12.8,
             FontWeight = FontWeight.SemiBold,
             Foreground = text
@@ -755,7 +755,7 @@ public static class AppDialogs
         };
         var thumbInfoLabel = new TextBlock
         {
-            Text = "Caches decoded image, video, PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than 30 days or exceeding the 512 MB cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.",
+            Text = "Caches decoded image, video, PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries exceeding the configured cache cap are pruned automatically.",
             FontSize = 11.2,
             Foreground = muted,
             TextWrapping = TextWrapping.Wrap
@@ -767,7 +767,7 @@ public static class AppDialogs
             Increment = 1,
             FormatString = "0",
             Value = Math.Clamp(settings.VideoThumbnailSeekSeconds, 0, 3600),
-            Width = 110,
+            Width = 148,
             VerticalAlignment = VerticalAlignment.Center
         };
         var videoSeekRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -778,11 +778,93 @@ public static class AppDialogs
             Children =
             {
                 new TextBlock { Text = "Video thumbnail frame (seconds)", FontSize = 12.6, FontWeight = FontWeight.Medium, Foreground = text },
-                new TextBlock { Text = "Default: 12 s. Shorter clips automatically use the 50% midpoint.", FontSize = 11.2, Foreground = muted }
+                new TextBlock { Text = "Grabs the thumbnail from this many seconds into the video (default: 12 s). Shorter clips use the 50% midpoint.", FontSize = 11.2, Foreground = muted, TextWrapping = TextWrapping.Wrap }
             }
         });
         Grid.SetColumn(videoSeekInput, 1);
         videoSeekRow.Children.Add(videoSeekInput);
+
+        var thumbCacheSizeInput = new NumericUpDown
+        {
+            Minimum = 64,
+            Maximum = 65536,
+            Increment = 128,
+            FormatString = "0",
+            Value = Math.Clamp(settings.ThumbnailCacheSizeMb, 64, 65536),
+            Width = 148,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var thumbCacheSizeRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+        thumbCacheSizeRow.Children.Add(new StackPanel
+        {
+            Spacing = 2,
+            VerticalAlignment = VerticalAlignment.Center,
+            Children =
+            {
+                new TextBlock { Text = "Thumbnail cache size (MB)", FontSize = 12.6, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Default: 1024 MB (1 GB). Older entries are pruned automatically when exceeded.", FontSize = 11.2, Foreground = muted }
+            }
+        });
+        Grid.SetColumn(thumbCacheSizeInput, 1);
+        thumbCacheSizeRow.Children.Add(thumbCacheSizeInput);
+
+        string defaultCustomIconsDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "SharpExplorer",
+            "custom-icons");
+        var customIconsBox = new TextBox
+        {
+            Text = settings.CustomIconsDirectory ?? "",
+            Watermark = defaultCustomIconsDir,
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        var customIconsBrowseBtn = new Button
+        {
+            Content = "Browse…",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        customIconsBrowseBtn.Click += async (_, _) =>
+        {
+            if (owner is null || TopLevel.GetTopLevel(owner)?.StorageProvider is not { } sp) return;
+            var picked = await sp.OpenFolderPickerAsync(new Avalonia.Platform.Storage.FolderPickerOpenOptions
+            {
+                Title = "Select custom shortcut icons folder",
+                AllowMultiple = false
+            });
+            if (picked.Count > 0 && Avalonia.Platform.Storage.StorageProviderExtensions.TryGetLocalPath(picked[0]) is { } folder)
+                customIconsBox.Text = folder;
+        };
+        var customIconsResetBtn = new Button
+        {
+            Content = "Reset",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        customIconsResetBtn.Click += (_, _) => customIconsBox.Text = "";
+
+        var customIconsInputGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("*,6,Auto,6,Auto") };
+        customIconsInputGrid.Children.Add(customIconsBox);
+        Grid.SetColumn(customIconsBrowseBtn, 2);
+        customIconsInputGrid.Children.Add(customIconsBrowseBtn);
+        Grid.SetColumn(customIconsResetBtn, 4);
+        customIconsInputGrid.Children.Add(customIconsResetBtn);
+
+        var customIconsRow = new StackPanel
+        {
+            Spacing = 4,
+            Children =
+            {
+                new TextBlock { Text = "Custom shortcut icons folder", FontSize = 12.6, FontWeight = FontWeight.Medium, Foreground = text },
+                new TextBlock { Text = "Stores generated .ico files for .lnk and .url shortcuts (blank = default LocalAppData folder).", FontSize = 11.2, Foreground = muted, TextWrapping = TextWrapping.Wrap },
+                customIconsInputGrid
+            }
+        };
 
         void UpdateProgressBarWidth()
         {
@@ -830,7 +912,7 @@ public static class AppDialogs
         };
         var clearThumbBtn = new Button
         {
-            Content = "Reset & Delete Cache…",
+            Content = "Delete cache",
             Padding = new Thickness(12, 5),
             CornerRadius = new CornerRadius(6),
             Background = dangerBg,
@@ -861,7 +943,7 @@ public static class AppDialogs
                 thumbPathLabel.Text = $"Location: {s.CacheRootPath} (thumbs\\ & video-thumbs\\)";
                 ToolTip.SetTip(thumbPathLabel, s.CacheRootPath);
             }
-            thumbInfoLabel.Text = $"Caches decoded image, video (10 s frame), PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries older than {s.MaxDiskAgeDays} days or exceeding the {capStr} cap are pruned automatically. Resetting safely deletes all cached files to free disk space — your files are untouched and thumbnails regenerate automatically as you browse.";
+            thumbInfoLabel.Text = $"Caches decoded image, video, PDF/shell, and folder mini-gallery thumbnails on disk with FNV-1a integrity verification. Entries exceeding the {capStr} cap are pruned automatically.";
             openCacheBtn.IsEnabled = openCacheFolder is not null && !string.IsNullOrWhiteSpace(s.CacheRootPath);
             UpdateProgressBarWidth();
         }
@@ -905,9 +987,9 @@ public static class AppDialogs
             if (owner is not null)
             {
                 string prompt = totalFiles > 0
-                    ? $"Delete {totalFiles:N0} cached thumbnail file(s) ({formattedBytes}) to free disk space?\n\nYour original files will not be touched. Thumbnails will regenerate automatically as you browse."
-                    : "Delete all cached thumbnail files to free disk space?\n\nYour original files will not be touched. Thumbnails will regenerate automatically as you browse.";
-                if (!await ShowConfirmAsync(owner, "Reset Thumbnail Cache", prompt, confirmLabel: "Delete Cache", isDanger: true))
+                    ? $"Delete {totalFiles:N0} cached thumbnail file(s) ({formattedBytes})?"
+                    : "Delete all cached thumbnail files?";
+                if (!await ShowConfirmAsync(owner, "Delete Thumbnail Cache", prompt, confirmLabel: "Delete cache", isDanger: true))
                     return;
             }
 
@@ -1094,6 +1176,8 @@ public static class AppDialogs
         var thumbCard = MakeCard(
             "THUMBNAIL CACHE & STORAGE",
             videoSeekRow,
+            thumbCacheSizeRow,
+            customIconsRow,
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             thumbPrimaryLabel,
             thumbBreakdownLabel,
@@ -1223,6 +1307,8 @@ public static class AppDialogs
             settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
             settings.VideoThumbnailSeekSeconds = (int)Math.Clamp((double)(videoSeekInput.Value ?? 12m), 0, 3600);
+            settings.ThumbnailCacheSizeMb = (int)Math.Clamp((double)(thumbCacheSizeInput.Value ?? 1024m), 64, 65536);
+            settings.CustomIconsDirectory = (customIconsBox.Text ?? "").Trim();
             settings.AddressCommands = chkCmd.IsChecked == true;
             settings.SpringLoadedFolders = chkSpringFolders.IsChecked == true;
             settings.NavAnimation = (NavAnimMode)Math.Clamp(navAnimCombo.SelectedIndex, 0, 2);

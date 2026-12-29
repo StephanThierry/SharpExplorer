@@ -58,6 +58,30 @@ public sealed class TrackedOperation
     public DateTimeOffset? StartedUtc { get; internal set; }
     public DateTimeOffset? EndedUtc { get; internal set; }
 
+    private readonly object _logLock = new();
+    private readonly List<string> _logs = [];
+    internal Action<TrackedOperation, string>? LogSink { get; set; }
+    private const int MaxOpLogEntries = 1000;
+
+    public void AddLog(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return;
+        string line = $"[{DateTime.Now:HH:mm:ss.fff}] {message}";
+        lock (_logLock)
+        {
+            if (_logs.Count >= MaxOpLogEntries)
+                _logs.RemoveAt(0);
+            _logs.Add(line);
+        }
+        LogSink?.Invoke(this, message);
+    }
+
+    public IReadOnlyList<string> GetLogSnapshot()
+    {
+        lock (_logLock)
+            return [.. _logs];
+    }
+
     internal Action? StartCallback { get; set; }
     public Action? CancelCallback { get; set; }
 
@@ -101,7 +125,43 @@ public sealed class OperationQueue
 
     private readonly List<TrackedOperation> _ops = [];
     private readonly LinkedList<ulong> _fifo = new();
+    private readonly object _globalLogLock = new();
+    private readonly List<string> _globalLogs = [];
+    private const int MaxGlobalLogEntries = 5000;
     private ulong _nextId = 1;
+
+    public void LogMessage(string message)
+    {
+        if (string.IsNullOrEmpty(message)) return;
+        string line = $"[{DateTime.Now:HH:mm:ss.fff}] {message}";
+        lock (_globalLogLock)
+        {
+            if (_globalLogs.Count >= MaxGlobalLogEntries)
+                _globalLogs.RemoveAt(0);
+            _globalLogs.Add(line);
+        }
+    }
+
+    public void LogOperation(TrackedOperation op, string message)
+    {
+        if (string.IsNullOrEmpty(message)) return;
+        string kindTag = !string.IsNullOrEmpty(op.MergeSourceFolder) ? "MERGE" : op.Kind.ToString().ToUpperInvariant();
+        LogMessage($"[#{op.Id} {kindTag} {op.Title}] {message}");
+    }
+
+    public string GetGlobalLogText()
+    {
+        lock (_globalLogLock)
+            return _globalLogs.Count == 0 ? "No task log entries yet." : string.Join(Environment.NewLine, _globalLogs);
+    }
+
+    public void ClearGlobalLog()
+    {
+        lock (_globalLogLock)
+            _globalLogs.Clear();
+    }
+
+    private void AttachLogSink(TrackedOperation op) => op.LogSink = LogOperation;
 
     public bool QueueFileOps { get; set; } = true;
     public IReadOnlyList<TrackedOperation> Operations => _ops;
@@ -137,6 +197,7 @@ public sealed class OperationQueue
         if (_fifo.Find(id) is null)
             _fifo.AddLast(id);
 
+        op.AddLog("Returned to queue");
         cancel?.Invoke();
         return true;
     }
@@ -213,9 +274,14 @@ public sealed class OperationQueue
             shouldQueue ? OpPhase.Queued : OpPhase.Running,
             now,
             shouldQueue ? onStart : null);
+        AttachLogSink(op);
 
         _ops.Add(op);
         PruneHistory();
+
+        op.AddLog(shouldQueue
+            ? $"Queued (sources={sources.Count}, dest={destinationDirectory ?? "-"})"
+            : $"Started (sources={sources.Count}, dest={destinationDirectory ?? "-"})");
 
         if (shouldQueue)
         {
@@ -256,9 +322,11 @@ public sealed class OperationQueue
             ReadOnlyMode = readOnlyMode,
             CurrentItem = "Saved from previous session — click Start queue"
         };
+        AttachLogSink(op);
         _ops.Add(op);
         _fifo.AddLast(id);
         PruneHistory();
+        op.AddLog($"Restored paused from previous session (sources={sources.Count}, dest={destinationDirectory ?? "-"})");
         return op;
     }
 
@@ -274,7 +342,7 @@ public sealed class OperationQueue
         {
             var op = _ops[i];
             if (op.Phase == OpPhase.Running && IsPersistable(op))
-                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode));
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode, op.MergeSourceFolder));
         }
         var byId = new Dictionary<ulong, TrackedOperation>(_ops.Count);
         for (int i = 0; i < _ops.Count; i++)
@@ -282,7 +350,7 @@ public sealed class OperationQueue
         foreach (var qid in _fifo)
         {
             if (byId.TryGetValue(qid, out var op) && op.Phase == OpPhase.Queued && IsPersistable(op))
-                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode));
+                result.Add(new SavedQueueItem(op.Kind, op.Title, [.. op.Sources], op.DestinationDirectory, op.BytesTotal, op.FileCount, op.StatsScanned, op.IsPermanentDelete, op.ReadOnlyCount, op.ReadOnlyMode != ReadOnlyPolicy.RemoveAttribute, op.ReadOnlyMode, op.MergeSourceFolder));
         }
         return result;
     }
@@ -305,6 +373,7 @@ public sealed class OperationQueue
         op.StartedUtc = nowOverride ?? DateTimeOffset.UtcNow;
         var cb = op.StartCallback;
         op.StartCallback = null;
+        op.AddLog("RunNow started");
         cb?.Invoke();
         return true;
     }
@@ -320,6 +389,7 @@ public sealed class OperationQueue
         op.Phase = OpPhase.Cancelled;
         op.EndedUtc = nowOverride ?? DateTimeOffset.UtcNow;
         op.StartCallback = null;
+        op.AddLog(wasQueued ? "Cancelled while queued" : "Cancellation requested");
 
         if (wasQueued)
         {
@@ -346,6 +416,7 @@ public sealed class OperationQueue
         op.Phase = succeeded ? OpPhase.Done : OpPhase.Failed;
         op.ErrorMessage = succeeded ? null : error;
         op.EndedUtc = nowOverride ?? DateTimeOffset.UtcNow;
+        op.AddLog(succeeded ? "Completed successfully" : $"Failed: {error ?? "Unknown error"}");
 
         if (op.Serial && !HasRunningSerial)
             StartNextQueued(nowOverride);
@@ -487,6 +558,7 @@ public sealed class OperationQueue
             op.StartedUtc = nowOverride ?? DateTimeOffset.UtcNow;
             var cb = op.StartCallback;
             op.StartCallback = null;
+            op.AddLog("Dequeued and started");
             cb?.Invoke();
             return;
         }
@@ -600,7 +672,8 @@ public sealed record SavedQueueItem(
     bool IsPermanentDelete = false,
     int ReadOnlyCount = 0,
     bool SkipReadOnly = true,
-    ReadOnlyPolicy? ReadOnlyMode = null);
+    ReadOnlyPolicy? ReadOnlyMode = null,
+    string? MergeSourceFolder = null);
 
 public sealed class SavedQueueFile
 {

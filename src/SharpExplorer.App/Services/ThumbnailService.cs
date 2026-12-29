@@ -22,12 +22,41 @@ public sealed record FolderPreviewResult(
     bool HasMore,
     bool HasMedia);
 
+public readonly record struct BackgroundWarmCandidate(
+    string FullPath,
+    long ModifiedUtcTicks,
+    bool IsVideo,
+    bool IsSvg,
+    bool IsShortcut);
+
+public sealed class BackgroundWarmTabBucket
+{
+    public string TabKey { get; }
+    public BackgroundWarmCandidate[] FileCandidates { get; }
+    public string[] SubfolderCandidates { get; }
+    public int FileCursor { get; set; }
+    public int FolderCursor { get; set; }
+
+    public BackgroundWarmTabBucket(
+        string tabKey,
+        IReadOnlyList<BackgroundWarmCandidate> fileCandidates,
+        IReadOnlyList<string> subfolderCandidates)
+    {
+        TabKey = tabKey;
+        FileCandidates = fileCandidates.Count == 0 ? [] : [.. fileCandidates];
+        SubfolderCandidates = subfolderCandidates.Count == 0 ? [] : [.. subfolderCandidates];
+    }
+
+    public bool HasPendingFiles => FileCursor < FileCandidates.Length;
+    public bool HasPendingFolders => FolderCursor < SubfolderCandidates.Length;
+}
+
 public sealed class ThumbnailService : IDisposable
 {
     public const int StandardWidthPx = 240;
     public const int HighResWidthPx = 720;
     public const int FolderCellWidthPx = 180;
-    public const long MaxDiskCacheBytes = 512L * 1024 * 1024;
+    public const long MaxDiskCacheBytes = 1024L * 1024 * 1024;
     public const int MaxDiskCacheAgeDays = 30;
     private const int MaxBitmaps = 320;
     private const int MaxFolderPreviews = 128;
@@ -51,15 +80,27 @@ public sealed class ThumbnailService : IDisposable
     private CancellationTokenSource _cts = new();
     private bool _disposed;
 
+    // Single low-priority round-robin background warmer for inactive tabs (3s slices per tab)
+    private const long BackgroundWarmSliceMs = 3000;
+    private readonly object _bgWarmLock = new();
+    private BackgroundWarmTabBucket[] _bgWarmBuckets = [];
+    private int _bgWarmBucketIdx;
+    private Func<string, bool>? _bgShouldPausePath;
+    private readonly SemaphoreSlim _bgWarmSignal = new(0);
+    private CancellationTokenSource _bgWarmCts = new();
+    private long _lastActiveWorkTick;
+
     private sealed record BitmapEntry(ulong Key, Bitmap Bitmap);
     private sealed record FolderPreviewEntry(ulong Key, FolderPreviewResult Result);
 
     public string? DiskCacheDirectory { get; }
+    public long CurrentMaxDiskCacheBytes { get; private set; }
 
-    public ThumbnailService(VideoPreviewService? videoPreview = null, StaDispatcher? staDispatcher = null)
+    public ThumbnailService(VideoPreviewService? videoPreview = null, StaDispatcher? staDispatcher = null, long maxDiskCacheBytes = MaxDiskCacheBytes)
     {
         _videoPreview = videoPreview;
         _staDispatcher = staDispatcher;
+        CurrentMaxDiskCacheBytes = Math.Max(16L * 1024 * 1024, maxDiskCacheBytes);
         string? diskDir = null;
         try
         {
@@ -77,15 +118,74 @@ public sealed class ThumbnailService : IDisposable
             maxMemoryBytes: 8L * 1024 * 1024,
             diskCacheDir: diskDir,
             cacheInMemory: false,
-            maxDiskBytes: MaxDiskCacheBytes,
+            maxDiskBytes: CurrentMaxDiskCacheBytes,
             maxDiskAgeDays: MaxDiskCacheAgeDays);
         int workerCount = Math.Clamp(Environment.ProcessorCount / 2, 2, 4);
         var disposeCt = _disposeCts.Token;
         for (int i = 0; i < workerCount; i++)
             _ = Task.Run(() => WorkerLoopAsync(disposeCt));
+
+        _ = Task.Factory.StartNew(
+            () => BackgroundWarmLoopAsync(disposeCt).GetAwaiter().GetResult(),
+            disposeCt,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Updates the per-tab inactive buckets to pre-warm into the disk cache using a single
+    /// BelowNormal-priority thread in 3-second round-robin slices:
+    /// Phase 1: all direct file thumbnails across all inactive tabs.
+    /// Phase 2: subfolder mini-galleries across all inactive tabs (including network shares for images).
+    /// </summary>
+    public void SetBackgroundWarmBuckets(
+        IReadOnlyList<BackgroundWarmTabBucket> buckets,
+        Func<string, bool>? shouldPausePath = null)
+    {
+        if (_disposed) return;
+        bool hasWork = false;
+        lock (_bgWarmLock)
+        {
+            _bgWarmBuckets = buckets.Count == 0 ? [] : [.. buckets];
+            _bgWarmBucketIdx = 0;
+            _bgShouldPausePath = shouldPausePath;
+            for (int i = 0; i < _bgWarmBuckets.Length; i++)
+            {
+                if (_bgWarmBuckets[i].HasPendingFiles || _bgWarmBuckets[i].HasPendingFolders)
+                {
+                    hasWork = true;
+                    break;
+                }
+            }
+        }
+        PreemptBackgroundWarm();
+        if (hasWork)
+        {
+            try { _bgWarmSignal.Release(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void PreemptBackgroundWarm()
+    {
+        CancellationTokenSource old;
+        lock (_bgWarmLock)
+        {
+            old = _bgWarmCts;
+            _bgWarmCts = new CancellationTokenSource();
+        }
+        try { old.Cancel(); } catch { }
+        old.Dispose();
     }
 
     public (int FileCount, long TotalBytes) GetDiskCacheStats() => _cache.GetDiskCacheStats();
+
+    public void SetMaxDiskCacheBytes(long maxDiskBytes)
+    {
+        long clamped = Math.Max(16L * 1024 * 1024, maxDiskBytes);
+        CurrentMaxDiskCacheBytes = clamped;
+        _cache.SetMaxDiskBytes(clamped);
+    }
 
     public void ClearCache()
     {
@@ -164,9 +264,10 @@ public sealed class ThumbnailService : IDisposable
         string ext = Path.GetExtension(fullPath);
         bool isSvg = ThumbnailCache.IsSvgExtension(ext);
         bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(ext);
-        string cacheId = isVideo ? fullPath + "#v10s" : fullPath;
+        bool isShortcut = ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || ext.Equals(".url", StringComparison.OrdinalIgnoreCase);
+        string cacheId = isVideo ? fullPath + "#v10s" : (isShortcut ? fullPath + "#sc5" : fullPath);
 
-        int targetWidth = requestedWidthPx > StandardWidthPx ? HighResWidthPx : StandardWidthPx;
+        int targetWidth = (!isShortcut && requestedWidthPx > StandardWidthPx) ? HighResWidthPx : StandardWidthPx;
         ulong key = ThumbnailCache.ComputeKey(cacheId, modifiedUtcTicks, targetWidth);
         if (_bitmaps.TryGetValue(key, out var node))
         {
@@ -204,6 +305,8 @@ public sealed class ThumbnailService : IDisposable
 
         if (_scheduler.MarkVisibleAndEnqueue(workItem))
         {
+            Volatile.Write(ref _lastActiveWorkTick, Environment.TickCount64);
+            PreemptBackgroundWarm();
             try { _workSignal.Release(); }
             catch (ObjectDisposedException) { }
         }
@@ -252,6 +355,8 @@ public sealed class ThumbnailService : IDisposable
 
         if (_scheduler.MarkVisibleAndEnqueue(workItem))
         {
+            Volatile.Write(ref _lastActiveWorkTick, Environment.TickCount64);
+            PreemptBackgroundWarm();
             try { _workSignal.Release(); }
             catch (ObjectDisposedException) { }
         }
@@ -798,6 +903,314 @@ public sealed class ThumbnailService : IDisposable
         }
     }
 
+    private async Task BackgroundWarmLoopAsync(CancellationToken disposeCt)
+    {
+        try
+        {
+            Thread.CurrentThread.Priority = ThreadPriority.BelowNormal;
+        }
+        catch { }
+
+        try
+        {
+            while (!disposeCt.IsCancellationRequested)
+            {
+                await _bgWarmSignal.WaitAsync(disposeCt).ConfigureAwait(false);
+
+                while (!disposeCt.IsCancellationRequested)
+                {
+                    // Wait until the active tab(s) have zero pending/active thumbnail work (+ brief quiet window)
+                    if (_scheduler.PendingCount > 0
+                        || !_activeJobCts.IsEmpty
+                        || Environment.TickCount64 - Volatile.Read(ref _lastActiveWorkTick) < 350)
+                    {
+                        await Task.Delay(150, disposeCt).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    BackgroundWarmTabBucket? bucket = null;
+                    bool isFolderPhase = false;
+                    Func<string, bool>? pauseCheck;
+                    CancellationToken warmCt;
+
+                    lock (_bgWarmLock)
+                    {
+                        pauseCheck = _bgShouldPausePath;
+                        warmCt = _bgWarmCts.Token;
+                        int count = _bgWarmBuckets.Length;
+                        if (count == 0)
+                            break;
+
+                        // Priority 1: find next bucket with pending direct file thumbnails
+                        for (int offset = 0; offset < count; offset++)
+                        {
+                            int idx = (_bgWarmBucketIdx + offset) % count;
+                            var b = _bgWarmBuckets[idx];
+                            if (!b.HasPendingFiles) continue;
+                            if (pauseCheck is not null && pauseCheck(b.TabKey)) continue;
+                            bucket = b;
+                            isFolderPhase = false;
+                            _bgWarmBucketIdx = (idx + 1) % count;
+                            break;
+                        }
+
+                        // Priority 2: only after Phase 1 is complete (or paused by transfers), warm subfolder galleries
+                        if (bucket is null)
+                        {
+                            for (int offset = 0; offset < count; offset++)
+                            {
+                                int idx = (_bgWarmBucketIdx + offset) % count;
+                                var b = _bgWarmBuckets[idx];
+                                if (!b.HasPendingFolders) continue;
+                                if (pauseCheck is not null && pauseCheck(b.TabKey)) continue;
+                                bucket = b;
+                                isFolderPhase = true;
+                                _bgWarmBucketIdx = (idx + 1) % count;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (bucket is null)
+                        break;
+
+                    long sliceStart = Environment.TickCount64;
+                    bool preempted = false;
+
+                    using var linked = CancellationTokenSource.CreateLinkedTokenSource(disposeCt, warmCt);
+                    while (!disposeCt.IsCancellationRequested
+                           && !linked.IsCancellationRequested
+                           && Environment.TickCount64 - sliceStart < BackgroundWarmSliceMs)
+                    {
+                        // Immediately yield if active tab requests work or a Copy/Move targets this tab
+                        if (_scheduler.PendingCount > 0 || !_activeJobCts.IsEmpty)
+                        {
+                            preempted = true;
+                            break;
+                        }
+                        if (pauseCheck is not null && pauseCheck(bucket.TabKey))
+                            break;
+
+                        if (!isFolderPhase)
+                        {
+                            if (!bucket.HasPendingFiles)
+                                break;
+                            var cand = bucket.FileCandidates[bucket.FileCursor++];
+                            try
+                            {
+                                await WarmSingleCandidateAsync(cand, linked.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                preempted = true;
+                                break;
+                            }
+                            catch
+                            {
+                                // Best-effort warming; ignore individual file failures
+                            }
+                        }
+                        else
+                        {
+                            if (!bucket.HasPendingFolders)
+                                break;
+                            string subfolder = bucket.SubfolderCandidates[bucket.FolderCursor++];
+                            try
+                            {
+                                await WarmSubfolderGalleryAsync(subfolder, sliceStart, pauseCheck, linked.Token).ConfigureAwait(false);
+                            }
+                            catch (OperationCanceledException)
+                            {
+                                preempted = true;
+                                break;
+                            }
+                            catch
+                            {
+                                // Best-effort warming; ignore individual folder failures
+                            }
+                        }
+                    }
+
+                    if (preempted && warmCt.IsCancellationRequested)
+                        break;
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
+    }
+
+    private async Task WarmSubfolderGalleryAsync(
+        string folderPath,
+        long sliceStart,
+        Func<string, bool>? pauseCheck,
+        CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(folderPath) || !Directory.Exists(folderPath))
+            return;
+
+        bool isNetwork = folderPath.StartsWith(@"\\", StringComparison.Ordinal);
+        List<FolderCandidate> picks = new(16);
+        int scanned = 0;
+
+        try
+        {
+            foreach (string filePath in Directory.EnumerateFiles(folderPath))
+            {
+                if (ct.IsCancellationRequested || Environment.TickCount64 - sliceStart >= BackgroundWarmSliceMs)
+                    break;
+                if (pauseCheck is not null && pauseCheck(folderPath))
+                    return;
+
+                scanned++;
+                if (scanned > MaxFolderScanFiles || picks.Count >= 16)
+                    break;
+
+                string ext = Path.GetExtension(filePath);
+                bool isSvg = ThumbnailCache.IsSvgExtension(ext);
+                bool isImage = !isSvg && ThumbnailCache.IsSupportedImageExtension(ext);
+                bool isVideo = !isSvg && !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
+                if (!isSvg && !isImage && !isVideo)
+                    continue;
+                if (isVideo && (isNetwork || _videoPreview is not { IsAvailable: true }))
+                    continue;
+
+                try
+                {
+                    var fi = new FileInfo(filePath);
+                    if (!fi.Exists || fi.Length <= 0) continue;
+                    if ((fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline | CloudRecallAttrs)) != 0)
+                        continue;
+                    if (!isVideo && fi.Length > MaxSourceFileBytes)
+                        continue;
+                    picks.Add(new FolderCandidate(filePath, fi.LastWriteTimeUtc.Ticks, isSvg, isVideo));
+                }
+                catch { }
+            }
+        }
+        catch { return; }
+
+        for (int i = 0; i < picks.Count; i++)
+        {
+            if (ct.IsCancellationRequested || Environment.TickCount64 - sliceStart >= BackgroundWarmSliceMs)
+                return;
+            if (_scheduler.PendingCount > 0 || !_activeJobCts.IsEmpty)
+                return;
+            if (pauseCheck is not null && pauseCheck(folderPath))
+                return;
+
+            var cand = picks[i];
+            string childCacheId = cand.IsVideo ? cand.Path + "#v10s" : cand.Path;
+            ulong childKey = ThumbnailCache.ComputeKey(childCacheId, cand.ModifiedTicks, FolderCellWidthPx);
+            if (_cache.TryGet(childKey, out _))
+                continue;
+
+            using var bmp = await DecodeFolderCandidateAsync(cand, ct).ConfigureAwait(false);
+        }
+    }
+
+    private async Task WarmSingleCandidateAsync(BackgroundWarmCandidate cand, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(cand.FullPath))
+            return;
+
+        // Skip cloud placeholders so inactive tabs never trigger cloud downloads
+        try
+        {
+            var attrs = File.GetAttributes(cand.FullPath);
+            if ((attrs & (FileAttributes.Offline | CloudRecallAttrs)) != 0)
+                return;
+        }
+        catch
+        {
+            return;
+        }
+
+        string cacheId = cand.IsVideo ? cand.FullPath + "#v10s" : (cand.IsShortcut ? cand.FullPath + "#sc5" : cand.FullPath);
+        ulong key = ThumbnailCache.ComputeKey(cacheId, cand.ModifiedUtcTicks, StandardWidthPx);
+
+        // Skip if already present in persistent disk cache
+        if (_cache.TryGet(key, out _))
+            return;
+
+        if (ct.IsCancellationRequested)
+            return;
+
+        if (cand.IsSvg)
+        {
+            var svgBitmap = await Dispatcher.UIThread.InvokeAsync(() =>
+                SvgRasterizer.RenderFileToBitmap(cand.FullPath, StandardWidthPx, Avalonia.Media.Color.Parse("#60A5FA")));
+            if (svgBitmap is null) return;
+            try
+            {
+                if (!ct.IsCancellationRequested)
+                    TrySaveToCache(key, svgBitmap);
+            }
+            finally
+            {
+                svgBitmap.Dispose();
+            }
+            return;
+        }
+
+        if (cand.IsVideo)
+        {
+            if (_videoPreview is null || !_videoPreview.IsAvailable)
+                return;
+            // Avoid spawning ffmpeg on network shares in the background warmer
+            if (cand.FullPath.StartsWith(@"\\", StringComparison.Ordinal))
+                return;
+            byte[]? jpeg = await _videoPreview.ExtractGridThumbnailJpegAsync(cand.FullPath, StandardWidthPx, ct).ConfigureAwait(false);
+            if (!ct.IsCancellationRequested && jpeg is { Length: > 0 })
+                _cache.Put(key, jpeg);
+            return;
+        }
+
+        if (OperatingSystem.IsWindows() && ShellThumbnailProvider.IsShellThumbnailExtension(Path.GetExtension(cand.FullPath)))
+        {
+            ShellThumbnailBitmap? shellThumb = _staDispatcher is not null
+                ? await _staDispatcher.InvokeAsync(StaLane.Preview, () =>
+                    ShellThumbnailProvider.TryExtractThumbnail(cand.FullPath, StandardWidthPx)).ConfigureAwait(false)
+                : ShellThumbnailProvider.TryExtractThumbnail(cand.FullPath, StandardWidthPx);
+            if (ct.IsCancellationRequested || shellThumb is not { Width: > 0, Height: > 0 } st)
+                return;
+
+            using var wb = new WriteableBitmap(new PixelSize(st.Width, st.Height), new Vector(96, 96), PixelFormat.Bgra8888, AlphaFormat.Unpremul);
+            using (var fb = wb.Lock())
+            {
+                int rowBytes = st.Width * 4;
+                if (fb.RowBytes == rowBytes)
+                {
+                    Marshal.Copy(st.BgraPixels, 0, fb.Address, st.BgraPixels.Length);
+                }
+                else
+                {
+                    for (int y = 0; y < st.Height; y++)
+                        Marshal.Copy(st.BgraPixels, y * rowBytes, fb.Address + y * fb.RowBytes, rowBytes);
+                }
+            }
+            TrySaveToCache(key, wb);
+            return;
+        }
+
+        var fi = new FileInfo(cand.FullPath);
+        if (!fi.Exists || fi.Length <= 0 || fi.Length > MaxSourceFileBytes)
+            return;
+
+        using var fs = new FileStream(
+            cand.FullPath,
+            FileMode.Open,
+            FileAccess.Read,
+            FileShare.ReadWrite | FileShare.Delete,
+            bufferSize: 64 * 1024);
+        if (ct.IsCancellationRequested)
+            return;
+
+        using Bitmap? decoded = ImageDecodeHelper.DecodeOrientedToWidth(fs, StandardWidthPx, BitmapInterpolationMode.MediumQuality);
+        if (decoded is not null && !ct.IsCancellationRequested)
+            TrySaveToCache(key, decoded);
+    }
+
     public void Dispose()
     {
         if (_disposed) return;
@@ -805,6 +1218,7 @@ public sealed class ThumbnailService : IDisposable
         _scheduler.ClearAll();
         try { _disposeCts.Cancel(); } catch { }
         try { _cts.Cancel(); } catch { }
+        PreemptBackgroundWarm();
         foreach (var cts in _activeJobCts.Values)
         {
             try { cts.Cancel(); }
@@ -813,6 +1227,8 @@ public sealed class ThumbnailService : IDisposable
         _activeJobCts.Clear();
         _disposeCts.Dispose();
         _cts.Dispose();
+        _bgWarmSignal.Dispose();
+        lock (_bgWarmLock) { _bgWarmCts.Dispose(); }
         _workSignal.Dispose();
         foreach (var node in _bitmaps.Values)
             node.Value.Bitmap.Dispose();

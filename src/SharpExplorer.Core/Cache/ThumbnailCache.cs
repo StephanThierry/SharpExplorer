@@ -17,7 +17,7 @@ public sealed class ThumbnailCache
     private static ReadOnlySpan<byte> DiskMagic => "SETH"u8;
 
     private readonly long _maxMemoryBytes;
-    private readonly long _maxDiskBytes;
+    private long _maxDiskBytes;
     private readonly int _maxDiskAgeDays;
     private readonly bool _cacheInMemory;
     private readonly string? _diskCacheDir;
@@ -33,7 +33,7 @@ public sealed class ThumbnailCache
         long maxMemoryBytes = 32L * 1024 * 1024,
         string? diskCacheDir = null,
         bool cacheInMemory = true,
-        long maxDiskBytes = 512L * 1024 * 1024,
+        long maxDiskBytes = 1024L * 1024 * 1024,
         int maxDiskAgeDays = 30)
     {
         _maxMemoryBytes = Math.Max(1024, maxMemoryBytes);
@@ -43,6 +43,11 @@ public sealed class ThumbnailCache
         _diskCacheDir = diskCacheDir;
         if (!string.IsNullOrEmpty(_diskCacheDir))
             Directory.CreateDirectory(_diskCacheDir);
+    }
+
+    public void SetMaxDiskBytes(long maxDiskBytes)
+    {
+        Volatile.Write(ref _maxDiskBytes, Math.Max(16L * 1024 * 1024, maxDiskBytes));
     }
 
     public int MemoryCount { get { lock (_lock) return _map.Count; } }
@@ -67,7 +72,7 @@ public sealed class ThumbnailCache
         return ext.TrimStart('.').ToLowerInvariant() is
             "mp4" or "mkv" or "mov" or "avi" or "webm" or "wmv" or "m4v"
             or "mpg" or "mpeg" or "ts" or "m2ts" or "mts" or "flv" or "3gp"
-            or "ogv" or "vob" or "asf";
+            or "ogv" or "vob" or "asf" or "lrf";
     }
 
     public static ulong ComputeKey(string fullPath, long modifiedUtcTicks, int pixelSize)
@@ -241,7 +246,6 @@ public sealed class ThumbnailCache
 
         try
         {
-            var cutoff = DateTime.UtcNow.AddDays(-_maxDiskAgeDays);
             var files = new List<(FileInfo Info, long Size, DateTime WriteUtc)>();
             long total = 0;
 
@@ -250,22 +254,18 @@ public sealed class ThumbnailCache
                 try
                 {
                     var fi = new FileInfo(path);
-                    if (fi.LastWriteTimeUtc < cutoff)
-                    {
-                        fi.Delete();
-                        continue;
-                    }
                     files.Add((fi, fi.Length, fi.LastWriteTimeUtc));
                     total += fi.Length;
                 }
                 catch { }
             }
 
-            if (total <= _maxDiskBytes)
+            long maxBytes = Volatile.Read(ref _maxDiskBytes);
+            if (total <= maxBytes)
                 return;
 
             files.Sort((a, b) => a.WriteUtc.CompareTo(b.WriteUtc));
-            for (int i = 0; i < files.Count && total > _maxDiskBytes; i++)
+            for (int i = 0; i < files.Count && total > maxBytes; i++)
             {
                 try
                 {

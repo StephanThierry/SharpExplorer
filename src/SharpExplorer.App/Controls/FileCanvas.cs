@@ -1583,7 +1583,9 @@ public sealed class FileCanvas : Control
                                 dw,
                                 dh);
                             context.DrawImage(thumb, new Rect(0, 0, srcW, srcH), dest);
-                            context.DrawRectangle(null, borderPen, dest, 3, 3);
+                            bool isShortcutIcon = ext.TrimStart('.').ToLowerInvariant() is "lnk" or "url";
+                            if (!isShortcutIcon)
+                                context.DrawRectangle(null, borderPen, dest, 3, 3);
                             if (isVideo)
                                 DrawPlayOverlay(context, dest);
                             drewThumb = true;
@@ -1759,7 +1761,7 @@ public sealed class FileCanvas : Control
             "zip" or "7z" or "rar" or "tar" or "gz" or "xz" or "zst" => Color.Parse("#F59E0B"),
             "md" or "txt" or "rtf" or "doc" or "docx" => Color.Parse("#38BDF8"),
             "cs" or "slnx" or "csproj" or "props" or "json" or "xml" or "axaml" => Color.Parse("#818CF8"),
-            "iso" or "img" or "mp4" or "mkv" or "mov" => Color.Parse("#A855F7"),
+            "iso" or "img" or "mp4" or "mkv" or "mov" or "lrf" => Color.Parse("#A855F7"),
             _ => Color.Parse("#64748B"),
         };
     }

@@ -12,7 +12,7 @@ public static class MediaDurationReader
     private static readonly HashSet<string> MediaExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         // Video
-        "mp4", "m4v", "mov", "3gp", "3g2", "mkv", "webm", "avi", "wmv", "ts", "m2ts", "mpg", "mpeg", "flv",
+        "mp4", "m4v", "mov", "3gp", "3g2", "mkv", "webm", "avi", "wmv", "ts", "m2ts", "mpg", "mpeg", "flv", "lrf",
         // Audio
         "mp3", "m4a", "wav", "flac", "ogg", "opus", "oga", "wma", "aac", "aif", "aiff", "mka",
     };
@@ -65,7 +65,7 @@ public static class MediaDurationReader
 
             bool ok = ext switch
             {
-                "mp4" or "m4v" or "m4a" or "mov" or "3gp" or "3g2" => TryReadIsoBmffDuration(fs, out durationSeconds),
+                "mp4" or "m4v" or "m4a" or "mov" or "3gp" or "3g2" or "lrf" => TryReadIsoBmffDuration(fs, out durationSeconds),
                 "mkv" or "webm" or "mka" => TryReadMatroskaDuration(fs, out durationSeconds),
                 "wav" => TryReadWavDuration(fs, out durationSeconds),
                 "flac" => TryReadFlacDuration(fs, out durationSeconds),
