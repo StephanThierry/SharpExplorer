@@ -6,13 +6,13 @@ public readonly record struct VideoMetadata(double DurationSeconds, int Width, i
 
 /// <summary>
 /// Pure, NativeAOT-safe helpers for parsing `ffprobe` metadata output and computing
-/// progressive video preview screenshot timestamps (default: 20%, 40%, 60%, 80%).
+/// progressive video preview screenshot timestamps (default: 15%, 38%, 62%, 85%).
 /// </summary>
 public static class VideoPreviewHelper
 {
     public const double GridThumbnailSeekSeconds = 12.0;
 
-    public static readonly int[] DefaultSamplePercents = [20, 40, 60, 80];
+    public static readonly int[] DefaultSamplePercents = [15, 38, 62, 85];
 
     private static readonly double[] UnknownDurationFallbacks = [2.0, 10.0, 30.0, 60.0];
 

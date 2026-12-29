@@ -76,6 +76,10 @@ public sealed class ThumbnailService : IDisposable
     private readonly LinkedList<BitmapEntry> _lru = new();
     private readonly Dictionary<ulong, LinkedListNode<FolderPreviewEntry>> _folderPreviews = [];
     private readonly LinkedList<FolderPreviewEntry> _folderLru = new();
+    private readonly Dictionary<ulong, LinkedListNode<VideoFourFrameEntry>> _videoFourFrames = [];
+    private readonly LinkedList<VideoFourFrameEntry> _videoFourLru = [];
+    private readonly HashSet<ulong> _videoFourMisses = [];
+    private const int MaxVideoFourFrames = 96;
     private readonly HashSet<ulong> _failed = [];
 
     private CancellationTokenSource _cts = new();
@@ -91,8 +95,17 @@ public sealed class ThumbnailService : IDisposable
     private CancellationTokenSource _bgWarmCts = new();
     private long _lastActiveWorkTick;
 
+    // Outward-expanding background 4-frame video gallery extractor
+    private readonly object _vfLock = new();
+    private (string FullPath, long ModifiedUtcTicks)[] _vfQueue = [];
+    private int _vfIndex;
+    private Action? _vfOnCaptured;
+    private readonly SemaphoreSlim _vfSignal = new(0);
+    private CancellationTokenSource _vfCts = new();
+
     private sealed record BitmapEntry(ulong Key, Bitmap Bitmap);
     private sealed record FolderPreviewEntry(ulong Key, FolderPreviewResult Result);
+    private sealed record VideoFourFrameEntry(ulong Key, Bitmap[] Frames);
 
     public string? DiskCacheDirectory { get; }
     public long CurrentMaxDiskCacheBytes { get; private set; }
@@ -131,6 +144,180 @@ public sealed class ThumbnailService : IDisposable
             disposeCt,
             TaskCreationOptions.LongRunning,
             TaskScheduler.Default);
+
+        _ = Task.Factory.StartNew(
+            () => VideoFourFrameLoopAsync(disposeCt).GetAwaiter().GetResult(),
+            disposeCt,
+            TaskCreationOptions.LongRunning,
+            TaskScheduler.Default);
+    }
+
+    /// <summary>
+    /// Fast UI-thread lookup for a video's 4 pre-captured frames (in-memory LRU or disk cache).
+    /// Returns true ONLY when all 4 frames are already captured.
+    /// </summary>
+    public bool TryGetCachedVideoFourFrames(string fullPath, long modifiedUtcTicks, out Bitmap[]? frames)
+    {
+        frames = null;
+        if (_disposed || _videoPreview is null || string.IsNullOrWhiteSpace(fullPath))
+            return false;
+
+        ulong key = ThumbnailCache.ComputeKey(fullPath + "#vf4", modifiedUtcTicks, VideoPreviewService.FourFrameWidthPx);
+        if (_videoFourFrames.TryGetValue(key, out var node))
+        {
+            _videoFourLru.Remove(node);
+            _videoFourLru.AddFirst(node);
+            frames = node.Value.Frames;
+            return true;
+        }
+
+        if (_videoFourMisses.Contains(key))
+            return false;
+
+        if (!_videoPreview.TryGetCachedFourFrames(fullPath, modifiedUtcTicks, out byte[][] rawFrames))
+        {
+            _videoFourMisses.Add(key);
+            return false;
+        }
+
+        var decoded = new Bitmap[4];
+        try
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                using var ms = new MemoryStream(rawFrames[i], writable: false);
+                decoded[i] = new Bitmap(ms);
+            }
+            StoreVideoFourFrames(key, decoded);
+            frames = decoded;
+            return true;
+        }
+        catch
+        {
+            for (int i = 0; i < decoded.Length; i++)
+                decoded[i]?.Dispose();
+            _videoFourMisses.Add(key);
+            return false;
+        }
+    }
+
+    public void SetVideoFourFrameQueue(
+        IReadOnlyList<(string FullPath, long ModifiedUtcTicks)> orderedVideos,
+        Action? onCaptured = null)
+    {
+        if (_disposed) return;
+        CancellationTokenSource old;
+        lock (_vfLock)
+        {
+            _vfQueue = orderedVideos.Count == 0 ? [] : [.. orderedVideos];
+            _vfIndex = 0;
+            _vfOnCaptured = onCaptured;
+            old = _vfCts;
+            _vfCts = new CancellationTokenSource();
+        }
+        try { old.Cancel(); } catch { }
+        old.Dispose();
+
+        if (orderedVideos.Count > 0)
+        {
+            try { _vfSignal.Release(); }
+            catch (ObjectDisposedException) { }
+        }
+    }
+
+    private void StoreVideoFourFrames(ulong key, Bitmap[] frames)
+    {
+        _videoFourMisses.Remove(key);
+        if (_videoFourFrames.TryGetValue(key, out var existing))
+        {
+            _videoFourLru.Remove(existing);
+            DisposeBitmaps(existing.Value.Frames);
+        }
+
+        var node = new LinkedListNode<VideoFourFrameEntry>(new VideoFourFrameEntry(key, frames));
+        _videoFourLru.AddFirst(node);
+        _videoFourFrames[key] = node;
+
+        while (_videoFourFrames.Count > MaxVideoFourFrames && _videoFourLru.Last is { } tail)
+        {
+            _videoFourFrames.Remove(tail.Value.Key);
+            _videoFourLru.RemoveLast();
+            DisposeBitmaps(tail.Value.Frames);
+        }
+    }
+
+    private async Task VideoFourFrameLoopAsync(CancellationToken disposeCt)
+    {
+        try { Thread.CurrentThread.Priority = ThreadPriority.BelowNormal; } catch { }
+        try
+        {
+            while (!disposeCt.IsCancellationRequested)
+            {
+                await _vfSignal.WaitAsync(disposeCt).ConfigureAwait(false);
+
+                while (!disposeCt.IsCancellationRequested)
+                {
+                    if (_scheduler.PendingCount > 0 || !_activeJobCts.IsEmpty)
+                    {
+                        await Task.Delay(120, disposeCt).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    (string FullPath, long ModifiedUtcTicks) item;
+                    Action? onCaptured;
+                    CancellationToken passCt;
+                    lock (_vfLock)
+                    {
+                        if (_vfIndex >= _vfQueue.Length)
+                            break;
+                        item = _vfQueue[_vfIndex++];
+                        onCaptured = _vfOnCaptured;
+                        passCt = _vfCts.Token;
+                    }
+
+                    if (_videoPreview is not { IsAvailable: true } || passCt.IsCancellationRequested)
+                        break;
+
+                    try
+                    {
+                        var attrs = File.GetAttributes(item.FullPath);
+                        if ((attrs & (FileAttributes.Offline | CloudRecallAttrs)) != 0)
+                            continue;
+                    }
+                    catch { continue; }
+
+                    if (_videoPreview.TryGetCachedFourFrames(item.FullPath, item.ModifiedUtcTicks, out _))
+                        continue;
+
+                    try
+                    {
+                        using var linked = CancellationTokenSource.CreateLinkedTokenSource(disposeCt, passCt);
+                        bool ok = await _videoPreview.ExtractFourFramesAsync(item.FullPath, item.ModifiedUtcTicks, linked.Token).ConfigureAwait(false);
+                        if (ok && !linked.IsCancellationRequested)
+                        {
+                            ulong key = ThumbnailCache.ComputeKey(item.FullPath + "#vf4", item.ModifiedUtcTicks, VideoPreviewService.FourFrameWidthPx);
+                            ulong stdKey = ThumbnailCache.ComputeKey(item.FullPath + "#vf15", item.ModifiedUtcTicks, StandardWidthPx);
+                            ulong hiKey = ThumbnailCache.ComputeKey(item.FullPath + "#vf15", item.ModifiedUtcTicks, HighResWidthPx);
+                            Dispatcher.UIThread.Post(() =>
+                            {
+                                if (_disposed) return;
+                                _videoFourMisses.Remove(key);
+                                _failed.Remove(stdKey);
+                                _failed.Remove(hiKey);
+                                onCaptured?.Invoke();
+                            });
+                        }
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        break;
+                    }
+                    catch { }
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (ObjectDisposedException) { }
     }
 
     /// <summary>
@@ -204,6 +391,11 @@ public sealed class ThumbnailService : IDisposable
                 DisposeBitmaps(node.Value.Result.Bitmaps);
             _folderPreviews.Clear();
             _folderLru.Clear();
+            foreach (var node in _videoFourFrames.Values)
+                DisposeBitmaps(node.Value.Frames);
+            _videoFourFrames.Clear();
+            _videoFourLru.Clear();
+            _videoFourMisses.Clear();
             _failed.Clear();
         });
     }
@@ -266,7 +458,7 @@ public sealed class ThumbnailService : IDisposable
         bool isSvg = ThumbnailCache.IsSvgExtension(ext);
         bool isVideo = !isSvg && ThumbnailCache.IsSupportedVideoExtension(ext);
         bool isShortcut = ext.Equals(".lnk", StringComparison.OrdinalIgnoreCase) || ext.Equals(".url", StringComparison.OrdinalIgnoreCase);
-        string cacheId = isVideo ? fullPath + "#v10s" : (isShortcut ? fullPath + "#sc5" : fullPath);
+        string cacheId = isVideo ? fullPath + "#vf15" : (isShortcut ? fullPath + "#sc5" : fullPath);
 
         int targetWidth = (!isShortcut && requestedWidthPx > StandardWidthPx) ? HighResWidthPx : StandardWidthPx;
         ulong key = ThumbnailCache.ComputeKey(cacheId, modifiedUtcTicks, targetWidth);
@@ -757,7 +949,7 @@ public sealed class ThumbnailService : IDisposable
     {
         try
         {
-            string childCacheId = cand.IsVideo ? cand.Path + "#v10s" : cand.Path;
+            string childCacheId = cand.IsVideo ? cand.Path + "#vf15" : cand.Path;
             ulong childKey = ThumbnailCache.ComputeKey(childCacheId, cand.ModifiedTicks, FolderCellWidthPx);
             if (_cache.TryGet(childKey, out byte[] cachedBytes) && cachedBytes.Length > 0)
             {
@@ -1138,7 +1330,7 @@ public sealed class ThumbnailService : IDisposable
                 return;
 
             var cand = picks[i];
-            string childCacheId = cand.IsVideo ? cand.Path + "#v10s" : cand.Path;
+            string childCacheId = cand.IsVideo ? cand.Path + "#vf15" : cand.Path;
             ulong childKey = ThumbnailCache.ComputeKey(childCacheId, cand.ModifiedTicks, FolderCellWidthPx);
             if (_cache.TryGet(childKey, out _))
                 continue;
@@ -1164,7 +1356,7 @@ public sealed class ThumbnailService : IDisposable
             return;
         }
 
-        string cacheId = cand.IsVideo ? cand.FullPath + "#v10s" : (cand.IsShortcut ? cand.FullPath + "#sc5" : cand.FullPath);
+        string cacheId = cand.IsVideo ? cand.FullPath + "#vf15" : (cand.IsShortcut ? cand.FullPath + "#sc5" : cand.FullPath);
         ulong key = ThumbnailCache.ComputeKey(cacheId, cand.ModifiedUtcTicks, StandardWidthPx);
 
         // Skip if already present in persistent disk cache
@@ -1267,6 +1459,8 @@ public sealed class ThumbnailService : IDisposable
         _cts.Dispose();
         _bgWarmSignal.Dispose();
         lock (_bgWarmLock) { _bgWarmCts.Dispose(); }
+        _vfSignal.Dispose();
+        lock (_vfLock) { _vfCts.Dispose(); }
         _workSignal.Dispose();
         foreach (var node in _bitmaps.Values)
             node.Value.Bitmap.Dispose();
@@ -1276,6 +1470,11 @@ public sealed class ThumbnailService : IDisposable
             DisposeBitmaps(node.Value.Result.Bitmaps);
         _folderPreviews.Clear();
         _folderLru.Clear();
+        foreach (var node in _videoFourFrames.Values)
+            DisposeBitmaps(node.Value.Frames);
+        _videoFourFrames.Clear();
+        _videoFourLru.Clear();
+        _videoFourMisses.Clear();
         _failed.Clear();
     }
 }

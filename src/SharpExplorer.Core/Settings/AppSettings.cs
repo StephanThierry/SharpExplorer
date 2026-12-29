@@ -62,6 +62,17 @@ public sealed class AppSettings
     public bool ShowSystemFiles { get; set; } = false;
     public bool ShowDotFiles { get; set; } = true;
     public bool ShowExtensions { get; set; } = true;
+    public bool ShowTypeColumn { get; set; } = true;
+    public bool ShowSizeColumn { get; set; } = true;
+    public bool ShowModifiedColumn { get; set; } = true;
+    public bool ShowExtensionColumn { get; set; } = false;
+    public bool ShowCreatedColumn { get; set; } = false;
+    public bool ShowDurationColumn { get; set; } = false;
+    public bool ShowResolutionColumn { get; set; } = false;
+    public bool ShowCodecColumn { get; set; } = false;
+    public bool ShowBitrateColumn { get; set; } = false;
+    public bool ShowExifDateTakenColumn { get; set; } = false;
+    public bool ShowExifCameraColumn { get; set; } = false;
     public bool SidebarDriveSpace { get; set; } = true;
     public bool SidebarDriveFree { get; set; } = false;
     public bool SidebarFolderTree { get; set; } = true;
@@ -76,6 +87,7 @@ public sealed class AppSettings
     public bool ShowSidebarWsl { get; set; } = true;
     public bool ShowSidebarLibraries { get; set; } = true;
     public bool ShowSidebarDevices { get; set; } = true;
+    public bool ShowSidebarGroups { get; set; } = true;
     public List<SidebarGroup> SidebarGroups { get; set; } = [];
     public List<string> CollapsedSidebarSections { get; set; } = [];
     [JsonIgnore]
@@ -92,7 +104,7 @@ public sealed class AppSettings
     public bool WslStripZoneIdentifier { get; set; } = true;
     public int DetailsRowHeight { get; set; } = 28;
     public double LargeThumbnailScale { get; set; } = 1.0;
-    public int VideoThumbnailSeekSeconds { get; set; } = 12;
+    public bool LargeVideoFourFrameGallery { get; set; } = false;
     public int ThumbnailCacheSizeMb { get; set; } = 1024;
     public string CustomIconsDirectory { get; set; } = "";
     public bool DismissedFfmpegPrompt { get; set; } = false;
@@ -126,6 +138,17 @@ public sealed class AppSettings
         ShowSystemFiles = ShowSystemFiles,
         ShowDotFiles = ShowDotFiles,
         ShowExtensions = ShowExtensions,
+        ShowTypeColumn = ShowTypeColumn,
+        ShowSizeColumn = ShowSizeColumn,
+        ShowModifiedColumn = ShowModifiedColumn,
+        ShowExtensionColumn = ShowExtensionColumn,
+        ShowCreatedColumn = ShowCreatedColumn,
+        ShowDurationColumn = ShowDurationColumn,
+        ShowResolutionColumn = ShowResolutionColumn,
+        ShowCodecColumn = ShowCodecColumn,
+        ShowBitrateColumn = ShowBitrateColumn,
+        ShowExifDateTakenColumn = ShowExifDateTakenColumn,
+        ShowExifCameraColumn = ShowExifCameraColumn,
         SidebarDriveSpace = SidebarDriveSpace,
         SidebarDriveFree = SidebarDriveFree,
         SidebarFolderTree = SidebarFolderTree,
@@ -140,6 +163,7 @@ public sealed class AppSettings
         ShowSidebarWsl = ShowSidebarWsl,
         ShowSidebarLibraries = ShowSidebarLibraries,
         ShowSidebarDevices = ShowSidebarDevices,
+        ShowSidebarGroups = ShowSidebarGroups,
         SidebarGroups = SidebarGroups.Select(g => g.Clone()).ToList(),
         CollapsedSidebarSections = [.. CollapsedSidebarSections],
         ShowFolderSizeColumns = ShowFolderSizeColumns,
@@ -155,7 +179,7 @@ public sealed class AppSettings
         WslStripZoneIdentifier = WslStripZoneIdentifier,
         DetailsRowHeight = DetailsRowHeight,
         LargeThumbnailScale = LargeThumbnailScale,
-        VideoThumbnailSeekSeconds = VideoThumbnailSeekSeconds,
+        LargeVideoFourFrameGallery = LargeVideoFourFrameGallery,
         ThumbnailCacheSizeMb = ThumbnailCacheSizeMb,
         CustomIconsDirectory = CustomIconsDirectory,
         DismissedFfmpegPrompt = DismissedFfmpegPrompt,

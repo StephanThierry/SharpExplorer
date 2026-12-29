@@ -349,11 +349,15 @@
                             Padding="10">
                 <Grid x:Name="PreviewPaneVideoHost" />
               </ScrollViewer>
-              <Border x:Name="PreviewPaneFolderScroll"
-                      IsVisible="False"
-                      Padding="14,12">
-                <StackPanel x:Name="PreviewPaneFolderInfoHost" Spacing="8" />
-              </Border>
+              <ScrollViewer x:Name="PreviewPaneFolderScroll"
+                            IsVisible="False"
+                            AllowAutoHide="False"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto">
+                <StackPanel x:Name="PreviewPaneFolderInfoHost"
+                            Margin="14,12,14,12"
+                            Spacing="8" />
+              </ScrollViewer>
             </Grid>
           </Border>
         </DockPanel>
@@ -569,6 +573,23 @@
                        Foreground="{DynamicResource SeMuted}"
                        Width="32"
                        VerticalAlignment="Center" />
+            <CheckBox x:Name="VideoFourFrameCheckBox"
+                      Margin="2,0,2,0"
+                      MinHeight="20"
+                      Padding="4,0,0,0"
+                      VerticalAlignment="Center"
+                      ToolTip.Tip="Show 4-frame video galleries in Large Icons (pre-captures frames in background: viewport first, then expanding outward)">
+              <Viewbox Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center">
+                <Canvas Width="24" Height="24">
+                  <Path Data="M3 4H21V20H3ZM12 4V20M3 12H21M7 4V6.5M17 4V6.5M7 17.5V20M17 17.5V20"
+                        Stroke="{DynamicResource SeText}"
+                        StrokeThickness="1.7"
+                        StrokeLineCap="Round"
+                        StrokeJoin="Round"
+                        Fill="Transparent" />
+                </Canvas>
+              </Viewbox>
+            </CheckBox>
             <Border Width="1" Height="14" Background="{DynamicResource SeBorder}" Margin="2,0" />
           </StackPanel>
           <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">

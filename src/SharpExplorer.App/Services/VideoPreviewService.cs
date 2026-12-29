@@ -13,12 +13,13 @@ namespace SharpExplorer.App.Services;
 public sealed class VideoPreviewService : IDisposable
 {
     public const int FrameWidthPx = 640;
+    public const int FourFrameWidthPx = FrameWidthPx;
+    public static readonly int[] FourFramePercents = VideoPreviewHelper.DefaultSamplePercents;
     private const string WindowsFfmpegDownloadUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip";
 
     private string? _ffmpegPath;
     private string? _ffprobePath;
     private readonly ThumbnailCache _cache;
-    public double GridThumbnailSeekSeconds { get; set; } = VideoPreviewHelper.GridThumbnailSeekSeconds;
     private readonly SemaphoreSlim _frameLimiter = new(2);
     private bool _disposed;
 
@@ -170,7 +171,7 @@ public sealed class VideoPreviewService : IDisposable
             psi.ArgumentList.Add(fullPath);
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeoutCts.CancelAfter(TimeSpan.FromSeconds(6));
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
             var linkedCt = timeoutCts.Token;
 
             using var proc = Process.Start(psi);
@@ -244,10 +245,118 @@ public sealed class VideoPreviewService : IDisposable
         }
     }
 
+    public bool TryGetCachedFourFrames(string fullPath, long modifiedUtcTicks, out byte[][] frames)
+    {
+        frames = new byte[4][];
+        for (int i = 0; i < 4; i++)
+        {
+            ulong key = ThumbnailCache.ComputeKey($"{fullPath}#vf{FourFramePercents[i]}", modifiedUtcTicks, FourFrameWidthPx);
+            if (!_cache.TryGet(key, out byte[] data) || data.Length == 0)
+            {
+                frames = [];
+                return false;
+            }
+            frames[i] = data;
+        }
+        return true;
+    }
+
+    public async Task<bool> ExtractFourFramesAsync(string fullPath, long modifiedUtcTicks, CancellationToken ct)
+    {
+        if (_disposed || string.IsNullOrEmpty(_ffmpegPath) || ct.IsCancellationRequested || !File.Exists(fullPath))
+            return false;
+
+        if (TryGetCachedFourFrames(fullPath, modifiedUtcTicks, out _))
+            return true;
+
+        double duration = 0;
+        try
+        {
+            if (!MediaDurationReader.TryReadDurationSeconds(fullPath, out duration) || duration <= 0)
+            {
+                var meta = await ProbeMetadataAsync(fullPath, ct).ConfigureAwait(false);
+                if (meta is { DurationSeconds: > 0 } m)
+                    duration = m.DurationSeconds;
+            }
+        }
+        catch { }
+
+        if (duration <= 0 || ct.IsCancellationRequested)
+            return false;
+
+        try
+        {
+            for (int i = 0; i < FourFramePercents.Length; i++)
+            {
+                if (ct.IsCancellationRequested)
+                    return false;
+
+                int pct = FourFramePercents[i];
+                ulong key = ThumbnailCache.ComputeKey($"{fullPath}#vf{pct}", modifiedUtcTicks, FourFrameWidthPx);
+                if (_cache.TryGet(key, out byte[] existing) && existing.Length > 0)
+                    continue;
+
+                double ts = Math.Max(0, duration * pct / 100.0);
+                byte[]? jpeg = null;
+                bool acquired = false;
+                try
+                {
+                    // Acquire per frame so single-frame viewport thumbnails can interleave on slow/NAS drives.
+                    await _frameLimiter.WaitAsync(ct).ConfigureAwait(false);
+                    acquired = true;
+                    if (ct.IsCancellationRequested)
+                        return false;
+
+                    jpeg = await RunFfmpegFrameAsync(fullPath, ts, FourFrameWidthPx, ct).ConfigureAwait(false);
+                    if ((jpeg is null || jpeg.Length == 0) && ts > 0 && !ct.IsCancellationRequested)
+                        jpeg = await RunFfmpegFrameAsync(fullPath, 0.0, FourFrameWidthPx, ct).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (acquired && !_disposed)
+                    {
+                        try { _frameLimiter.Release(); } catch (ObjectDisposedException) { }
+                    }
+                }
+
+                if (jpeg is null || jpeg.Length == 0)
+                    return false;
+
+                _cache.Put(key, jpeg);
+            }
+
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public async Task<byte[]?> ExtractGridThumbnailJpegAsync(string fullPath, int maxWidthPx, CancellationToken ct)
     {
         if (_disposed || string.IsNullOrEmpty(_ffmpegPath) || ct.IsCancellationRequested)
             return null;
+
+        long modTicks = 0;
+        try { modTicks = File.GetLastWriteTimeUtc(fullPath).Ticks; } catch { }
+
+        double duration = 0;
+        try
+        {
+            if (!MediaDurationReader.TryReadDurationSeconds(fullPath, out duration))
+                duration = 0;
+        }
+        catch
+        {
+            duration = 0;
+        }
+
+        // Reuse the shared 15% frame (#vf15 at 640px) across single thumbs, 4-frame galleries, and Preview Pane
+        int firstPct = VideoPreviewHelper.DefaultSamplePercents[0];
+        double seekSec = duration > 0 ? Math.Max(0.0, duration * firstPct / 100.0) : 2.0;
+        if (modTicks > 0)
+            return await ExtractFrameJpegAsync(fullPath, modTicks, firstPct, seekSec, ct).ConfigureAwait(false);
 
         bool acquired = false;
         try
@@ -257,18 +366,6 @@ public sealed class VideoPreviewService : IDisposable
             if (ct.IsCancellationRequested) return null;
 
             int width = Math.Clamp(maxWidthPx, 120, 1280);
-            double duration = 0;
-            try
-            {
-                if (!MediaDurationReader.TryReadDurationSeconds(fullPath, out duration))
-                    duration = 0;
-            }
-            catch
-            {
-                duration = 0;
-            }
-
-            double seekSec = VideoPreviewHelper.ComputeGridThumbnailTimestamp(duration, GridThumbnailSeekSeconds);
             byte[]? jpeg = await RunFfmpegFrameAsync(fullPath, seekSec, width, ct).ConfigureAwait(false);
             if ((jpeg is null || jpeg.Length == 0) && seekSec > 2.0 && !ct.IsCancellationRequested)
                 jpeg = await RunFfmpegFrameAsync(fullPath, 2.0, width, ct).ConfigureAwait(false);
@@ -323,7 +420,7 @@ public sealed class VideoPreviewService : IDisposable
         psi.ArgumentList.Add("pipe:1");
 
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeoutCts.CancelAfter(TimeSpan.FromSeconds(12));
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(20));
         var linkedCt = timeoutCts.Token;
 
         using var proc = Process.Start(psi);

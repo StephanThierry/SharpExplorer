@@ -681,7 +681,8 @@ public static class AppDialogs
         var chkSecCloud = new CheckBox { Content = "Cloud", IsChecked = settings.ShowSidebarCloud, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
         var chkSecWsl = new CheckBox { Content = "WSL", IsChecked = settings.ShowSidebarWsl, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
         var chkSecLibraries = new CheckBox { Content = "Libraries", IsChecked = settings.ShowSidebarLibraries, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
-        var chkSecDevices = new CheckBox { Content = "Devices", IsChecked = settings.ShowSidebarDevices, Foreground = text, FontSize = 12.5 };
+        var chkSecDevices = new CheckBox { Content = "Devices", IsChecked = settings.ShowSidebarDevices, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
+        var chkSecGroups = new CheckBox { Content = "Groups", IsChecked = settings.ShowSidebarGroups, Foreground = text, FontSize = 12.5 };
         var chkHidden = new CheckBox { Content = "Show hidden files and folders", IsChecked = settings.ShowHidden, Foreground = text, FontSize = 12.8 };
         var chkInlineSizes = new CheckBox { Content = "Show Folder Size Analyzer columns in Details view (Size, Allocated, % of Parent)", IsChecked = settings.ShowFolderSizeColumns, Foreground = text, FontSize = 12.8 };
 
@@ -760,30 +761,6 @@ public static class AppDialogs
             Foreground = muted,
             TextWrapping = TextWrapping.Wrap
         };
-        var videoSeekInput = new NumericUpDown
-        {
-            Minimum = 0,
-            Maximum = 3600,
-            Increment = 1,
-            FormatString = "0",
-            Value = Math.Clamp(settings.VideoThumbnailSeekSeconds, 0, 3600),
-            Width = 148,
-            VerticalAlignment = VerticalAlignment.Center
-        };
-        var videoSeekRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        videoSeekRow.Children.Add(new StackPanel
-        {
-            Spacing = 2,
-            VerticalAlignment = VerticalAlignment.Center,
-            Children =
-            {
-                new TextBlock { Text = "Video thumbnail frame (seconds)", FontSize = 12.6, FontWeight = FontWeight.Medium, Foreground = text },
-                new TextBlock { Text = "Grabs the thumbnail from this many seconds into the video (default: 12 s). Shorter clips use the 50% midpoint.", FontSize = 11.2, Foreground = muted, TextWrapping = TextWrapping.Wrap }
-            }
-        });
-        Grid.SetColumn(videoSeekInput, 1);
-        videoSeekRow.Children.Add(videoSeekInput);
-
         var thumbCacheSizeInput = new NumericUpDown
         {
             Minimum = 64,
@@ -1147,7 +1124,7 @@ public static class AppDialogs
         {
             Orientation = Orientation.Horizontal,
             Margin = new Thickness(0, 2, 0, 0),
-            Children = { chkSecCloud, chkSecWsl, chkSecLibraries, chkSecDevices }
+            Children = { chkSecCloud, chkSecWsl, chkSecLibraries, chkSecDevices, chkSecGroups }
         };
         var sidebarSectionsCard = MakeCard(
             "SIDEBAR SECTIONS",
@@ -1175,7 +1152,6 @@ public static class AppDialogs
         };
         var thumbCard = MakeCard(
             "THUMBNAIL CACHE & STORAGE",
-            videoSeekRow,
             thumbCacheSizeRow,
             customIconsRow,
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
@@ -1300,13 +1276,13 @@ public static class AppDialogs
             settings.ShowSidebarWsl = chkSecWsl.IsChecked == true;
             settings.ShowSidebarLibraries = chkSecLibraries.IsChecked == true;
             settings.ShowSidebarDevices = chkSecDevices.IsChecked == true;
+            settings.ShowSidebarGroups = chkSecGroups.IsChecked == true;
             settings.ShowHidden = chkHidden.IsChecked == true;
             settings.ShowFolderSizeColumns = chkInlineSizes.IsChecked == true;
             settings.QueueFileOps = chkQueue.IsChecked == true;
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
             settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
-            settings.VideoThumbnailSeekSeconds = (int)Math.Clamp((double)(videoSeekInput.Value ?? 12m), 0, 3600);
             settings.ThumbnailCacheSizeMb = (int)Math.Clamp((double)(thumbCacheSizeInput.Value ?? 1024m), 64, 65536);
             settings.CustomIconsDirectory = (customIconsBox.Text ?? "").Trim();
             settings.AddressCommands = chkCmd.IsChecked == true;

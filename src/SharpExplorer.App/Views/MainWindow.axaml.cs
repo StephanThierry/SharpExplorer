@@ -94,6 +94,8 @@ public sealed partial class MainWindow : Window
     private PreviewPluginHost? _previewPlugins;
     private readonly List<Bitmap> _previewPaneVideoBitmaps = [];
     private readonly List<Image> _previewPaneVideoImages = [];
+    private readonly List<Bitmap> _previewMarkdownBitmaps = [];
+    private bool _markdownRawMode;
     private (List<string> Paths, bool IsCut)? _clipboard;
 
     private CancellationTokenSource? _listCts;
@@ -267,14 +269,38 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.SpringLoadedFoldersEnabled = settings.SpringLoadedFolders;
         Canvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
         SecondaryCanvas.ShowFolderSizeColumns = settings.ShowFolderSizeColumns;
+        Canvas.ShowTypeColumn = settings.ShowTypeColumn;
+        SecondaryCanvas.ShowTypeColumn = settings.ShowTypeColumn;
+        Canvas.ShowSizeColumn = settings.ShowSizeColumn;
+        SecondaryCanvas.ShowSizeColumn = settings.ShowSizeColumn;
+        Canvas.ShowModifiedColumn = settings.ShowModifiedColumn;
+        SecondaryCanvas.ShowModifiedColumn = settings.ShowModifiedColumn;
+        Canvas.ShowExtensionColumn = settings.ShowExtensionColumn;
+        SecondaryCanvas.ShowExtensionColumn = settings.ShowExtensionColumn;
+        Canvas.ShowCreatedColumn = settings.ShowCreatedColumn;
+        SecondaryCanvas.ShowCreatedColumn = settings.ShowCreatedColumn;
+        Canvas.ShowDurationColumn = settings.ShowDurationColumn;
+        SecondaryCanvas.ShowDurationColumn = settings.ShowDurationColumn;
+        Canvas.ShowResolutionColumn = settings.ShowResolutionColumn;
+        SecondaryCanvas.ShowResolutionColumn = settings.ShowResolutionColumn;
+        Canvas.ShowCodecColumn = settings.ShowCodecColumn;
+        SecondaryCanvas.ShowCodecColumn = settings.ShowCodecColumn;
+        Canvas.ShowBitrateColumn = settings.ShowBitrateColumn;
+        SecondaryCanvas.ShowBitrateColumn = settings.ShowBitrateColumn;
+        Canvas.ShowExifDateTakenColumn = settings.ShowExifDateTakenColumn;
+        SecondaryCanvas.ShowExifDateTakenColumn = settings.ShowExifDateTakenColumn;
+        Canvas.ShowExifCameraColumn = settings.ShowExifCameraColumn;
+        SecondaryCanvas.ShowExifCameraColumn = settings.ShowExifCameraColumn;
         _secondaryTab.Filter.ShowHidden = settings.ShowHidden;
         _secondaryTab.Filter.ShowSystem = settings.ShowSystemFiles;
         _secondaryTab.Filter.ShowDotFiles = settings.ShowDotFiles;
         Canvas.LargeThumbnailScale = settings.LargeThumbnailScale;
         SecondaryCanvas.LargeThumbnailScale = settings.LargeThumbnailScale;
-        _videoPreview.GridThumbnailSeekSeconds = Math.Clamp(settings.VideoThumbnailSeekSeconds, 0, 3600);
         LargeThumbSlider.Value = Canvas.LargeThumbnailScale;
         LargeThumbScaleLabel.Text = $"{Canvas.LargeThumbnailScale.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)}x";
+        Canvas.VideoFourFrameGallery = settings.LargeVideoFourFrameGallery;
+        SecondaryCanvas.VideoFourFrameGallery = settings.LargeVideoFourFrameGallery;
+        VideoFourFrameCheckBox.IsChecked = settings.LargeVideoFourFrameGallery;
         if (WorkspaceGrid.ColumnDefinitions.Count > 0)
             WorkspaceGrid.ColumnDefinitions[0].Width = new GridLength(Math.Clamp(settings.SidebarWidth, 190, 460), GridUnitType.Pixel);
         if (!demoMode)
@@ -424,6 +450,17 @@ public sealed partial class MainWindow : Window
         ViewGridMediumButton.Click += (_, _) => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Medium);
         ViewGridLargeButton.Click += (_, _) => SetViewSelection(ViewMode.GridTiles, ThumbnailSize.Large);
         NewItemButton.Click += (_, _) => OpenNewItemMenu();
+        VideoFourFrameCheckBox.IsCheckedChanged += (_, _) =>
+        {
+            bool enabled = VideoFourFrameCheckBox.IsChecked == true;
+            _settings.LargeVideoFourFrameGallery = enabled;
+            Canvas.VideoFourFrameGallery = enabled;
+            SecondaryCanvas.VideoFourFrameGallery = enabled;
+            if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+            Canvas.InvalidateVisual();
+            if (_dualPaneOpen) SecondaryCanvas.InvalidateVisual();
+            ScheduleVideoFourFrameQueue();
+        };
         Canvas.ThumbnailSizeChanged += sz =>
         {
             SecondaryCanvas.GridThumbnailSize = sz;
@@ -551,6 +588,7 @@ public sealed partial class MainWindow : Window
         Canvas.HoverChanged += (idx, pt) => OnCanvasHoverChanged(Canvas, ActiveTab, idx, pt);
         Canvas.TypeAheadChanged += q => StatusMessage.Text = $"Jump: \"{q}\"";
         Canvas.ColumnHeaderClicked += OnColumnHeaderClicked;
+        Canvas.ColumnHeaderContextMenuRequested += _ => OpenColumnChooserMenu(Canvas);
         Canvas.NavigateUpRequested += GoUp;
         Canvas.ScrollStateChanged += OnCanvasScrollChanged;
         Canvas.SelectionChanged += _ => { bool changed = _secondaryActive; _secondaryActive = false; UpdateActivePaneOutline(); if (changed) { SyncAddressBarToActivePane(); UpdateToolbarIcons(); } UpdateStatusBar(); if (_previewPaneOpen) UpdatePreviewPane(); if (QuickPreviewPanel.IsVisible) ShowQuickPreviewForCanvas(Canvas, ActiveTab); };
@@ -566,6 +604,7 @@ public sealed partial class MainWindow : Window
         SecondaryCanvas.FilesDropped += req => HandleFileDropRequest(SecondaryCanvas, _secondaryTab, isSecondary: true, req);
         SecondaryCanvas.ExternalMoveCompleted += () => _ = RefreshPaneAsync(_secondaryTab, isSecondary: true);
         SecondaryCanvas.ColumnHeaderClicked += OnSecondaryColumnHeaderClicked;
+        SecondaryCanvas.ColumnHeaderContextMenuRequested += _ => OpenColumnChooserMenu(SecondaryCanvas);
         SecondaryCanvas.NavigateUpRequested += GoUpSecondary;
         SecondaryCanvas.ScrollStateChanged += OnSecondaryCanvasScrollChanged;
 
@@ -1671,7 +1710,6 @@ public sealed partial class MainWindow : Window
             SecondaryCanvas.PlainDragMode = _settings.PlainDrag;
             Canvas.SpringLoadedFoldersEnabled = _settings.SpringLoadedFolders;
             SecondaryCanvas.SpringLoadedFoldersEnabled = _settings.SpringLoadedFolders;
-            _videoPreview.GridThumbnailSeekSeconds = Math.Clamp(_settings.VideoThumbnailSeekSeconds, 0, 3600);
             _thumbnails?.SetMaxDiskCacheBytes(Math.Clamp(_settings.ThumbnailCacheSizeMb, 64, 65536) * 1024L * 1024L);
             App.ApplyTheme(_settings.Theme);
             SyncThemeVisuals();
@@ -3856,6 +3894,248 @@ public sealed partial class MainWindow : Window
             : LucideIcon.ThemeMoon);
     }
 
+    private void OpenColumnChooserMenu(FileCanvas anchorCanvas)
+    {
+        _activeContextMenu?.Close();
+        var menu = new ContextMenu();
+        var accentBrush = AppDialogs.ResolveThemeBrushForDark("SeAccent", _isDark);
+
+        MenuItem MakeColItem(string label, bool isChecked, Action onToggle, bool isEnabled = true)
+        {
+            var icon = new Viewbox
+            {
+                Width = 14,
+                Height = 14,
+                Stretch = Stretch.Uniform,
+                IsVisible = isChecked,
+                Child = LucideIcon.Create("M20 6L9 17L4 12", 14, accentBrush, 2.2)
+            };
+            var item = new MenuItem
+            {
+                Header = label,
+                Icon = icon,
+                IsEnabled = isEnabled
+            };
+            if (isEnabled)
+            {
+                item.Click += (_, _) =>
+                {
+                    onToggle();
+                    if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+                };
+            }
+            return item;
+        }
+
+        menu.Items.Add(MakeColItem("Name", isChecked: true, onToggle: () => { }, isEnabled: false));
+        menu.Items.Add(MakeColItem("Type", _settings.ShowTypeColumn, () =>
+        {
+            _settings.ShowTypeColumn = !_settings.ShowTypeColumn;
+            Canvas.ShowTypeColumn = _settings.ShowTypeColumn;
+            SecondaryCanvas.ShowTypeColumn = _settings.ShowTypeColumn;
+        }));
+        menu.Items.Add(MakeColItem("Size", _settings.ShowSizeColumn, () =>
+        {
+            _settings.ShowSizeColumn = !_settings.ShowSizeColumn;
+            Canvas.ShowSizeColumn = _settings.ShowSizeColumn;
+            SecondaryCanvas.ShowSizeColumn = _settings.ShowSizeColumn;
+        }));
+        menu.Items.Add(MakeColItem("Allocated & % of Parent", _settings.ShowFolderSizeColumns, () =>
+        {
+            ToggleFolderSizeColumns();
+        }));
+        menu.Items.Add(MakeColItem("Modified", _settings.ShowModifiedColumn, () =>
+        {
+            _settings.ShowModifiedColumn = !_settings.ShowModifiedColumn;
+            Canvas.ShowModifiedColumn = _settings.ShowModifiedColumn;
+            SecondaryCanvas.ShowModifiedColumn = _settings.ShowModifiedColumn;
+        }));
+        menu.Items.Add(MakeColItem("Created", _settings.ShowCreatedColumn, () =>
+        {
+            _settings.ShowCreatedColumn = !_settings.ShowCreatedColumn;
+            Canvas.ShowCreatedColumn = _settings.ShowCreatedColumn;
+            SecondaryCanvas.ShowCreatedColumn = _settings.ShowCreatedColumn;
+        }));
+        menu.Items.Add(MakeColItem("Extension", _settings.ShowExtensionColumn, () =>
+        {
+            _settings.ShowExtensionColumn = !_settings.ShowExtensionColumn;
+            Canvas.ShowExtensionColumn = _settings.ShowExtensionColumn;
+            SecondaryCanvas.ShowExtensionColumn = _settings.ShowExtensionColumn;
+        }));
+        menu.Items.Add(new Separator());
+        menu.Items.Add(MakeColItem("Duration", _settings.ShowDurationColumn, () =>
+        {
+            _settings.ShowDurationColumn = !_settings.ShowDurationColumn;
+            Canvas.ShowDurationColumn = _settings.ShowDurationColumn;
+            SecondaryCanvas.ShowDurationColumn = _settings.ShowDurationColumn;
+            if (_settings.ShowDurationColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+        menu.Items.Add(MakeColItem("Resolution", _settings.ShowResolutionColumn, () =>
+        {
+            _settings.ShowResolutionColumn = !_settings.ShowResolutionColumn;
+            Canvas.ShowResolutionColumn = _settings.ShowResolutionColumn;
+            SecondaryCanvas.ShowResolutionColumn = _settings.ShowResolutionColumn;
+            if (_settings.ShowResolutionColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+        menu.Items.Add(MakeColItem("Codec", _settings.ShowCodecColumn, () =>
+        {
+            _settings.ShowCodecColumn = !_settings.ShowCodecColumn;
+            Canvas.ShowCodecColumn = _settings.ShowCodecColumn;
+            SecondaryCanvas.ShowCodecColumn = _settings.ShowCodecColumn;
+            if (_settings.ShowCodecColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+        menu.Items.Add(MakeColItem("Bitrate", _settings.ShowBitrateColumn, () =>
+        {
+            _settings.ShowBitrateColumn = !_settings.ShowBitrateColumn;
+            Canvas.ShowBitrateColumn = _settings.ShowBitrateColumn;
+            SecondaryCanvas.ShowBitrateColumn = _settings.ShowBitrateColumn;
+            if (_settings.ShowBitrateColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+        menu.Items.Add(MakeColItem("EXIF Date Taken", _settings.ShowExifDateTakenColumn, () =>
+        {
+            _settings.ShowExifDateTakenColumn = !_settings.ShowExifDateTakenColumn;
+            Canvas.ShowExifDateTakenColumn = _settings.ShowExifDateTakenColumn;
+            SecondaryCanvas.ShowExifDateTakenColumn = _settings.ShowExifDateTakenColumn;
+            if (_settings.ShowExifDateTakenColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+        menu.Items.Add(MakeColItem("EXIF Camera", _settings.ShowExifCameraColumn, () =>
+        {
+            _settings.ShowExifCameraColumn = !_settings.ShowExifCameraColumn;
+            Canvas.ShowExifCameraColumn = _settings.ShowExifCameraColumn;
+            SecondaryCanvas.ShowExifCameraColumn = _settings.ShowExifCameraColumn;
+            if (_settings.ShowExifCameraColumn) StartExtraColumnMetadataScan(ActiveTab, Canvas);
+        }));
+
+        menu.Closed += (_, _) => { if (ReferenceEquals(_activeContextMenu, menu)) _activeContextMenu = null; };
+        _activeContextMenu = menu;
+        menu.Open(anchorCanvas);
+    }
+
+    private CancellationTokenSource? _extraColCts;
+
+    private bool AnyLazyExtraColumnEnabled =>
+        _settings.ShowDurationColumn
+        || _settings.ShowResolutionColumn
+        || _settings.ShowCodecColumn
+        || _settings.ShowBitrateColumn
+        || _settings.ShowExifDateTakenColumn
+        || _settings.ShowExifCameraColumn;
+
+    private void StartExtraColumnMetadataScan(TabState tab, FileCanvas targetCanvas)
+    {
+        if (_demoMode || !AnyLazyExtraColumnEnabled || string.IsNullOrWhiteSpace(tab.Path) || tab.Catalog.VisibleCount == 0)
+        {
+            targetCanvas.SetExtraColumnMetadata(null);
+            return;
+        }
+
+        _extraColCts?.Cancel();
+        _extraColCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _extraColCts = cts;
+        var ct = cts.Token;
+
+        string dir = tab.Path;
+        bool needDur = _settings.ShowDurationColumn;
+        bool needRes = _settings.ShowResolutionColumn;
+        bool needCodec = _settings.ShowCodecColumn;
+        bool needBitrate = _settings.ShowBitrateColumn;
+        bool needExif = _settings.ShowExifDateTakenColumn || _settings.ShowExifCameraColumn;
+
+        var items = new List<(string Name, string FullPath, string Ext, long Size)>();
+        for (int i = 0; i < tab.Catalog.VisibleCount; i++)
+        {
+            ref readonly var e = ref tab.Catalog.GetVisibleEntry(i);
+            if (e.IsDirectory || e.IsCloudPlaceholder) continue;
+            string ext = e.ExtensionId == 0 ? "" : tab.Catalog.Extensions.GetExtension(e.ExtensionId);
+            string name = tab.Catalog.GetNameString(in e);
+            items.Add((name, Path.Combine(dir, name), ext, e.Size));
+        }
+
+        targetCanvas.SetExtraColumnMetadata(null);
+        if (items.Count == 0) return;
+
+        _ = Task.Run(async () =>
+        {
+            var results = new Dictionary<string, SharpExplorer.Core.Cache.ExtraColumnMetadata>(StringComparer.OrdinalIgnoreCase);
+            long lastPost = Environment.TickCount64;
+
+            for (int i = 0; i < items.Count && !ct.IsCancellationRequested; i++)
+            {
+                var (name, fullPath, ext, size) = items[i];
+                bool isImage = SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedImageExtension(ext);
+                bool isVideo = !isImage && SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(ext);
+                bool isMedia = isVideo || SharpExplorer.Core.Cache.MediaDurationReader.IsMediaExtension(ext);
+
+                string durStr = "", resStr = "", codecStr = "", bitrateStr = "", takenStr = "", camStr = "";
+
+                if (isImage && (needRes || needExif))
+                {
+                    if (SharpExplorer.Core.Cache.MediaAndExifMetadataReader.TryReadImageMetadata(
+                            fullPath, needRes, needExif, out int iw, out int ih, out string dt, out string cam))
+                    {
+                        if (needRes && iw > 0 && ih > 0) resStr = $"{iw}×{ih}";
+                        if (_settings.ShowExifDateTakenColumn) takenStr = dt;
+                        if (_settings.ShowExifCameraColumn) camStr = cam;
+                    }
+                }
+                else if (isMedia && (needDur || needRes || needCodec || needBitrate))
+                {
+                    double durSec = 0;
+                    if ((needDur || needBitrate) && SharpExplorer.Core.Cache.MediaDurationReader.TryReadDurationSeconds(fullPath, out durSec) && durSec > 0)
+                    {
+                        if (needDur) durStr = SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(durSec);
+                        if (needBitrate && size > 0)
+                            bitrateStr = SharpExplorer.Core.Cache.MediaAndExifMetadataReader.FormatBitrate((long)(size * 8.0 / durSec));
+                    }
+                    if ((needCodec || (needRes && isVideo) || (needDur && durStr.Length == 0)) && _videoPreview.IsAvailable)
+                    {
+                        var meta = await _videoPreview.ProbeMetadataAsync(fullPath, ct).ConfigureAwait(false);
+                        if (meta is { } m)
+                        {
+                            if (needDur && durStr.Length == 0 && m.DurationSeconds > 0)
+                                durStr = SharpExplorer.Core.Cache.VideoPreviewHelper.FormatTimestamp(m.DurationSeconds);
+                            if (needBitrate && bitrateStr.Length == 0 && m.DurationSeconds > 0 && size > 0)
+                                bitrateStr = SharpExplorer.Core.Cache.MediaAndExifMetadataReader.FormatBitrate((long)(size * 8.0 / m.DurationSeconds));
+                            if (needRes && m.Width > 0 && m.Height > 0)
+                                resStr = $"{m.Width}×{m.Height}";
+                            if (needCodec && !string.IsNullOrEmpty(m.Codec))
+                                codecStr = m.Codec.ToUpperInvariant();
+                        }
+                    }
+                }
+
+                if (durStr.Length > 0 || resStr.Length > 0 || codecStr.Length > 0
+                    || bitrateStr.Length > 0 || takenStr.Length > 0 || camStr.Length > 0)
+                {
+                    results[name] = new SharpExplorer.Core.Cache.ExtraColumnMetadata(durStr, resStr, codecStr, bitrateStr, takenStr, camStr);
+                }
+
+                long now = Environment.TickCount64;
+                if (now - lastPost >= 150)
+                {
+                    lastPost = now;
+                    var snap = new Dictionary<string, SharpExplorer.Core.Cache.ExtraColumnMetadata>(results, StringComparer.OrdinalIgnoreCase);
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested && ReferenceEquals(tab, ActiveTab))
+                            targetCanvas.SetExtraColumnMetadata(snap);
+                    });
+                }
+            }
+
+            if (!ct.IsCancellationRequested)
+            {
+                var finalSnap = new Dictionary<string, SharpExplorer.Core.Cache.ExtraColumnMetadata>(results, StringComparer.OrdinalIgnoreCase);
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (!ct.IsCancellationRequested && ReferenceEquals(tab, ActiveTab))
+                        targetCanvas.SetExtraColumnMetadata(finalSnap);
+                });
+            }
+        }, ct);
+    }
+
     private void OpenNewItemMenu()
     {
         bool useSec = _dualPaneOpen && _secondaryActive;
@@ -3891,8 +4171,11 @@ public sealed partial class MainWindow : Window
             if (_tabs.Count > 0)
                 ActiveTab.GridThumbnailSize = sz;
         }
+        Canvas.ScrollSelectedToTop();
+        SecondaryCanvas.ScrollSelectedToTop();
         _settings.DefaultView = mode;
         UpdateViewButtonsState();
+        ScheduleVideoFourFrameQueue();
     }
 
     private void UpdateViewButtonsState()
@@ -4466,6 +4749,8 @@ public sealed partial class MainWindow : Window
             AddCollapsibleSection("libraries", "LIBRARIES", _discoveredPlaces.Libraries, LucideIcon.Library, _isDark ? "#A78BFA" : "#7C3AED");
 
         // Custom Sidebar Groups (user-defined, drag-drop folders onto header)
+        if (_settings.ShowSidebarGroups)
+        {
         var groupsSection = new StackPanel { Spacing = 2 };
         var grpHdr = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Margin = new Thickness(8, 0, 2, 1) };
         grpHdr.Children.Add(new TextBlock
@@ -4501,7 +4786,7 @@ public sealed partial class MainWindow : Window
         foreach (var grp in _sidebarGroups.Groups)
         {
             string gName = grp.Name;
-            var hdrRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
+            var hdrRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
             var toggleBtn = new Button
             {
                 Classes = { "icon-btn" },
@@ -4546,6 +4831,27 @@ public sealed partial class MainWindow : Window
             };
             Grid.SetColumn(addCurBtn, 1);
             hdrRow.Children.Add(addCurBtn);
+
+            var delGrpBtn = new Button
+            {
+                Classes = { "icon-btn" },
+                Width = 18,
+                Height = 18,
+                CornerRadius = new CornerRadius(4),
+                Content = LucideIcon.Create(LucideIcon.Trash, 10, muted)
+            };
+            ToolTip.SetTip(delGrpBtn, $"Delete group '{gName}'");
+            delGrpBtn.Click += (_, _) =>
+            {
+                if (_sidebarGroups.RemoveGroup(gName))
+                {
+                    _settings.SidebarGroups = _sidebarGroups.Export();
+                    if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+                    RenderExtraPlaces();
+                }
+            };
+            Grid.SetColumn(delGrpBtn, 2);
+            hdrRow.Children.Add(delGrpBtn);
             groupsSection.Children.Add(hdrRow);
 
             if (!grp.Collapsed)
@@ -4602,6 +4908,7 @@ public sealed partial class MainWindow : Window
             }
         }
         ExtraPlacesHost.Children.Add(groupsSection);
+        }
 
         if (_settings.ShowSidebarDevices)
             AddCollapsibleSection("devices", "DEVICES", _discoveredPlaces.MtpDevices, LucideIcon.Smartphone, _isDark ? "#34D399" : "#059669");
@@ -5756,6 +6063,99 @@ public sealed partial class MainWindow : Window
         }
         StartIntegratedSizeScan(tab.Path);
         ScheduleInactiveTabThumbWarm();
+        ScheduleVideoFourFrameQueue();
+        StartExtraColumnMetadataScan(tab, Canvas);
+    }
+
+    private CancellationTokenSource? _vfDebounceCts;
+
+    private void ScheduleVideoFourFrameQueueDebounced()
+    {
+        _vfDebounceCts?.Cancel();
+        _vfDebounceCts?.Dispose();
+        var cts = new CancellationTokenSource();
+        _vfDebounceCts = cts;
+        var ct = cts.Token;
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(250, ct).ConfigureAwait(false);
+                if (!ct.IsCancellationRequested)
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (!ct.IsCancellationRequested)
+                            ScheduleVideoFourFrameQueue();
+                    });
+            }
+            catch (OperationCanceledException) { }
+        }, ct);
+    }
+
+    /// <summary>
+    /// Builds the 4-frame video gallery extraction queue ordered:
+    /// 1) videos inside the active viewport, then
+    /// 2) expanding outward in both directions (+1, -1, +2, -2, ...) by increasing distance.
+    /// </summary>
+    private void ScheduleVideoFourFrameQueue()
+    {
+        if (_demoMode || _thumbnails is null)
+            return;
+
+        bool isLargeGrid = Canvas.ViewMode is ViewMode.GridTiles or ViewMode.GridCards or ViewMode.GridPhotos
+            && Canvas.GridThumbnailSize == ThumbnailSize.Large;
+        if (!_settings.LargeVideoFourFrameGallery || !_videoPreview.IsAvailable || !isLargeGrid || _tabs.Count == 0)
+        {
+            _thumbnails.SetVideoFourFrameQueue([]);
+            return;
+        }
+
+        var tab = ActiveTab;
+        int total = tab.Catalog.VisibleCount;
+        if (tab.IsLoading || total <= 0 || string.IsNullOrWhiteSpace(tab.Path))
+        {
+            _thumbnails.SetVideoFourFrameQueue([]);
+            return;
+        }
+
+        const int MaxFourFrameQueue = 96;
+        int first = Math.Clamp(Canvas.LastFirstVisibleIndex, 0, total - 1);
+        int last = Canvas.LastLastVisibleIndex >= first
+            ? Math.Clamp(Canvas.LastLastVisibleIndex, 0, total - 1)
+            : Math.Min(total - 1, first + 24);
+
+        var ordered = new List<(string FullPath, long ModifiedUtcTicks)>(Math.Min(MaxFourFrameQueue, total));
+
+        void TryAddVideo(int idx)
+        {
+            if (ordered.Count >= MaxFourFrameQueue)
+                return;
+            ref readonly var entry = ref tab.Catalog.GetVisibleEntry(idx);
+            if (entry.IsDirectory || entry.IsCloudPlaceholder)
+                return;
+            string ext = entry.ExtensionId == 0 ? "" : tab.Catalog.Extensions.GetExtension(entry.ExtensionId);
+            if (!SharpExplorer.Core.Cache.ThumbnailCache.IsSupportedVideoExtension(ext))
+                return;
+            string name = tab.Catalog.GetNameString(in entry);
+            ordered.Add((Path.Combine(tab.Path, name), entry.ModifiedUtcTicks));
+        }
+
+        // 1. Videos inside the active viewport first
+        for (int i = first; i <= last && ordered.Count < MaxFourFrameQueue; i++)
+            TryAddVideo(i);
+
+        // 2. Expand outward in both directions (+1, -1, +2, -2, ...)
+        for (int dist = 1; ordered.Count < MaxFourFrameQueue; dist++)
+        {
+            int right = last + dist;
+            int left = first - dist;
+            if (right >= total && left < 0)
+                break;
+            if (right < total) TryAddVideo(right);
+            if (left >= 0) TryAddVideo(left);
+        }
+
+        _thumbnails.SetVideoFourFrameQueue(ordered, () => Canvas.InvalidateVisual());
     }
 
     /// <summary>
@@ -6102,6 +6502,8 @@ public sealed partial class MainWindow : Window
             if (_settings.SidebarFolderTree) RenderDrives();
             StartIntegratedSizeScan(normalized);
             ScheduleInactiveTabThumbWarm();
+            ScheduleVideoFourFrameQueue();
+            StartExtraColumnMetadataScan(tab, Canvas);
             if (!_demoMode)
             {
                 _lastGitRefreshTick = Environment.TickCount64;
@@ -6703,6 +7105,8 @@ public sealed partial class MainWindow : Window
 
                     Canvas.Bind(tab.Catalog, tab.SortSpec, null);
                     UpdateStatusBar();
+                    if (isFinal)
+                        ScheduleVideoFourFrameQueueDebounced();
                 });
             }
 
@@ -6772,7 +7176,7 @@ public sealed partial class MainWindow : Window
                         }
 
                         long nowMs = sw.ElapsedMilliseconds;
-                        if (nowMs - lastFlushMs >= 150)
+                        if (nowMs - lastFlushMs >= 400)
                         {
                             lastFlushMs = nowMs;
                             FlushBatch(isFinal: false);
@@ -6857,6 +7261,11 @@ public sealed partial class MainWindow : Window
     private void OnColumnHeaderClicked(SortKey key, bool shiftHeld)
     {
         var tab = ActiveTab;
+        var selectedNames = Canvas.GetSelectedNames();
+        string? primaryName = Canvas.SelectedIndex >= 0 && Canvas.SelectedIndex < tab.Catalog.VisibleCount
+            ? tab.Catalog.GetNameString(in tab.Catalog.GetVisibleEntry(Canvas.SelectedIndex))
+            : null;
+
         if (shiftHeld)
             tab.SortSpec.AddOrToggleSecondary(key);
         else if (tab.SortSpec.Primary.Key == key)
@@ -6867,11 +7276,19 @@ public sealed partial class MainWindow : Window
         tab.Catalog.Sort(tab.SortSpec);
         tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
         Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        if (selectedNames.Count > 0)
+            Canvas.RestoreSelectionByNames(selectedNames, primaryName, ensureVisible: true);
+        ScheduleVideoFourFrameQueueDebounced();
     }
 
     private void OnSecondaryColumnHeaderClicked(SortKey key, bool shiftHeld)
     {
         var tab = _secondaryTab;
+        var selectedNames = SecondaryCanvas.GetSelectedNames();
+        string? primaryName = SecondaryCanvas.SelectedIndex >= 0 && SecondaryCanvas.SelectedIndex < tab.Catalog.VisibleCount
+            ? tab.Catalog.GetNameString(in tab.Catalog.GetVisibleEntry(SecondaryCanvas.SelectedIndex))
+            : null;
+
         if (shiftHeld)
             tab.SortSpec.AddOrToggleSecondary(key);
         else if (tab.SortSpec.Primary.Key == key)
@@ -6882,6 +7299,8 @@ public sealed partial class MainWindow : Window
         tab.Catalog.Sort(tab.SortSpec);
         tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
         SecondaryCanvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        if (selectedNames.Count > 0)
+            SecondaryCanvas.RestoreSelectionByNames(selectedNames, primaryName, ensureVisible: true);
     }
 
     private void OnItemActivated(int visibleIndex) => ActivateItem(ActiveTab, isSecondary: false, visibleIndex);
@@ -8823,6 +9242,10 @@ public sealed partial class MainWindow : Window
         for (int i = 0; i < _previewPaneVideoBitmaps.Count; i++)
             _previewPaneVideoBitmaps[i].Dispose();
         _previewPaneVideoBitmaps.Clear();
+
+        for (int i = 0; i < _previewMarkdownBitmaps.Count; i++)
+            _previewMarkdownBitmaps[i].Dispose();
+        _previewMarkdownBitmaps.Clear();
     }
 
     private void TogglePreviewPane(bool? forceState = null)
@@ -9699,6 +10122,156 @@ public sealed partial class MainWindow : Window
             return;
         }
 
+        if (ext.TrimStart('.').Equals("md", StringComparison.OrdinalIgnoreCase))
+        {
+            const int MaxMarkdownPreviewBytes = 512 * 1024;
+            _ = Task.Run(() =>
+            {
+                string? text = null;
+                bool truncated = false;
+                string? err = null;
+                try
+                {
+                    if (!File.Exists(fullPath))
+                    {
+                        err = "File not available on disk.";
+                    }
+                    else
+                    {
+                        using var fs = new FileStream(fullPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                        int toRead = (int)Math.Min(fs.Length, MaxMarkdownPreviewBytes);
+                        truncated = fs.Length > MaxMarkdownPreviewBytes;
+                        byte[] buf = new byte[toRead];
+                        int readTotal = 0;
+                        while (readTotal < toRead)
+                        {
+                            int n = fs.Read(buf, readTotal, toRead - readTotal);
+                            if (n <= 0) break;
+                            readTotal += n;
+                        }
+                        text = System.Text.Encoding.UTF8.GetString(buf, 0, readTotal);
+                        if (truncated)
+                            text += "\n\n… (preview truncated at 512 KB)";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    err = $"Failed to read Markdown preview: {ex.Message}";
+                }
+
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ct.IsCancellationRequested)
+                        return;
+
+                    if (text is null)
+                    {
+                        ShowPreviewPlaceholder(name, subtitle, err ?? "Unable to preview .md file.", meta: meta);
+                        return;
+                    }
+
+                    string baseDir = Path.GetDirectoryName(fullPath) ?? "";
+                    void RenderMarkdownView()
+                    {
+                        if (ct.IsCancellationRequested)
+                            return;
+
+                        var textBrush = AppDialogs.ResolveThemeBrushForDark("SeText", _isDark);
+                        var mutedBrush = AppDialogs.ResolveThemeBrushForDark("SeMuted", _isDark);
+                        var surface2Brush = AppDialogs.ResolveThemeBrushForDark("SeSurface2", _isDark);
+                        var borderBrush = AppDialogs.ResolveThemeBrushForDark("SeBorder", _isDark);
+                        var accentBrush = AppDialogs.ResolveThemeBrushForDark("SeAccent", _isDark);
+                        var accentBgBrush = AppDialogs.ResolveThemeBrushForDark("SeAccentBg", _isDark);
+
+                        ShowPreviewPlaceholder(name, truncated ? $"{subtitle} · first 512 KB" : subtitle, "", meta: meta);
+
+                        var renderedBtn = new Button
+                        {
+                            Content = "Rendered",
+                            Padding = new Thickness(10, 3),
+                            FontSize = 11.2,
+                            CornerRadius = new CornerRadius(5),
+                            BorderThickness = new Thickness(1),
+                            BorderBrush = !_markdownRawMode ? accentBrush : borderBrush,
+                            Background = !_markdownRawMode ? accentBgBrush : surface2Brush,
+                            Foreground = !_markdownRawMode ? accentBrush : textBrush
+                        };
+                        var rawBtn = new Button
+                        {
+                            Content = "Raw",
+                            Padding = new Thickness(10, 3),
+                            FontSize = 11.2,
+                            CornerRadius = new CornerRadius(5),
+                            BorderThickness = new Thickness(1),
+                            BorderBrush = _markdownRawMode ? accentBrush : borderBrush,
+                            Background = _markdownRawMode ? accentBgBrush : surface2Brush,
+                            Foreground = _markdownRawMode ? accentBrush : textBrush
+                        };
+
+                        renderedBtn.Click += (_, _) =>
+                        {
+                            if (!_markdownRawMode) return;
+                            _markdownRawMode = false;
+                            RenderMarkdownView();
+                        };
+                        rawBtn.Click += (_, _) =>
+                        {
+                            if (_markdownRawMode) return;
+                            _markdownRawMode = true;
+                            RenderMarkdownView();
+                        };
+
+                        var toggleRow = new StackPanel
+                        {
+                            Orientation = Orientation.Horizontal,
+                            Spacing = 6,
+                            Margin = new Thickness(0, 0, 0, 8),
+                            Children = { renderedBtn, rawBtn }
+                        };
+
+                        var host = new StackPanel { Spacing = 4 };
+                        host.Children.Add(toggleRow);
+
+                        if (_markdownRawMode)
+                        {
+                            host.Children.Add(new SelectableTextBlock
+                            {
+                                Text = text,
+                                FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New, monospace"),
+                                FontSize = 11.2,
+                                Foreground = textBrush,
+                                TextWrapping = TextWrapping.Wrap
+                            });
+                        }
+                        else
+                        {
+                            var palette = new MarkdownPreviewRenderer.ThemePalette(
+                                Text: textBrush,
+                                Muted: mutedBrush,
+                                Surface2: surface2Brush,
+                                Border: borderBrush,
+                                Accent: accentBrush,
+                                AccentBg: accentBgBrush);
+                            host.Children.Add(MarkdownPreviewRenderer.Render(text, baseDir, palette, ct, _previewMarkdownBitmaps));
+                        }
+
+                        PreviewPaneFolderInfoHost.Children.Clear();
+                        PreviewPaneFolderInfoHost.Children.Add(host);
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPaneFolderScroll.IsVisible = true;
+                    }
+
+                    RenderMarkdownView();
+                });
+            }, ct);
+            return;
+        }
+
         if (SharpExplorer.Core.Cache.ThumbnailCache.IsSvgExtension(ext))
         {
             Color currentColor = Color.Parse(_isDark ? "#E6EDF3" : "#18202B");
@@ -9949,6 +10522,41 @@ public sealed partial class MainWindow : Window
 
             _ = Task.Run(async () =>
             {
+                // Show any already-cached frames from local disk cache immediately before running ffprobe over SMB/disk.
+                bool[] alreadyCached = new bool[percents.Length];
+                if (_videoPreview.TryGetCachedFourFrames(fullPath, modTicks, out byte[][] cachedFour))
+                {
+                    var decoded = new Bitmap?[percents.Length];
+                    for (int i = 0; i < percents.Length && i < cachedFour.Length; i++)
+                    {
+                        alreadyCached[i] = true;
+                        try
+                        {
+                            using var ms = new MemoryStream(cachedFour[i], writable: false);
+                            decoded[i] = new Bitmap(ms);
+                        }
+                        catch { alreadyCached[i] = false; }
+                    }
+                    Dispatcher.UIThread.Post(() =>
+                    {
+                        if (ct.IsCancellationRequested || !_previewPaneOpen)
+                        {
+                            for (int i = 0; i < decoded.Length; i++) decoded[i]?.Dispose();
+                            return;
+                        }
+                        for (int i = 0; i < decoded.Length; i++)
+                        {
+                            if (decoded[i] is { } bmp)
+                            {
+                                _previewPaneVideoBitmaps.Add(bmp);
+                                cardImages[i].Source = bmp;
+                                cardImages[i].IsVisible = true;
+                                cardStatuses[i].IsVisible = false;
+                            }
+                        }
+                    });
+                }
+
                 var probed = await _videoPreview.ProbeMetadataAsync(fullPath, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested) return;
 
@@ -9994,6 +10602,11 @@ public sealed partial class MainWindow : Window
                 var frameTasks = new Task[percents.Length];
                 for (int i = 0; i < percents.Length; i++)
                 {
+                    if (alreadyCached[i])
+                    {
+                        frameTasks[i] = Task.CompletedTask;
+                        continue;
+                    }
                     int slot = i;
                     int pct = percents[slot];
                     double tsSec = timestamps[slot];
@@ -11103,17 +11716,24 @@ public sealed partial class MainWindow : Window
     private void OnCanvasScrollChanged(double offset, double viewport, double extent)
     {
         _updatingScrollBar = true;
+        double small = Canvas.GetScrollSmallChange();
         VerticalBar.Maximum = Math.Max(0, extent - viewport);
         VerticalBar.ViewportSize = Math.Max(1, viewport);
+        VerticalBar.SmallChange = small;
+        VerticalBar.LargeChange = Math.Max(small, viewport * 0.9);
         VerticalBar.Value = offset;
         _updatingScrollBar = false;
+        ScheduleVideoFourFrameQueueDebounced();
     }
 
     private void OnSecondaryCanvasScrollChanged(double offset, double viewport, double extent)
     {
         _updatingSecondaryScrollBar = true;
+        double small = SecondaryCanvas.GetScrollSmallChange();
         SecondaryVerticalBar.Maximum = Math.Max(0, extent - viewport);
         SecondaryVerticalBar.ViewportSize = Math.Max(1, viewport);
+        SecondaryVerticalBar.SmallChange = small;
+        SecondaryVerticalBar.LargeChange = Math.Max(small, viewport * 0.9);
         SecondaryVerticalBar.Value = offset;
         _updatingSecondaryScrollBar = false;
     }
