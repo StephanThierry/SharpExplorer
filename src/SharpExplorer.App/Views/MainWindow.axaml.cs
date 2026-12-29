@@ -9623,20 +9623,38 @@ public sealed partial class MainWindow : Window
                     else
                     {
                         byte[] raw = File.ReadAllBytes(fullPath);
-                        if (!SharpExplorer.Core.Cache.ThumbnailCache.TryUnwrapVerifiedDiskEntry(raw, out byte[] payload) || payload.Length == 0)
+                        byte[] payload;
+                        bool hasSethHeader = SharpExplorer.Core.Cache.ThumbnailCache.TryUnwrapVerifiedDiskEntry(raw, out payload) && payload.Length > 0;
+                        if (!hasSethHeader)
                         {
-                            err = "Invalid or corrupted SharpExplorer .th cache file.";
+                            // Some .th entries (e.g. direct ffmpeg output or legacy cache entries) are raw image bytes without the SETH header.
+                            bool isRawImage =
+                                (raw.Length >= 8 && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47)
+                                || (raw.Length >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF)
+                                || (raw.Length >= 12 && raw[0] == 'R' && raw[1] == 'I' && raw[2] == 'F' && raw[3] == 'F'
+                                    && raw[8] == 'W' && raw[9] == 'E' && raw[10] == 'B' && raw[11] == 'P');
+                            if (!isRawImage)
+                            {
+                                err = "Invalid or corrupted SharpExplorer .th cache file.";
+                                payload = [];
+                            }
+                            else
+                            {
+                                payload = raw;
+                            }
                         }
-                        else
+
+                        if (payload.Length > 0)
                         {
                             payloadBytes = payload.Length;
+                            string suffix = hasSethHeader ? "" : " (raw)";
                             if (payload.Length >= 8 && payload[0] == 0x89 && payload[1] == 0x50 && payload[2] == 0x4E && payload[3] == 0x47)
-                                format = "PNG (lossless)";
+                                format = $"PNG (lossless){suffix}";
                             else if (payload.Length >= 3 && payload[0] == 0xFF && payload[1] == 0xD8 && payload[2] == 0xFF)
-                                format = "JPEG";
+                                format = $"JPEG{suffix}";
                             else if (payload.Length >= 12 && payload[0] == 'R' && payload[1] == 'I' && payload[2] == 'F' && payload[3] == 'F'
                                      && payload[8] == 'W' && payload[9] == 'E' && payload[10] == 'B' && payload[11] == 'P')
-                                format = "WebP";
+                                format = $"WebP{suffix}";
 
                             using var ms = new MemoryStream(payload, writable: false);
                             bmp = new Bitmap(ms);
@@ -9660,16 +9678,16 @@ public sealed partial class MainWindow : Window
                         meta.Insert(0, ("Format", format, false));
                         meta.Insert(1, ("Dimensions", $"{bmp.PixelSize.Width} × {bmp.PixelSize.Height}", true));
                         meta.Insert(2, ("Payload", DriveSpaceFormatter.FormatCompactBytes((ulong)Math.Max(0, payloadBytes)), true));
+                        ShowPreviewPlaceholder(name, $"{subtitle} · {format}", "", meta: meta);
                         DisposePreviewPaneBitmap();
                         _previewPaneBitmap = bmp;
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
                         PreviewPaneFolderScroll.IsVisible = false;
+                        PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
+                        PreviewPaneStageBorder.IsVisible = true;
                         PreviewPaneImage.Source = bmp;
-                        PreviewPaneImage.IsVisible = true;
-                        ShowPreviewPlaceholder(name, $"{subtitle} · {format}", "", meta: meta);
-                        PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneImage.IsVisible = true;
                     }
                     else

@@ -6,6 +6,7 @@ using Avalonia.Platform;
 using Avalonia.Threading;
 using SharpExplorer.Core.Cache;
 using SharpExplorer.Platform.Windows;
+using SkiaSharp;
 
 namespace SharpExplorer.App.Services;
 
@@ -554,16 +555,7 @@ public sealed class ThumbnailService : IDisposable
                     return;
                 }
 
-                try
-                {
-                    using var saveMs = new MemoryStream();
-                    decoded.Save(saveMs);
-                    _cache.Put(job.Key, saveMs.ToArray());
-                }
-                catch
-                {
-                    // Keep in-memory bitmap even if disk cache write fails
-                }
+                TrySaveToCache(job.Key, decoded, preferLossy: true);
             }
 
             if (ct.IsCancellationRequested)
@@ -815,7 +807,7 @@ public sealed class ThumbnailService : IDisposable
             if (decoded is null)
                 return null;
 
-            TrySaveToCache(childKey, decoded);
+            TrySaveToCache(childKey, decoded, preferLossy: true);
             return decoded;
         }
         catch
@@ -824,10 +816,23 @@ public sealed class ThumbnailService : IDisposable
         }
     }
 
-    private void TrySaveToCache(ulong key, Bitmap bitmap)
+    private const int CacheJpegQuality = 82;
+
+    /// <summary>
+    /// Saves a thumbnail to the persistent disk cache.
+    /// Uses fast lossy JPEG (q82) via SkiaSharp for opaque photographic images (~10x smaller and much faster
+    /// than PNG), automatically falling back to lossless PNG when any pixel has transparency or for icons/SVGs.
+    /// </summary>
+    private void TrySaveToCache(ulong key, Bitmap bitmap, bool preferLossy = false)
     {
         try
         {
+            if (preferLossy && TryEncodeOpaqueJpeg(bitmap, CacheJpegQuality, out byte[] jpegBytes))
+            {
+                _cache.Put(key, jpegBytes);
+                return;
+            }
+
             using var saveMs = new MemoryStream();
             bitmap.Save(saveMs);
             _cache.Put(key, saveMs.ToArray());
@@ -836,6 +841,39 @@ public sealed class ThumbnailService : IDisposable
         {
             // Keep in-memory bitmap even if disk cache write fails
         }
+    }
+
+    private static bool TryEncodeOpaqueJpeg(Bitmap bitmap, int quality, out byte[] jpegBytes)
+    {
+        jpegBytes = [];
+        int w = bitmap.PixelSize.Width;
+        int h = bitmap.PixelSize.Height;
+        if (w <= 0 || h <= 0)
+            return false;
+
+        int stride = w * 4;
+        var info = new SKImageInfo(w, h, SKColorType.Bgra8888, SKAlphaType.Unpremul);
+        using var skBmp = new SKBitmap(info);
+        nint pixelsPtr = skBmp.GetPixels();
+        if (pixelsPtr == nint.Zero)
+            return false;
+
+        bitmap.CopyPixels(new PixelRect(0, 0, w, h), pixelsPtr, stride * h, stride);
+
+        // Preserve lossless PNG for images that actually use alpha transparency
+        var span = skBmp.GetPixelSpan();
+        for (int i = 3; i < span.Length; i += 4)
+        {
+            if (span[i] < 250)
+                return false;
+        }
+
+        using var data = skBmp.Encode(SKEncodedImageFormat.Jpeg, quality);
+        if (data is null || data.Size <= 0)
+            return false;
+
+        jpegBytes = data.ToArray();
+        return true;
     }
 
     private void PostNegativeFolderPreview(ulong key, CancellationToken ct)
@@ -1208,7 +1246,7 @@ public sealed class ThumbnailService : IDisposable
 
         using Bitmap? decoded = ImageDecodeHelper.DecodeOrientedToWidth(fs, StandardWidthPx, BitmapInterpolationMode.MediumQuality);
         if (decoded is not null && !ct.IsCancellationRequested)
-            TrySaveToCache(key, decoded);
+            TrySaveToCache(key, decoded, preferLossy: true);
     }
 
     public void Dispose()
