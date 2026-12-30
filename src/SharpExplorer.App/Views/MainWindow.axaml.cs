@@ -90,6 +90,7 @@ public sealed partial class MainWindow : Window
     private CancellationTokenSource? _quickPreviewCts;
     private Bitmap? _quickPreviewBitmap;
     private CancellationTokenSource? _durationCts;
+    private CancellationTokenSource? _dualCompareCts;
     private readonly Dictionary<string, (long Size, long ModTicks, double? Duration)> _durationCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly VideoPreviewService _videoPreview = new();
     private PreviewPluginHost? _previewPlugins;
@@ -249,6 +250,7 @@ public sealed partial class MainWindow : Window
         public string? ArchivePath { get; set; }
         public string ArchiveInnerDir { get; set; } = "";
         public bool DualPaneOpen { get; set; }
+        public bool DualCompareActive { get; set; }
         public bool SecondaryActive { get; set; }
         public TabState? SecondaryTab { get; set; }
     }
@@ -517,6 +519,20 @@ public sealed partial class MainWindow : Window
             RenderDrives();
         };
         DualPaneButton.Click += (_, _) => ToggleDualPane();
+        DualCopyButton.Click += (_, _) => TriggerDualPaneTransfer(TransferKind.Copy);
+        DualMoveButton.Click += (_, _) => TriggerDualPaneTransfer(TransferKind.Move);
+        DualCompareButton.Click += (_, _) => ToggleDualCompare();
+        DualCompareSelectDiffsButton.Click += (_, _) =>
+        {
+            if (!_dualPaneOpen || !ActiveTab.DualCompareActive) return;
+            var activeCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
+            int count = activeCanvas.SelectByCompareStatuses(includeOnlyHere: true, includeDifferent: true);
+            StatusMessage.Text = count > 0
+                ? $"Selected {count} differing item(s) — press Ctrl+C to copy to other pane"
+                : "No missing or differing items in the active pane";
+            UpdateStatusBar();
+        };
+        DualCompareCloseButton.Click += (_, _) => ToggleDualCompare(forceState: false);
         PreviewPaneButton.Click += (_, _) => TogglePreviewPane();
         ClosePreviewPaneButton.Click += (_, _) => TogglePreviewPane(forceState: false);
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
@@ -1566,6 +1582,9 @@ public sealed partial class MainWindow : Window
             Canvas.ScrollOffset = scrollOffset;
             UpdateStatusBar();
 
+            if (changed && _dualPaneOpen && ActiveTab.DualCompareActive)
+                RefreshDualCompare();
+
             if (changed && _settings.ShowFolderSizeColumns)
             {
                 InvalidateSizeCacheForPath(directoryPath);
@@ -1637,6 +1656,8 @@ public sealed partial class MainWindow : Window
                     }
                 }
                 Canvas.ScrollOffset = scrollOffset;
+                if (_dualPaneOpen && ActiveTab.DualCompareActive)
+                    RefreshDualCompare();
                 UpdateStatusBar();
 
                 if (!_demoMode && Environment.TickCount64 - _lastGitRefreshTick >= 5000)
@@ -1681,8 +1702,351 @@ public sealed partial class MainWindow : Window
             SecondaryCanvas.CancelSlowRename();
             StopSecondaryIntegratedSizeScan();
             SecondaryCanvas.SetFolderSizes(null, 0);
+            Canvas.SetCompareStatuses(null);
+            SecondaryCanvas.SetCompareStatuses(null);
+            DualCompareSummaryPanel.IsVisible = false;
         }
         UpdateActivePaneOutline();
+        RefreshDualCompare();
+    }
+
+    private void TriggerDualPaneTransfer(TransferKind kind)
+    {
+        if (!_dualPaneOpen) return;
+        var srcCanvas = _secondaryActive ? SecondaryCanvas : Canvas;
+        var srcDir = _secondaryActive ? _secondaryTab.Path : ActiveTab.Path;
+        var dstDir = _secondaryActive ? ActiveTab.Path : _secondaryTab.Path;
+        var names = srcCanvas.GetSelectedNames();
+        if (names.Count == 0)
+        {
+            StatusMessage.Text = kind == TransferKind.Copy
+                ? "Select one or more items to copy to the other pane"
+                : "Select one or more items to move to the other pane";
+            return;
+        }
+        if (string.IsNullOrWhiteSpace(srcDir) || string.IsNullOrWhiteSpace(dstDir))
+            return;
+        var paths = names.Select(n => Path.Combine(srcDir, n)).ToList();
+        _ = StartTransferAsync(kind, paths, dstDir);
+    }
+
+    private void ToggleDualCompare(bool? forceState = null)
+    {
+        if (!_dualPaneOpen)
+        {
+            StatusMessage.Text = "Open Dual Pane (F3) to compare folders inline";
+            return;
+        }
+        bool next = forceState ?? !ActiveTab.DualCompareActive;
+        ActiveTab.DualCompareActive = next;
+        RefreshDualCompare();
+    }
+
+    private void CancelDualCompareTask()
+    {
+        try { _dualCompareCts?.Cancel(); } catch { }
+        _dualCompareCts?.Dispose();
+        _dualCompareCts = null;
+    }
+
+    private void RefreshDualCompare()
+    {
+        CancelDualCompareTask();
+        bool active = _dualPaneOpen && ActiveTab.DualCompareActive;
+        if (!active)
+        {
+            Canvas.SetCompareStatuses(null);
+            SecondaryCanvas.SetCompareStatuses(null);
+            DualCompareSummaryPanel.IsVisible = false;
+            DualCompareButton.Background = Brushes.Transparent;
+            DualCompareButton.BorderBrush = Brushes.Transparent;
+            return;
+        }
+
+        string leftDir = ActiveTab.Path;
+        string rightDir = _secondaryTab.Path;
+        var leftCat = ActiveTab.Catalog;
+        var rightCat = _secondaryTab.Catalog;
+
+        var leftMeta = new Dictionary<string, (bool IsDir, long Size, long ModTicks)>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < leftCat.VisibleCount; i++)
+        {
+            ref readonly var e = ref leftCat.GetVisibleEntry(i);
+            leftMeta[leftCat.GetNameString(in e)] = (e.IsDirectory, e.Size, e.ModifiedUtcTicks);
+        }
+
+        var rightMeta = new Dictionary<string, (bool IsDir, long Size, long ModTicks)>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 0; i < rightCat.VisibleCount; i++)
+        {
+            ref readonly var e = ref rightCat.GetVisibleEntry(i);
+            rightMeta[rightCat.GetNameString(in e)] = (e.IsDirectory, e.Size, e.ModifiedUtcTicks);
+        }
+
+        const long ToleranceTicks = TimeSpan.TicksPerSecond * 2;
+        var leftStatuses = new Dictionary<string, CompareRowStatus>(StringComparer.OrdinalIgnoreCase);
+        var rightStatuses = new Dictionary<string, CompareRowStatus>(StringComparer.OrdinalIgnoreCase);
+        var sameSizeFiles = new List<(string Name, long LeftTicks, long RightTicks)>();
+        var matchingDirs = new List<string>();
+        int onlyLeft = 0, onlyRight = 0, diffCount = 0;
+
+        foreach (var (name, lm) in leftMeta)
+        {
+            if (!rightMeta.TryGetValue(name, out var rm))
+            {
+                leftStatuses[name] = CompareRowStatus.OnlyHere;
+                onlyLeft++;
+            }
+            else if (lm.IsDir && rm.IsDir)
+            {
+                leftStatuses[name] = CompareRowStatus.Identical;
+                rightStatuses[name] = CompareRowStatus.Identical;
+                matchingDirs.Add(name);
+            }
+            else if (lm.IsDir != rm.IsDir || lm.Size != rm.Size || Math.Abs(lm.ModTicks - rm.ModTicks) > ToleranceTicks)
+            {
+                leftStatuses[name] = lm.ModTicks > rm.ModTicks + ToleranceTicks
+                    ? CompareRowStatus.Newer
+                    : CompareRowStatus.Different;
+                rightStatuses[name] = rm.ModTicks > lm.ModTicks + ToleranceTicks
+                    ? CompareRowStatus.Newer
+                    : CompareRowStatus.Different;
+                diffCount++;
+            }
+            else
+            {
+                leftStatuses[name] = CompareRowStatus.Identical;
+                rightStatuses[name] = CompareRowStatus.Identical;
+                sameSizeFiles.Add((name, lm.ModTicks, rm.ModTicks));
+            }
+        }
+
+        foreach (var (name, _) in rightMeta)
+        {
+            if (!leftMeta.ContainsKey(name))
+            {
+                rightStatuses[name] = CompareRowStatus.OnlyHere;
+                onlyRight++;
+            }
+        }
+
+        ApplyDualCompareUi(leftStatuses, rightStatuses, onlyLeft, onlyRight, diffCount, scanning: sameSizeFiles.Count > 0 || matchingDirs.Count > 0);
+
+        if ((sameSizeFiles.Count == 0 && matchingDirs.Count == 0)
+            || string.IsNullOrWhiteSpace(leftDir)
+            || string.IsNullOrWhiteSpace(rightDir)
+            || !Directory.Exists(leftDir)
+            || !Directory.Exists(rightDir))
+        {
+            ApplyDualCompareUi(leftStatuses, rightStatuses, onlyLeft, onlyRight, diffCount, scanning: false);
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _dualCompareCts = cts;
+        var ct = cts.Token;
+        bool showHidden = _settings.ShowHidden;
+        bool showSystem = _settings.ShowSystemFiles;
+        bool showDot = _settings.ShowDotFiles;
+
+        _ = Task.Run(() =>
+        {
+            int extraDiffs = 0;
+            var changedFiles = new List<(string Name, CompareRowStatus Left, CompareRowStatus Right)>();
+            var changedDirs = new List<string>();
+
+            foreach (var (name, lt, rt) in sameSizeFiles)
+            {
+                if (ct.IsCancellationRequested) return;
+                string lp = Path.Combine(leftDir, name);
+                string rp = Path.Combine(rightDir, name);
+                if (!FilesHaveIdenticalBytes(lp, rp, ct))
+                {
+                    var ls = lt > rt ? CompareRowStatus.Newer : CompareRowStatus.Different;
+                    var rs = rt > lt ? CompareRowStatus.Newer : CompareRowStatus.Different;
+                    changedFiles.Add((name, ls, rs));
+                    extraDiffs++;
+                }
+            }
+
+            foreach (var dirName in matchingDirs)
+            {
+                if (ct.IsCancellationRequested) return;
+                string lp = Path.Combine(leftDir, dirName);
+                string rp = Path.Combine(rightDir, dirName);
+                if (SubfoldersDiffer(lp, rp, showHidden, showSystem, showDot, ct))
+                {
+                    changedDirs.Add(dirName);
+                    extraDiffs++;
+                }
+            }
+
+            if (ct.IsCancellationRequested) return;
+            Dispatcher.UIThread.Post(() =>
+            {
+                if (ct.IsCancellationRequested || !_dualPaneOpen || !ActiveTab.DualCompareActive)
+                    return;
+                foreach (var (name, ls, rs) in changedFiles)
+                {
+                    leftStatuses[name] = ls;
+                    rightStatuses[name] = rs;
+                }
+                foreach (var dirName in changedDirs)
+                {
+                    leftStatuses[dirName] = CompareRowStatus.Different;
+                    rightStatuses[dirName] = CompareRowStatus.Different;
+                }
+                ApplyDualCompareUi(leftStatuses, rightStatuses, onlyLeft, onlyRight, diffCount + extraDiffs, scanning: false);
+            });
+        }, ct);
+    }
+
+    private void ApplyDualCompareUi(
+        Dictionary<string, CompareRowStatus> leftStatuses,
+        Dictionary<string, CompareRowStatus> rightStatuses,
+        int onlyLeft,
+        int onlyRight,
+        int diffCount,
+        bool scanning)
+    {
+        Canvas.SetCompareStatuses(leftStatuses);
+        SecondaryCanvas.SetCompareStatuses(rightStatuses);
+
+        var accentBg = AppDialogs.ResolveThemeBrushForDark("SeAccentBg", _isDark);
+        var accent = AppDialogs.ResolveThemeBrushForDark("SeAccent", _isDark);
+        DualCompareButton.Background = accentBg;
+        DualCompareButton.BorderBrush = accent;
+        DualCompareSummaryPanel.IsVisible = true;
+        string summary = (onlyLeft == 0 && onlyRight == 0 && diffCount == 0)
+            ? (scanning ? "Comparing…" : "Folders match")
+            : $"{onlyLeft} only left · {onlyRight} only right · {diffCount} different{(scanning ? " · checking…" : "")}";
+        DualCompareSummaryText.Text = summary;
+    }
+
+    private static bool FilesHaveIdenticalBytes(string leftPath, string rightPath, CancellationToken ct)
+    {
+        try
+        {
+            using var fsL = new FileStream(leftPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, FileOptions.SequentialScan);
+            using var fsR = new FileStream(rightPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, FileOptions.SequentialScan);
+            if (fsL.Length != fsR.Length) return false;
+            byte[] bufL = new byte[65536];
+            byte[] bufR = new byte[65536];
+            while (true)
+            {
+                if (ct.IsCancellationRequested) return true;
+                int readL = fsL.Read(bufL, 0, bufL.Length);
+                int readR = fsR.Read(bufR, 0, bufR.Length);
+                if (readL != readR) return false;
+                if (readL == 0) return true;
+                if (!bufL.AsSpan(0, readL).SequenceEqual(bufR.AsSpan(0, readR)))
+                    return false;
+            }
+        }
+        catch
+        {
+            return true;
+        }
+    }
+
+    private static bool SubfoldersDiffer(
+        string leftDir,
+        string rightDir,
+        bool showHidden,
+        bool showSystem,
+        bool showDot,
+        CancellationToken ct)
+    {
+        const long ToleranceTicks = TimeSpan.TicksPerSecond * 2;
+        var opts = new EnumerationOptions
+        {
+            IgnoreInaccessible = true,
+            RecurseSubdirectories = false,
+            AttributesToSkip = FileAttributes.ReparsePoint
+        };
+        var queue = new Queue<(string L, string R)>();
+        queue.Enqueue((leftDir, rightDir));
+        int visited = 0;
+
+        while (queue.Count > 0)
+        {
+            if (ct.IsCancellationRequested) return false;
+            if (++visited > 2000) return false; // safety cap for huge trees
+            var (curL, curR) = queue.Dequeue();
+
+            Dictionary<string, FileSystemInfo> mapL;
+            Dictionary<string, FileSystemInfo> mapR;
+            try
+            {
+                mapL = ReadFilteredChildren(curL, opts, showHidden, showSystem, showDot);
+                mapR = ReadFilteredChildren(curR, opts, showHidden, showSystem, showDot);
+            }
+            catch
+            {
+                continue;
+            }
+
+            if (mapL.Count != mapR.Count) return true;
+            foreach (var (name, infoL) in mapL)
+            {
+                if (!mapR.TryGetValue(name, out var infoR)) return true;
+                bool isDirL = infoL is DirectoryInfo;
+                bool isDirR = infoR is DirectoryInfo;
+                if (isDirL != isDirR) return true;
+                if (isDirL)
+                {
+                    queue.Enqueue((infoL.FullName, infoR.FullName));
+                }
+                else if (infoL is FileInfo fiL && infoR is FileInfo fiR)
+                {
+                    if (fiL.Length != fiR.Length) return true;
+                    if (Math.Abs(fiL.LastWriteTimeUtc.Ticks - fiR.LastWriteTimeUtc.Ticks) > ToleranceTicks) return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static Dictionary<string, FileSystemInfo> ReadFilteredChildren(
+        string dir,
+        EnumerationOptions opts,
+        bool showHidden,
+        bool showSystem,
+        bool showDot)
+    {
+        var result = new Dictionary<string, FileSystemInfo>(StringComparer.OrdinalIgnoreCase);
+        foreach (var info in new DirectoryInfo(dir).EnumerateFileSystemInfos("*", opts))
+        {
+            var attrs = info.Attributes;
+            if (!showSystem && (attrs & FileAttributes.System) != 0) continue;
+            if (!showHidden && (attrs & FileAttributes.Hidden) != 0) continue;
+            if (!showDot && info.Name.Length > 1 && info.Name[0] == '.') continue;
+            result[info.Name] = info;
+        }
+        return result;
+    }
+
+    private void ToggleShowHiddenFiles()
+    {
+        _settings.ShowHidden = !_settings.ShowHidden;
+        foreach (var tab in _tabs)
+        {
+            tab.Filter.ShowHidden = _settings.ShowHidden;
+            tab.Catalog.ApplyFilter(tab.Filter, recompile: false);
+            if (tab.SecondaryTab is { } st)
+            {
+                st.Filter.ShowHidden = _settings.ShowHidden;
+                st.Catalog.ApplyFilter(st.Filter, recompile: false);
+            }
+        }
+        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+        if (_dualPaneOpen)
+        {
+            SecondaryCanvas.Bind(_secondaryTab.Catalog, _secondaryTab.SortSpec, _queue.GetPendingMarkersForFolder(_secondaryTab.Path));
+            RefreshDualCompare();
+        }
+        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+        StatusMessage.Text = _settings.ShowHidden ? "Hidden files shown (Ctrl+H)" : "Hidden files hidden (Ctrl+H)";
+        UpdateStatusBar();
     }
 
     private void ToggleDualPane()
@@ -1714,6 +2078,23 @@ public sealed partial class MainWindow : Window
         PrimaryPaneBorder.BorderBrush = _secondaryActive ? inactive : accent;
         SecondaryPaneBorder.BorderThickness = _secondaryActive ? new Thickness(2) : new Thickness(1);
         SecondaryPaneBorder.BorderBrush = _secondaryActive ? accent : inactive;
+
+        if (_secondaryActive)
+        {
+            DualCopyLabel.Text = "Copy to left";
+            DualMoveLabel.Text = "Move to left";
+            DualMoveIcon.Data = Geometry.Parse("M19 12H5M11 6L5 12L11 18");
+            ToolTip.SetTip(DualCopyButton, "Copy selected items from right to left pane (Ctrl+C)");
+            ToolTip.SetTip(DualMoveButton, "Move selected items from right to left pane (Ctrl+X)");
+        }
+        else
+        {
+            DualCopyLabel.Text = "Copy to right";
+            DualMoveLabel.Text = "Move to right";
+            DualMoveIcon.Data = Geometry.Parse("M5 12H19M13 6L19 12L13 18");
+            ToolTip.SetTip(DualCopyButton, "Copy selected items from left to right pane (Ctrl+C)");
+            ToolTip.SetTip(DualMoveButton, "Move selected items from left to right pane (Ctrl+X)");
+        }
     }
 
     private async Task LoadSecondaryAsync(string path, NavSlideDirection slide = NavSlideDirection.None, bool pushHistory = true, string? selectFileName = null)
@@ -1833,6 +2214,8 @@ public sealed partial class MainWindow : Window
             }
             StartSecondaryIntegratedSizeScan(norm);
             PlayNavigationSlide(SecondaryCanvas, isSecondary: true, slide);
+            if (_dualPaneOpen && ActiveTab.DualCompareActive)
+                RefreshDualCompare();
             NotifyDrivePathAccessible(norm);
             if (_settings.SidebarFolderTree && _secondaryActive) RenderDrives();
             if (_secondaryActive) UpdateToolbarIcons();
@@ -7057,6 +7440,8 @@ public sealed partial class MainWindow : Window
             Canvas.ErrorMessage = null;
             Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
             PlayNavigationSlide(Canvas, isSecondary: false, slide);
+            if (_dualPaneOpen && ReferenceEquals(tab, ActiveTab) && ActiveTab.DualCompareActive)
+                RefreshDualCompare();
             if (!string.IsNullOrEmpty(selectFileName))
             {
                 if (!isSameDirectory && tab.ScrollMemory.TryGetValue(normalized, out var memScroll))
@@ -8238,12 +8623,14 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
             }
         }
+        else if (e.KeyModifiers == KeyModifiers.Control && e.Key == Key.H && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
+        {
+            ToggleShowHiddenFiles();
+            e.Handled = true;
+        }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control | KeyModifiers.Shift) && e.Key == Key.D)
         {
-            if (_dualPaneOpen && Directory.Exists(ActiveTab.Path) && Directory.Exists(_secondaryTab.Path))
-                _ = AppDialogs.ShowFolderCompareDialogAsync(this, ActiveTab.Path, _secondaryTab.Path);
-            else
-                _ = AppDialogs.ShowNoticeAsync(this, "Compare Folders", "Open Dual Pane (F3) with two local folders to compare them.");
+            ToggleDualCompare();
             e.Handled = true;
         }
         else if (e.Key == Key.Delete && !AddressBox.IsFocused && !FilterBox.IsFocused && !InlineEditBox.IsFocused)
@@ -9873,7 +10260,7 @@ public sealed partial class MainWindow : Window
         {
             col1.Width = new GridLength(5, GridUnitType.Pixel);
             col2.MinWidth = 220;
-            col2.MaxWidth = 960;
+            col2.MaxWidth = double.PositiveInfinity;
             col2.Width = new GridLength(340, GridUnitType.Pixel);
             UpdatePreviewPane();
         }
@@ -12293,10 +12680,9 @@ public sealed partial class MainWindow : Window
                 isDefault: _settings.ShowFolderSizeColumns));
             menu.Items.Add(BuildMenuItem("Folder Size Analyzer…", () => OpenFolderSizeAnalyzer(dirPath),
                 "M3 3h8v18H3V3zm10 0h8v8h-8V3zm0 10h8v8h-8v-8z"));
-            menu.Items.Add(BuildMenuItem("Compare with Other Pane…", () =>
+            menu.Items.Add(BuildMenuItem("Compare with Other Pane", () =>
             {
-                if (_dualPaneOpen && Directory.Exists(ActiveTab.Path) && Directory.Exists(_secondaryTab.Path))
-                    _ = AppDialogs.ShowFolderCompareDialogAsync(this, ActiveTab.Path, _secondaryTab.Path);
+                ToggleDualCompare();
             }, "M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z",
                 new KeyGesture(Key.D, KeyModifiers.Control | KeyModifiers.Shift), isEnabled: _dualPaneOpen));
             menu.Items.Add(BuildMenuItem("Copy Folder Path", () => _ = CopyPathToClipboardAsync(dirPath),

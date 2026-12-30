@@ -666,8 +666,6 @@ public static class AppDialogs
         var chkSecLibraries = new CheckBox { Content = "Libraries", IsChecked = settings.ShowSidebarLibraries, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
         var chkSecDevices = new CheckBox { Content = "Devices", IsChecked = settings.ShowSidebarDevices, Foreground = text, FontSize = 12.5, Margin = new Thickness(0, 0, 18, 0) };
         var chkSecGroups = new CheckBox { Content = "Groups", IsChecked = settings.ShowSidebarGroups, Foreground = text, FontSize = 12.5 };
-        var chkHidden = new CheckBox { Content = "Show hidden files and folders", IsChecked = settings.ShowHidden, Foreground = text, FontSize = 12.8 };
-        var chkInlineSizes = new CheckBox { Content = "Show Folder Size Analyzer columns in Details view (Size, Allocated, % of Parent)", IsChecked = settings.ShowFolderSizeColumns, Foreground = text, FontSize = 12.8 };
 
         chkSpace.IsCheckedChanged += (_, _) => chkFree.IsEnabled = chkSpace.IsChecked == true;
 
@@ -1092,10 +1090,7 @@ public static class AppDialogs
             chkTree,
             Hint("Switch between expandable folder tree and drive cards anytime from the sidebar header."),
             chkSpace,
-            chkFree,
-            chkHidden,
-            chkInlineSizes,
-            Hint("Computes sizes of all folders"));
+            chkFree);
 
         var qaItemsRow = new WrapPanel
         {
@@ -1260,8 +1255,6 @@ public static class AppDialogs
             settings.ShowSidebarLibraries = chkSecLibraries.IsChecked == true;
             settings.ShowSidebarDevices = chkSecDevices.IsChecked == true;
             settings.ShowSidebarGroups = chkSecGroups.IsChecked == true;
-            settings.ShowHidden = chkHidden.IsChecked == true;
-            settings.ShowFolderSizeColumns = chkInlineSizes.IsChecked == true;
             settings.QueueFileOps = chkQueue.IsChecked == true;
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
             settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);

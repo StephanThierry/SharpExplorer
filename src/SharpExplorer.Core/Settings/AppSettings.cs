@@ -58,7 +58,7 @@ public sealed class AppSettings
     public bool FastRecycle { get; set; } = true;
     public CopyVerifyMode CopyVerify { get; set; } = CopyVerifyMode.Off;
     public PlainDragMode PlainDrag { get; set; } = PlainDragMode.OsDefault;
-    public bool ShowHidden { get; set; } = false;
+    public bool ShowHidden { get; set; } = true;
     public bool ShowSystemFiles { get; set; } = false;
     public bool ShowDotFiles { get; set; } = true;
     public bool ShowExtensions { get; set; } = true;

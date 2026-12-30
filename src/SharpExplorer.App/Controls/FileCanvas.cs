@@ -75,6 +75,15 @@ internal static class InternalDragSession
 /// Custom virtualized GPU-drawn file list control using Avalonia's Skia `DrawingContext`.
 /// Renders only visible rows with zero per-frame retained visual-tree elements.
 /// </summary>
+public enum CompareRowStatus : byte
+{
+    None = 0,
+    OnlyHere = 1,
+    Newer = 2,
+    Different = 3,
+    Identical = 4,
+}
+
 public sealed class FileCanvas : Control
 {
     public const double HeaderHeight = 30.0;
@@ -86,6 +95,7 @@ public sealed class FileCanvas : Control
     private HashSet<string>? _clipboardPaths;
     private bool _clipboardIsCut;
     private IReadOnlyDictionary<string, GitFileStatus>? _gitStatuses;
+    private IReadOnlyDictionary<string, CompareRowStatus>? _compareStatuses;
     private readonly List<(Rect Rect, GitFileStatus Status, bool IsDirectory)> _gitBadgeHitRects = [];
     private string? _activeGitToolTip;
     private bool _showFolderSizeColumns;
@@ -744,6 +754,38 @@ public sealed class FileCanvas : Control
         InvalidateVisual();
     }
 
+    public void SetCompareStatuses(IReadOnlyDictionary<string, CompareRowStatus>? statuses)
+    {
+        _compareStatuses = statuses;
+        InvalidateVisual();
+    }
+
+    public int SelectByCompareStatuses(bool includeOnlyHere = true, bool includeDifferent = true)
+    {
+        if (_catalog is null || _compareStatuses is null) return 0;
+        _selectedIndices.Clear();
+        int first = -1;
+        for (int i = 0; i < _catalog.VisibleCount; i++)
+        {
+            ref readonly var entry = ref _catalog.GetVisibleEntry(i);
+            string name = _catalog.GetNameString(in entry);
+            if (!_compareStatuses.TryGetValue(name, out var st)) continue;
+            bool match = (includeOnlyHere && st == CompareRowStatus.OnlyHere)
+                || (includeDifferent && st is CompareRowStatus.Newer or CompareRowStatus.Different);
+            if (match)
+            {
+                _selectedIndices.Add(i);
+                if (first < 0) first = i;
+            }
+        }
+        _selectedIndex = first;
+        _selectionAnchor = first;
+        if (first >= 0) EnsureVisible(first);
+        InvalidateVisual();
+        SelectionChanged?.Invoke(_selectedIndex);
+        return _selectedIndices.Count;
+    }
+
     public bool ShowFolderSizeColumns
     {
         get => _showFolderSizeColumns;
@@ -1347,6 +1389,9 @@ public sealed class FileCanvas : Control
                     string name = _catalog.GetNameString(in entry);
                     string ext = entry.ExtensionId == 0 ? "" : _catalog.Extensions.GetExtension(entry.ExtensionId);
                     _nameMarkers.TryGetValue(name, out var marker);
+                    CompareRowStatus compareStatus = CompareRowStatus.None;
+                    if (_compareStatuses is not null)
+                        _compareStatuses.TryGetValue(name, out compareStatus);
                     bool isPendingTransferSrc = marker is PendingItemMarker.QueuedCopy or PendingItemMarker.QueuedMove;
                     bool isClipMarked = TryGetClipboardMark(name, out bool isCutMark);
                     bool showTransferBadge = isPendingTransferSrc || isClipMarked;
@@ -1365,6 +1410,10 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(arrivingBrush, rowRect);
                     else if (showTransferBadge)
                         context.FillRectangle(badgeIsCutOrMove ? cutBrush : copyBrush, rowRect);
+                    else if (compareStatus == CompareRowStatus.OnlyHere)
+                        context.FillRectangle(new SolidColorBrush(Color.Parse(_isDark ? "#132E27" : "#ECFDF5")), rowRect);
+                    else if (compareStatus is CompareRowStatus.Newer or CompareRowStatus.Different)
+                        context.FillRectangle(new SolidColorBrush(Color.Parse(_isDark ? "#312612" : "#FFFBEB")), rowRect);
                     else if (r == _hoverIndex)
                         context.FillRectangle(hoverBrush, rowRect);
                     else if ((r & 1) == 1)
@@ -1376,6 +1425,10 @@ public sealed class FileCanvas : Control
                         context.FillRectangle(mergeAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
                     else if (showTransferBadge)
                         context.FillRectangle(badgeIsCutOrMove ? cutAccentBrush : copyAccentBrush, new Rect(0, y + 3, 3, _rowHeight - 6));
+                    else if (compareStatus == CompareRowStatus.OnlyHere)
+                        context.FillRectangle(new SolidColorBrush(Color.Parse(_isDark ? "#10B981" : "#059669")), new Rect(0, y + 3, 3, _rowHeight - 6));
+                    else if (compareStatus is CompareRowStatus.Newer or CompareRowStatus.Different)
+                        context.FillRectangle(new SolidColorBrush(Color.Parse(_isDark ? "#F59E0B" : "#D97706")), new Rect(0, y + 3, 3, _rowHeight - 6));
 
                     double cy = y + _rowHeight / 2.0;
                     double nameColRight = computedNameRight;
@@ -1428,7 +1481,9 @@ public sealed class FileCanvas : Control
 
                     var nameBrush = marker == PendingItemMarker.QueuedArrival
                         ? queuedBrush
-                        : (isClipMarked && isCutMark ? cutTextBrush : textBrush);
+                        : (isClipMarked && isCutMark
+                            ? cutTextBrush
+                            : (compareStatus == CompareRowStatus.Identical ? mutedBrush : textBrush));
                     var typeStr = entry.IsDirectory
                         ? "Folder"
                         : (entry.ExtensionId == 0 ? "File" : ext.ToUpperInvariant() + " File");
@@ -1452,13 +1507,32 @@ public sealed class FileCanvas : Control
                     bool hasGitBadge = _gitStatuses is not null
                         && _gitStatuses.TryGetValue(name, out gitStatus)
                         && gitStatus != GitFileStatus.Clean;
+                    bool hasCompareBadge = compareStatus is CompareRowStatus.OnlyHere or CompareRowStatus.Newer or CompareRowStatus.Different;
+                    double compareBadgeW = compareStatus == CompareRowStatus.Newer ? 46 : (hasCompareBadge ? 38 : 0);
+                    double compareBadgeReserve = hasCompareBadge ? compareBadgeW + 6 : 0;
                     double clipBadgeW = showTransferBadge ? (badgeLabel == "MOVE" ? 42 : (badgeIsCutOrMove ? 34 : 42)) : 0;
                     double clipBadgeReserve = showTransferBadge ? clipBadgeW + 6 : 0;
-                    double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0) - clipBadgeReserve);
+                    double maxNameW = Math.Max(40, nameColRight - nameStartX - 6 - (hasGitBadge ? 28 : 0) - clipBadgeReserve - compareBadgeReserve);
                     DrawCellText(context, name, nameStartX, y, maxNameW, nameBrush, entry.IsDirectory ? _typefaceBold : _typeface);
+                    double rightCursor = nameColRight - (hasGitBadge ? 28 : 6);
+                    if (hasCompareBadge)
+                    {
+                        var (cLabel, cBgHex, cFgHex) = compareStatus switch
+                        {
+                            CompareRowStatus.OnlyHere => ("ONLY", _isDark ? "#134E4A" : "#D1FAE5", _isDark ? "#34D399" : "#047857"),
+                            CompareRowStatus.Newer => ("NEWER", _isDark ? "#452D0C" : "#FEF3C7", _isDark ? "#FBBF24" : "#B45309"),
+                            _ => ("DIFF", _isDark ? "#431E0C" : "#FFEDD5", _isDark ? "#FB923C" : "#C2410C"),
+                        };
+                        rightCursor -= compareBadgeW;
+                        var cRect = new Rect(rightCursor, cy - 8, compareBadgeW, 16);
+                        context.DrawRectangle(new SolidColorBrush(Color.Parse(cBgHex)), null, cRect, 4, 4);
+                        var cFt = new FormattedText(cLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, 9.5, new SolidColorBrush(Color.Parse(cFgHex)));
+                        context.DrawText(cFt, new Point(cRect.X + (cRect.Width - cFt.Width) / 2.0, cRect.Y + (cRect.Height - cFt.Height) / 2.0));
+                        rightCursor -= 6;
+                    }
                     if (showTransferBadge)
                     {
-                        double bx = nameColRight - (hasGitBadge ? 28 : 6) - clipBadgeW;
+                        double bx = rightCursor - clipBadgeW;
                         DrawClipboardPill(context, new Rect(bx, cy - 8, clipBadgeW, 16), badgeIsCutOrMove, labelOverride: badgeLabel);
                     }
                     if (hasGitBadge)

@@ -260,11 +260,63 @@
                   BorderBrush="{DynamicResource SeBorder}"
                   BorderThickness="0,1,0,0"
                   Padding="10,4">
-            <TextBlock Text="CTRL+C = Copy to other window   ·   CTRL+X = Move to other window"
-                       FontSize="11.2"
-                       Foreground="{DynamicResource SeMuted}"
-                       HorizontalAlignment="Center"
-                       VerticalAlignment="Center" />
+            <Grid ColumnDefinitions="*,Auto,*">
+              <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="8" VerticalAlignment="Center" HorizontalAlignment="Center">
+                <Button x:Name="DualCopyButton" Classes="icon-btn" Height="24" Padding="8,0"
+                        ToolTip.Tip="Copy selected items to other pane (Ctrl+C)">
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform">
+                      <Canvas Width="24" Height="24">
+                        <Path Data="M8 8H19A2 2 0 0 1 21 10V20A2 2 0 0 1 19 22H8A2 2 0 0 1 6 20V10A2 2 0 0 1 8 8ZM16 8V5A2 2 0 0 0 14 3H5A2 2 0 0 0 3 5V14A2 2 0 0 0 5 16H6"
+                              Stroke="{DynamicResource SeText}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                      </Canvas>
+                    </Viewbox>
+                    <TextBlock x:Name="DualCopyLabel" Text="Copy to right" FontSize="11.5" Foreground="{DynamicResource SeText}" VerticalAlignment="Center" />
+                    <TextBlock Text="Ctrl+C" FontSize="10.5" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <Button x:Name="DualMoveButton" Classes="icon-btn" Height="24" Padding="8,0"
+                        ToolTip.Tip="Move selected items to other pane (Ctrl+X)">
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform">
+                      <Canvas Width="24" Height="24">
+                        <Path x:Name="DualMoveIcon" Data="M5 12H19M13 6L19 12L13 18"
+                              Stroke="{DynamicResource SeText}" StrokeThickness="1.9" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                      </Canvas>
+                    </Viewbox>
+                    <TextBlock x:Name="DualMoveLabel" Text="Move to right" FontSize="11.5" Foreground="{DynamicResource SeText}" VerticalAlignment="Center" />
+                    <TextBlock Text="Ctrl+X" FontSize="10.5" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <Border Width="1" Height="14" Background="{DynamicResource SeBorder}" VerticalAlignment="Center" />
+                <Button x:Name="DualCompareButton" Classes="icon-btn" Height="24" Padding="8,0"
+                        ToolTip.Tip="Compare both panes inline (Ctrl+Shift+D)">
+                  <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Viewbox Width="13" Height="13" Stretch="Uniform">
+                      <Canvas Width="24" Height="24">
+                        <Path x:Name="DualCompareIcon"
+                              Data="M12 3V21M3 8H9M3 12H9M3 16H7M15 8H21M15 12H21M17 16H21"
+                              Stroke="{DynamicResource SeText}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" />
+                      </Canvas>
+                    </Viewbox>
+                    <TextBlock x:Name="DualCompareLabel" Text="Compare" FontSize="11.5" Foreground="{DynamicResource SeText}" VerticalAlignment="Center" />
+                    <TextBlock Text="Ctrl+Shift+D" FontSize="10.5" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+                  </StackPanel>
+                </Button>
+                <StackPanel x:Name="DualCompareSummaryPanel" Orientation="Horizontal" Spacing="6" VerticalAlignment="Center" IsVisible="False">
+                  <Border Width="1" Height="14" Background="{DynamicResource SeBorder}" VerticalAlignment="Center" />
+                  <TextBlock x:Name="DualCompareSummaryText" FontSize="11.2" Foreground="{DynamicResource SeAccent}" VerticalAlignment="Center" />
+                  <Button x:Name="DualCompareSelectDiffsButton" Classes="icon-btn" Height="22" Padding="7,0"
+                          ToolTip.Tip="Select missing &amp; differing items in the active pane">
+                    <TextBlock Text="Select diffs" FontSize="11" Foreground="{DynamicResource SeText}" VerticalAlignment="Center" />
+                  </Button>
+                  <Button x:Name="DualCompareCloseButton" Classes="icon-btn" Width="22" Height="22" Padding="0"
+                          ToolTip.Tip="Exit inline compare">
+                    <TextBlock Text="✕" FontSize="10.5" Foreground="{DynamicResource SeMuted}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                  </Button>
+                </StackPanel>
+              </StackPanel>
+            </Grid>
           </Border>
         </Grid>
 

@@ -10,12 +10,12 @@ Instant startup, per-tab dual panes, a real transfer queue, and inline folder si
 
 | | Windows Explorer | SharpExplorer |
 |---|---|---|
-| **File transfers** | Separate popups that compete for disk I/O | **Docked Task List** — serial FIFO queue, drag-to-reorder, live speed/ETA, disk-space checks, save queue on exit |
-| **Dual pane** | Not supported (juggle multiple windows) | **Per-tab Dual Pane** — split any tab side-by-side; `Ctrl+C` / `Ctrl+X` queues straight to the opposite pane |
+| **File transfers** | Separate popups that compete for disk I/O | **Docked Task List** — serial FIFO queue, drag-to-reorder, live speed/ETA, disk-space checks, save queue on exit, and optional **Admin worker** |
+| **Dual pane** | Not supported (juggle multiple windows) | **Per-tab Dual Pane** — split any tab side-by-side; one-click **Copy (`Ctrl+C`)**, **Move (`Ctrl+X`)**, and **Inline Compare (`Ctrl+Shift+D`)** |
 | **Folder sizes** | Always blank | **Inline Folder Sizes** — `Size`, `Allocated`, and `% of Parent` bars right inside Details view |
 | **Filtering** | Slow indexed search across folders | **Instant in-memory filter** (`ext:pdf`, `-ext:tmp`, `re:`, globs) with zero lag |
 | **Network & long paths** | Freezes on offline shares; breaks on long/reserved paths | **Non-blocking SMB probes** + automatic `\\?\` extended-path delete & move support |
-| **Duplicates & conflicts** | Blind overwrite / skip | **Background SHA-256 hashing** with *"Keep 1 copy of all unique files"* |
+| **Duplicates & conflicts** | Blind overwrite / skip | **Scalable summary conflict dialog** — fast `Size + LastWriteTimeUtc (±2s)` summary for 100k+ files, optional **SHA-256**, *Skip identical*, *Replace if newer*, and *Keep 1 unique* |
 
 ## Real-World Speed (SATA SSD → NVMe SSD)
 
@@ -31,13 +31,17 @@ Tested with a single folder containing **257,142 files** across **1,003 folders*
 
 ## Core Features
 
-### Per-Tab Dual Pane
-Split only the tabs that need it while keeping other tabs single-pane. Dual-pane tabs show `Left ⇄ Right`, with one-key copy/move directly to the opposite pane.
+### Per-Tab Dual Pane & Inline Folder Compare
+Split only the tabs that need it while keeping other tabs single-pane. Dual-pane tabs show clear directional actions — **Copy to right / left (`Ctrl+C`)**, **Move to right / left (`Ctrl+X`)**, and **Compare (`Ctrl+Shift+D`)** — and both panes restore automatically on restart (*Restore all tabs*).
 
 ![Per-tab dual pane](docs/screenshots/dual-pane.png)
 
+Toggle **Compare** to diff both panes directly inline — highlighting missing items (`ONLY`), newer versions (`NEWER`), and modified files or subfolders (`DIFF`), with one-click **Select diffs** to sync changes.
+
+![Inline dual-pane folder compare](docs/screenshots/dual-compare.png)
+
 ### Docked Task List & Serial Queue
-Queue copies, moves, merges, and deletes without saturating your drives. Reorder or multi-select jobs, run any job in place, see pending items directly in the file list, and resume unfinished queues after a restart.
+Queue copies, moves, merges, and deletes without saturating your drives. Reorder or multi-select jobs, run any job in place, see pending items directly in the file list, and resume unfinished queues after a restart. Enable the built-in **Admin worker** (single UAC prompt per session) to handle protected folders like `C:\Program Files` seamlessly — with early prompts and **Enable Admin & Retry** directly on blocked task cards.
 
 ![Docked Task List and queued operations](docs/screenshots/task-queue.png)
 
@@ -52,7 +56,7 @@ Browse media folders at a glance with adaptive 2/3/4-image folder collages and 4
 ![Folder mini-galleries and 4-frame video thumbnails](docs/screenshots/media-gallery.png)
 
 ### Built-In Previews
-Inspect files with the docked **Preview Pane** (`Alt+P`, with rendered Markdown, images, and metadata) or **Spacebar** Quick Preview, browse with Git status badges, natural sorting, and restorable tab sessions.
+Inspect files with the docked **Preview Pane** (`Alt+P`, with rendered Markdown including inline HTML, images, and metadata) or **Spacebar** Quick Preview, browse with Git status badges (`M`, `A`, `D`, `?` with hover tooltips), natural sorting, hidden files shown by default (`Ctrl+H`), and restorable tab sessions.
 
 ![Docked Preview Pane](docs/screenshots/preview-pane.png)
 

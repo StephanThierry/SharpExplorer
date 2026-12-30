@@ -472,7 +472,7 @@ public static class MarkdownPreviewRenderer
         var img = new Image
         {
             Stretch = Stretch.Uniform,
-            MaxHeight = 360,
+            MaxHeight = 1200,
             HorizontalAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left
         };
         if (maxWidthHint is double mw)
@@ -516,7 +516,7 @@ public static class MarkdownPreviewRenderer
                 if (!ct.IsCancellationRequested && File.Exists(resolvedPath))
                 {
                     using var fs = new FileStream(resolvedPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 65536);
-                    bmp = ImageDecodeHelper.DecodeOrientedToWidth(fs, 720, BitmapInterpolationMode.MediumQuality);
+                    bmp = ImageDecodeHelper.DecodeOrientedToWidth(fs, 1600, BitmapInterpolationMode.MediumQuality);
                 }
             }
             catch { }
