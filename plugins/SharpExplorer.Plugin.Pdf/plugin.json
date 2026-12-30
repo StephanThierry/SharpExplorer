@@ -1,0 +1,9 @@
+{
+  "id": "sharpexplorer.plugin.pdf",
+  "name": "PDF Preview (Windows built-in)",
+  "extensions": ["pdf"],
+  "executable": "SharpExplorer.Plugin.Pdf.exe",
+  "args": ["{path}", "--max-width", "{maxWidth}", "--page", "{page}"],
+  "output": "image",
+  "timeoutSeconds": 10
+}

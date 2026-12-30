@@ -366,8 +366,47 @@
                   BorderThickness="1"
                   CornerRadius="8"
                   ClipToBounds="True">
-            <Grid>
-              <TextBlock x:Name="PreviewPanePlaceholder"
+            <Grid RowDefinitions="Auto,*">
+              <Border x:Name="PreviewPdfToolbar"
+                      Grid.Row="0"
+                      IsVisible="False"
+                      Background="{DynamicResource SeSurface2}"
+                      BorderBrush="{DynamicResource SeBorder}"
+                      BorderThickness="0,0,0,1"
+                      Padding="10,6">
+                <Grid ColumnDefinitions="*,Auto">
+                  <TextBlock x:Name="PreviewPdfPageIndicator"
+                             Text="Page 1 / 1"
+                             FontSize="11.4"
+                             FontWeight="Medium"
+                             Foreground="{DynamicResource SeText}"
+                             VerticalAlignment="Center" />
+                  <StackPanel x:Name="PreviewPdfGotoPanel"
+                              Grid.Column="1"
+                              Orientation="Horizontal"
+                              Spacing="5"
+                              VerticalAlignment="Center"
+                              IsVisible="False">
+                    <TextBlock Text="Go to" FontSize="11" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+                    <TextBox x:Name="PreviewPdfGotoBox"
+                             Width="52"
+                             Height="24"
+                             MinHeight="24"
+                             Padding="6,2"
+                             FontSize="11.2"
+                             Watermark="#"
+                             VerticalContentAlignment="Center" />
+                    <Button x:Name="PreviewPdfGotoButton"
+                            Content="Go"
+                            Height="24"
+                            Padding="8,0"
+                            FontSize="11"
+                            CornerRadius="4" />
+                  </StackPanel>
+                </Grid>
+              </Border>
+              <Grid Grid.Row="1">
+                <TextBlock x:Name="PreviewPanePlaceholder"
                          Text=""
                          IsVisible="False"
                          FontSize="12"
@@ -380,6 +419,7 @@
               <Image x:Name="PreviewPaneImage"
                      IsVisible="False"
                      Stretch="Uniform"
+                     StretchDirection="DownOnly"
                      Margin="8"
                      HorizontalAlignment="Center"
                      VerticalAlignment="Center" />
@@ -410,6 +450,7 @@
                             Margin="14,12,14,12"
                             Spacing="8" />
               </ScrollViewer>
+              </Grid>
             </Grid>
           </Border>
         </DockPanel>

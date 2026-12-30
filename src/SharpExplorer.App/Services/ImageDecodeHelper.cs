@@ -21,7 +21,25 @@ public static class ImageDecodeHelper
         if (stream.CanSeek)
             stream.Position = 0;
 
-        Bitmap? raw = Bitmap.DecodeToWidth(stream, maxWidthPx, interpolationMode);
+        Bitmap? raw;
+        if (stream.CanSeek)
+        {
+            var native = new Bitmap(stream);
+            if (native.PixelSize.Width > maxWidthPx)
+            {
+                native.Dispose();
+                stream.Position = 0;
+                raw = Bitmap.DecodeToWidth(stream, maxWidthPx, interpolationMode);
+            }
+            else
+            {
+                raw = native;
+            }
+        }
+        else
+        {
+            raw = Bitmap.DecodeToWidth(stream, maxWidthPx, interpolationMode);
+        }
         if (raw is null || orientation is <= 1 or > 8)
             return raw;
 

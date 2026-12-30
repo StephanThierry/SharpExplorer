@@ -1,11 +1,20 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.IO.Compression;
 using System.Text;
 using SharpExplorer.Archives;
 using SharpExplorer.Core.Cache;
 using SharpExplorer.Core.Model;
 
 namespace SharpExplorer.App.Services;
+
+public sealed record PreviewPluginInfo(
+    string Id,
+    string Name,
+    IReadOnlyList<string> Extensions,
+    bool IsExternal,
+    bool IsEnabled,
+    string? DirectoryPath);
 
 public sealed class PreviewResult
 {
@@ -16,13 +25,22 @@ public sealed class PreviewResult
     public string? IconData { get; init; }
     public string? IconColorHex { get; init; }
     public string? FallbackMessage { get; init; }
+    public int PageCount { get; init; } = 1;
+    public int CurrentPage { get; init; } = 1;
 }
 
 public interface IPreviewPlugin
 {
     string Id { get; }
+    string Name { get; }
+    IReadOnlyList<string> Extensions { get; }
+    bool IsExternal => false;
+    bool OutputsImage => false;
+    string? DirectoryPath => null;
     bool CanHandle(string extension);
     Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct);
+    Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, int pageNumber, int maxWidthPx, CancellationToken ct)
+        => LoadAsync(fullPath, extension, modifiedUtcTicks, ct);
 }
 
 /// <summary>
@@ -52,7 +70,7 @@ public sealed class PreviewPluginHost
         ];
     }
 
-    public IPreviewPlugin? FindPlugin(string? extension)
+    public IPreviewPlugin? FindPlugin(string? extension, IReadOnlyCollection<string>? disabledIds = null)
     {
         if (string.IsNullOrWhiteSpace(extension))
             return null;
@@ -60,17 +78,64 @@ public sealed class PreviewPluginHost
         string ext = extension.TrimStart('.').ToLowerInvariant();
         if (ext.Length == 0) return null;
 
+        static bool IsDisabled(string id, IReadOnlyCollection<string>? disabled)
+        {
+            if (disabled is null || disabled.Count == 0) return false;
+            foreach (var d in disabled)
+                if (string.Equals(d, id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
         // External user plugins override built-in handlers
         var externals = EnsureExternalLoaded();
         for (int i = 0; i < externals.Count; i++)
-            if (externals[i].CanHandle(ext))
+            if (!IsDisabled(externals[i].Id, disabledIds) && externals[i].CanHandle(ext))
                 return externals[i];
 
         for (int i = 0; i < _builtIn.Count; i++)
-            if (_builtIn[i].CanHandle(ext))
+            if (!IsDisabled(_builtIn[i].Id, disabledIds) && _builtIn[i].CanHandle(ext))
                 return _builtIn[i];
 
         return null;
+    }
+
+    public IPreviewPlugin? FindImagePlugin(string? extension, IReadOnlyCollection<string>? disabledIds = null)
+    {
+        var plugin = FindPlugin(extension, disabledIds);
+        return plugin is { IsExternal: true, OutputsImage: true } ? plugin : null;
+    }
+
+    public IReadOnlyList<PreviewPluginInfo> ListPlugins(IReadOnlyCollection<string>? disabledIds = null)
+    {
+        static bool IsDisabled(string id, IReadOnlyCollection<string>? disabled)
+        {
+            if (disabled is null || disabled.Count == 0) return false;
+            foreach (var d in disabled)
+                if (string.Equals(d, id, StringComparison.OrdinalIgnoreCase))
+                    return true;
+            return false;
+        }
+
+        var result = new List<PreviewPluginInfo>();
+        var externals = EnsureExternalLoaded();
+        for (int i = 0; i < externals.Count; i++)
+        {
+            var p = externals[i];
+            result.Add(new PreviewPluginInfo(p.Id, p.Name, p.Extensions, IsExternal: true, IsEnabled: !IsDisabled(p.Id, disabledIds), p.DirectoryPath));
+        }
+        for (int i = 0; i < _builtIn.Count; i++)
+        {
+            var p = _builtIn[i];
+            result.Add(new PreviewPluginInfo(p.Id, p.Name, p.Extensions, IsExternal: false, IsEnabled: !IsDisabled(p.Id, disabledIds), DirectoryPath: null));
+        }
+        return result;
+    }
+
+    public void ReloadExternalPlugins()
+    {
+        lock (_initLock)
+            _external = null;
     }
 
     private List<IPreviewPlugin> EnsureExternalLoaded()
@@ -128,15 +193,26 @@ public sealed class PreviewPluginHost
         }
 
         public string Id => _manifest.Id;
+        public string Name => string.IsNullOrWhiteSpace(_manifest.Name) ? _manifest.Id : _manifest.Name;
+        public IReadOnlyList<string> Extensions => _manifest.Extensions;
+        public bool IsExternal => true;
+        public bool OutputsImage => string.Equals(_manifest.Output, "image", StringComparison.OrdinalIgnoreCase);
+        public string? DirectoryPath => _pluginDir;
         public bool CanHandle(string extension) => _exts.Contains(extension.TrimStart('.'));
 
-        public async Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
+        public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
+            => LoadAsync(fullPath, extension, modifiedUtcTicks, pageNumber: 1, maxWidthPx: 960, ct);
+
+        public async Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, int pageNumber, int maxWidthPx, CancellationToken ct)
         {
             string exe = Path.IsPathRooted(_manifest.Executable)
                 ? _manifest.Executable
                 : Path.Combine(_pluginDir, _manifest.Executable);
             if (!File.Exists(exe))
                 return new PreviewResult { FallbackMessage = $"Plugin executable not found: {_manifest.Executable}" };
+
+            int safePage = Math.Max(1, pageNumber);
+            int safeWidth = Math.Clamp(maxWidthPx, 120, 4096);
 
             var psi = new ProcessStartInfo
             {
@@ -148,7 +224,13 @@ public sealed class PreviewPluginHost
                 WorkingDirectory = _pluginDir,
             };
             foreach (var arg in _manifest.Args)
-                psi.ArgumentList.Add(arg.Replace("{path}", fullPath, StringComparison.OrdinalIgnoreCase));
+            {
+                string expanded = arg
+                    .Replace("{path}", fullPath, StringComparison.OrdinalIgnoreCase)
+                    .Replace("{page}", safePage.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase)
+                    .Replace("{maxWidth}", safeWidth.ToString(CultureInfo.InvariantCulture), StringComparison.OrdinalIgnoreCase);
+                psi.ArgumentList.Add(expanded);
+            }
 
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeoutCts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(_manifest.TimeoutSeconds, 2, 30)));
@@ -162,16 +244,37 @@ public sealed class PreviewPluginHost
             var outTask = proc.StandardOutput.BaseStream.CopyToAsync(ms, linkedCt);
             var errTask = proc.StandardError.ReadToEndAsync(linkedCt);
             await Task.WhenAll(outTask, proc.WaitForExitAsync(linkedCt)).ConfigureAwait(false);
-            _ = await errTask.ConfigureAwait(false);
+            string errText = await errTask.ConfigureAwait(false);
 
             if (proc.ExitCode != 0 || ms.Length == 0)
-                return new PreviewResult { FallbackMessage = "Plugin returned no preview output." };
+            {
+                string? firstErrLine = errText
+                    .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                    .FirstOrDefault()?.Trim();
+                string msg = !string.IsNullOrWhiteSpace(firstErrLine)
+                    ? $"Plugin error ({_manifest.Id}): {firstErrLine}"
+                    : $"Plugin returned no preview output (exit {proc.ExitCode}).";
+                return new PreviewResult { FallbackMessage = msg };
+            }
+
+            int pageCount = 1;
+            foreach (string line in errText.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries))
+            {
+                const string prefix = "SHARPEXPLORER_PAGES=";
+                if (line.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(line[prefix.Length..].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsedPages)
+                    && parsedPages >= 1)
+                {
+                    pageCount = parsedPages;
+                    break;
+                }
+            }
 
             byte[] data = ms.ToArray();
-            if (string.Equals(_manifest.Output, "image", StringComparison.OrdinalIgnoreCase))
-                return new PreviewResult { ImageBytes = data };
+            if (OutputsImage)
+                return new PreviewResult { ImageBytes = data, PageCount = pageCount, CurrentPage = Math.Min(safePage, pageCount) };
 
-            return new PreviewResult { Text = Encoding.UTF8.GetString(data) };
+            return new PreviewResult { Text = Encoding.UTF8.GetString(data), PageCount = pageCount, CurrentPage = Math.Min(safePage, pageCount) };
         }
     }
 
@@ -181,6 +284,8 @@ public sealed class PreviewPluginHost
             { "zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz" };
 
         public string Id => "builtin.archive";
+        public string Name => "Archive Contents";
+        public IReadOnlyList<string> Extensions => ["zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz"];
         public bool CanHandle(string extension) => Exts.Contains(extension.TrimStart('.'));
 
         public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
@@ -231,6 +336,8 @@ public sealed class PreviewPluginHost
             { "docx", "xlsx", "pptx" };
 
         public string Id => "builtin.office";
+        public string Name => "Office Documents";
+        public IReadOnlyList<string> Extensions => ["docx", "xlsx", "pptx"];
         public bool CanHandle(string extension) => Exts.Contains(extension.TrimStart('.'));
 
         public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
@@ -262,6 +369,8 @@ public sealed class PreviewPluginHost
     private sealed class StructuredTextPreviewPlugin : IPreviewPlugin
     {
         public string Id => "builtin.structured";
+        public string Name => "JSON / CSV / TSV";
+        public IReadOnlyList<string> Extensions => ["json", "csv", "tsv"];
         public bool CanHandle(string extension)
             => extension.TrimStart('.').ToLowerInvariant() is "json" or "csv" or "tsv";
 
@@ -301,6 +410,8 @@ public sealed class PreviewPluginHost
             { "mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma" };
 
         public string Id => "builtin.audio";
+        public string Name => "Audio Metadata & Cover Art";
+        public IReadOnlyList<string> Extensions => ["mp3", "flac", "wav", "m4a", "aac", "ogg", "opus", "wma"];
         public bool CanHandle(string extension) => Exts.Contains(extension.TrimStart('.'));
 
         public async Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
@@ -437,6 +548,8 @@ public sealed class PreviewPluginHost
     private sealed class PdfPreviewPlugin : IPreviewPlugin
     {
         public string Id => "builtin.pdf";
+        public string Name => "PDF Metadata (Built-in)";
+        public IReadOnlyList<string> Extensions => ["pdf"];
         public bool CanHandle(string extension)
             => string.Equals(extension.TrimStart('.'), "pdf", StringComparison.OrdinalIgnoreCase);
 
@@ -527,6 +640,8 @@ public sealed class PreviewPluginHost
     private sealed class XcfPreviewPlugin : IPreviewPlugin
     {
         public string Id => "builtin.xcf";
+        public string Name => "GIMP XCF Preview";
+        public IReadOnlyList<string> Extensions => ["xcf"];
         public bool CanHandle(string extension)
             => string.Equals(extension.TrimStart('.'), "xcf", StringComparison.OrdinalIgnoreCase);
 
@@ -609,6 +724,8 @@ public sealed class PreviewPluginHost
     private sealed class NfoPreviewPlugin : IPreviewPlugin
     {
         public string Id => "builtin.nfo";
+        public string Name => "NFO / ASCII Art";
+        public IReadOnlyList<string> Extensions => ["nfo", "diz", "asc"];
         public bool CanHandle(string extension) => PreviewParsers.IsAsciiArtExtension(extension);
 
         public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)
@@ -677,6 +794,8 @@ public sealed class PreviewPluginHost
             { "txt", "md", "log", "ini", "cfg", "conf", "yaml", "yml", "xml" };
 
         public string Id => "builtin.text";
+        public string Name => "Plain Text & Config";
+        public IReadOnlyList<string> Extensions => ["txt", "md", "log", "ini", "cfg", "conf", "yaml", "yml", "xml"];
         public bool CanHandle(string extension) => Exts.Contains(extension.TrimStart('.'));
 
         public Task<PreviewResult?> LoadAsync(string fullPath, string extension, long modifiedUtcTicks, CancellationToken ct)

@@ -152,6 +152,21 @@ public static class TransferPlanner
         return requested;
     }
 
+    public static DiskKind BottleneckDiskKind(DiskKind sourceDisk, DiskKind targetDisk)
+    {
+        static int Rank(DiskKind k) => k switch
+        {
+            DiskKind.Hdd => 1,
+            DiskKind.UsbStick => 1,
+            DiskKind.Network => 1,
+            DiskKind.Unknown => 2,
+            DiskKind.SataSsd => 3,
+            DiskKind.NvmeSsd => 4,
+            _ => 2,
+        };
+        return Rank(sourceDisk) <= Rank(targetDisk) ? sourceDisk : targetDisk;
+    }
+
     public static int RecommendedThreads(
         TransferKind kind,
         bool sameVolume,
@@ -164,8 +179,8 @@ public static class TransferPlanner
         int cores = logicalCores > 0 ? logicalCores : Math.Max(1, Environment.ProcessorCount);
         return targetDisk switch
         {
-            DiskKind.Hdd or DiskKind.UsbStick => 1,
-            DiskKind.Network or DiskKind.Unknown => 2,
+            DiskKind.Hdd or DiskKind.UsbStick or DiskKind.Network => 1,
+            DiskKind.Unknown => 2,
             DiskKind.SataSsd => Math.Clamp(cores, 4, 8),
             DiskKind.NvmeSsd => Math.Clamp(cores, 4, 16),
             _ => 2,

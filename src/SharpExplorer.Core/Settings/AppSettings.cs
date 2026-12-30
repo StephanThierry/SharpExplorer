@@ -90,6 +90,7 @@ public sealed class AppSettings
     public bool ShowSidebarGroups { get; set; } = true;
     public List<SidebarGroup> SidebarGroups { get; set; } = [];
     public List<string> CollapsedSidebarSections { get; set; } = [];
+    public List<string> DisabledPreviewPlugins { get; set; } = [];
     [JsonIgnore]
     public bool ShowFolderSizeColumns { get; set; } = false;
     public bool ShowPreviewPane { get; set; } = false;

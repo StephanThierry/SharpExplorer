@@ -97,6 +97,9 @@ public sealed partial class MainWindow : Window
     private readonly List<Bitmap> _previewPaneVideoBitmaps = [];
     private readonly List<Image> _previewPaneVideoImages = [];
     private readonly List<Bitmap> _previewMarkdownBitmaps = [];
+    private readonly List<Bitmap> _previewPdfPageBitmaps = [];
+    private EventHandler<ScrollChangedEventArgs>? _pdfScrollHandler;
+    private Action<int>? _pdfGotoHandler;
     private bool _markdownRawMode;
     private (List<string> Paths, bool IsCut)? _clipboard;
 
@@ -105,6 +108,7 @@ public sealed partial class MainWindow : Window
     private bool _bgTabRestorePending;
     private CancellationTokenSource? _searchCts;
     private bool _recursiveSearchActive;
+    private bool _suppressFilterSync;
     private CancellationTokenSource? _suggestCts;
     private IncrementalWatcher? _watcher;
     private bool _silentRefreshInFlight;
@@ -142,6 +146,7 @@ public sealed partial class MainWindow : Window
     private DispatcherTimer? _statusCenterTimer;
     private readonly Dictionary<ulong, (TextBlock PhaseText, TextBlock FileText, ProgressBar Progress, ProgressBar FileProgress)> _statusCardRefs = [];
     private string _lastStatusSignature = "";
+    private bool _statusFailedCollapsed = false;
     private bool _statusFinishedCollapsed = true;
     private bool _isInitializingQueueUi;
     private DispatcherTimer? _statusSpinnerTimer;
@@ -252,6 +257,7 @@ public sealed partial class MainWindow : Window
         public bool DualPaneOpen { get; set; }
         public bool DualCompareActive { get; set; }
         public bool SecondaryActive { get; set; }
+        public bool RecursiveSearchActive { get; set; }
         public TabState? SecondaryTab { get; set; }
     }
 
@@ -337,6 +343,8 @@ public sealed partial class MainWindow : Window
         {
             long initialThumbCacheBytes = Math.Clamp(settings.ThumbnailCacheSizeMb, 64, 65536) * 1024L * 1024L;
             _thumbnails = new ThumbnailService(_videoPreview, _staDispatcher, initialThumbCacheBytes);
+            _previewPlugins ??= new PreviewPluginHost(_videoPreview);
+            _thumbnails.SetPreviewPluginHost(_previewPlugins, () => _settings.DisabledPreviewPlugins);
             Canvas.Thumbnails = _thumbnails;
             SecondaryCanvas.Thumbnails = _thumbnails;
         }
@@ -420,7 +428,7 @@ public sealed partial class MainWindow : Window
                 Canvas.GridThumbnailSize = active.GridThumbnailSize;
                 SecondaryCanvas.GridThumbnailSize = active.GridThumbnailSize;
                 if (!string.IsNullOrEmpty(active.Filter.Query))
-                    FilterBox.Text = active.Filter.Query;
+                    SetFilterTextProgrammatically(active.Filter.Query);
                 ApplyDualPaneLayout();
                 UpdateViewButtonsState();
                 RenderTabs();
@@ -535,6 +543,21 @@ public sealed partial class MainWindow : Window
         DualCompareCloseButton.Click += (_, _) => ToggleDualCompare(forceState: false);
         PreviewPaneButton.Click += (_, _) => TogglePreviewPane();
         ClosePreviewPaneButton.Click += (_, _) => TogglePreviewPane(forceState: false);
+        void TriggerPdfGoto()
+        {
+            if (_pdfGotoHandler is null) return;
+            if (int.TryParse((PreviewPdfGotoBox.Text ?? "").Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out int page) && page >= 1)
+                _pdfGotoHandler(page);
+        }
+        PreviewPdfGotoButton.Click += (_, _) => TriggerPdfGoto();
+        PreviewPdfGotoBox.KeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                TriggerPdfGoto();
+                e.Handled = true;
+            }
+        };
         BulkRenameButton.Click += async (_, _) => await OpenBulkRenameAsync();
         PinCurrentButton.Click += (_, _) => PinCurrentFolder();
         SidebarModeToggleButton.Click += (_, _) =>
@@ -1224,9 +1247,38 @@ public sealed partial class MainWindow : Window
             try
             {
                 var targetPaths = paths.ToList();
+                long delSampleTick = 0;
+                long delSampleBytes = 0;
                 res = useRecycle && OperatingSystem.IsWindows()
-                    ? FastDeleteEngine.RecycleToBin(targetPaths)
-                    : FastDeleteEngine.DeletePermanentlyParallel(targetPaths);
+                    ? FastDeleteEngine.RecycleToBin(targetPaths, cts.Token)
+                    : FastDeleteEngine.DeletePermanentlyParallel(
+                        targetPaths,
+                        cancellationToken: cts.Token,
+                        isPaused: () => tracked.Paused,
+                        readOnlyMode: () => tracked.ReadOnlyMode,
+                        onProgress: (bDone, fDone, curItem) =>
+                        {
+                            if (!ReferenceEquals(tracked.CancelCallback, myCancel)) return;
+                            tracked.BytesDone = bDone;
+                            if (!string.IsNullOrEmpty(curItem))
+                                tracked.CurrentItem = curItem;
+                            long now = Environment.TickCount64;
+                            if (delSampleTick == 0)
+                            {
+                                delSampleTick = now;
+                                delSampleBytes = bDone;
+                            }
+                            else if (now - delSampleTick >= 250)
+                            {
+                                double dtSec = (now - delSampleTick) / 1000.0;
+                                double inst = Math.Max(0, (bDone - delSampleBytes) / dtSec);
+                                tracked.BytesPerSecond = tracked.Paused
+                                    ? 0
+                                    : (tracked.BytesPerSecond <= 1 ? inst : tracked.BytesPerSecond * 0.65 + inst * 0.35);
+                                delSampleTick = now;
+                                delSampleBytes = bDone;
+                            }
+                        });
                 tracked.AddLog($"Delete finished in {sw.ElapsedMilliseconds}ms (succeeded={res.Succeeded}, failed={res.FailedItems.Count}, fallback={res.FallbackForShell.Count})");
             }
             catch (Exception ex)
@@ -1258,6 +1310,8 @@ public sealed partial class MainWindow : Window
                     tracked.FailedItems = res.FailedItems;
                     _queue.Complete(tracked.Id, res.Succeeded, res.FailedItems.Count > 0 ? $"{res.FailedItems.Count} item(s) failed." : null);
                     SaveQueueStateToDisk();
+                    if (!res.Succeeded || res.FailedItems.Count > 0)
+                        DetectLocksForFailedOperation(tracked);
                 }
                 InvalidateSizeCacheForPaths(paths);
                 UpdateStatusBar();
@@ -1305,6 +1359,8 @@ public sealed partial class MainWindow : Window
                 {
                     tracked.FailedItems = ev.FailedItems;
                     _queue.Complete(tracked.Id, ev.Succeeded, ev.ErrorMessage);
+                    if (!ev.Succeeded || ev.FailedItems.Count > 0)
+                        DetectLocksForFailedOperation(tracked);
                 }
                 SaveQueueStateToDisk();
             }
@@ -2101,6 +2157,7 @@ public sealed partial class MainWindow : Window
     {
         StopSecondaryIntegratedSizeScan();
         SecondaryCanvas.CancelSlowRename();
+        CancelRecursiveSearch(_secondaryTab);
         string norm = AddressBarEngine.NormalizePath(path);
         bool isSameDirectory = !string.IsNullOrEmpty(_secondaryTab.Path)
             && string.Equals(_secondaryTab.Path, norm, StringComparison.OrdinalIgnoreCase);
@@ -2130,6 +2187,7 @@ public sealed partial class MainWindow : Window
             {
                 SetAddressTextProgrammatically(norm);
                 RenderBreadcrumbs(norm);
+                UpdateWindowTitle(norm);
             }
             RenderTabs();
         }
@@ -2228,6 +2286,7 @@ public sealed partial class MainWindow : Window
         bool prevShowSystem = _settings.ShowSystemFiles;
         bool prevShowDot = _settings.ShowDotFiles;
 
+        _previewPlugins ??= new PreviewPluginHost(_videoPreview);
         if (await AppDialogs.ShowSettingsDialogAsync(
                 this,
                 _settings,
@@ -2268,8 +2327,10 @@ public sealed partial class MainWindow : Window
                         AddTab(dir, navigate: true);
                     }
                     catch { }
-                }))
+                },
+                previewPlugins: _previewPlugins))
         {
+            if (_previewPaneOpen) UpdatePreviewPane();
             _queue.QueueFileOps = _settings.QueueFileOps;
             foreach (var tab in _tabs)
             {
@@ -2520,11 +2581,22 @@ public sealed partial class MainWindow : Window
         for (int i = _queue.Operations.Count - 1; i >= 0; i--)
         {
             var fop = _queue.Operations[i];
-            if (fop.Phase is not (OpPhase.Running or OpPhase.Queued))
+            if (IsFailedRetryOperation(fop))
+                ordered.Add((fop, 0));
+        }
+
+        for (int i = _queue.Operations.Count - 1; i >= 0; i--)
+        {
+            var fop = _queue.Operations[i];
+            if (fop.Phase is not (OpPhase.Running or OpPhase.Queued) && !IsFailedRetryOperation(fop))
                 ordered.Add((fop, 0));
         }
         return ordered;
     }
+
+    private static bool IsFailedRetryOperation(TrackedOperation op) =>
+        op.Phase is not (OpPhase.Running or OpPhase.Queued)
+        && (op.Phase == OpPhase.Failed || op.FailedItems.Count > 0 || op.RequiresElevation || op.LockingProcesses.Count > 0);
 
     private void MoveActiveCardOrder(ulong movedId, ulong targetId)
     {
@@ -2662,16 +2734,48 @@ public sealed partial class MainWindow : Window
         return warnings;
     }
 
+    private void DetectLocksForFailedOperation(TrackedOperation op)
+    {
+        if (!OperatingSystem.IsWindows() || op.RequiresElevation)
+            return;
+        if (op.Kind is not (OpKind.Delete or OpKind.Move or OpKind.Copy))
+            return;
+
+        var failedSnapshot = op.FailedItems.ToArray();
+        var sourcesSnapshot = op.Sources.ToArray();
+        _ = Task.Run(() =>
+        {
+            var locks = FileLockDetector.FindLockingProcesses(failedSnapshot, sourcesSnapshot);
+            if (locks.Count == 0) return;
+
+            op.LockingProcesses = locks;
+            string names = string.Join(", ", locks.Select(l => $"{l.AppName} (PID {l.Pid})"));
+            op.AddLog($"Detected locking process(es): {names}");
+
+            Dispatcher.UIThread.Post(() =>
+            {
+                _statusFailedCollapsed = false;
+                if (!StatusCenterPanel.IsVisible)
+                    ToggleStatusCenter(forceState: true);
+                else
+                    RenderStatusCenter();
+                StatusMessage.Text = $"File locked by {locks[0].AppName} (PID {locks[0].Pid}) — use Task list to kill & retry";
+                UpdateStatusBar();
+            });
+        });
+    }
+
     private string BuildStatusCenterSignature()
     {
         var sb = new System.Text.StringBuilder(128);
         for (int i = 0; i < _queue.Operations.Count; i++)
         {
             var op = _queue.Operations[i];
-            sb.Append(op.Id).Append(':').Append((int)op.Phase).Append(':').Append(op.Paused ? 1 : 0).Append(':').Append(op.ReadOnlyCount).Append(':').Append(op.IsPermanentDelete ? 1 : 0).Append(';');
+            sb.Append(op.Id).Append(':').Append((int)op.Phase).Append(':').Append(op.Paused ? 1 : 0).Append(':').Append(op.ReadOnlyCount).Append(':').Append(op.IsPermanentDelete ? 1 : 0).Append(':').Append(op.LockingProcesses.Count).Append(';');
         }
         foreach (var qid in _queue.GetQueuedOrder())
             sb.Append(qid).Append(',');
+        sb.Append(_statusFailedCollapsed ? 'c' : 'e');
         sb.Append(_statusFinishedCollapsed ? 'C' : 'E');
         sb.Append(_isDark ? 'D' : 'L');
         var ordered = GetOrderedStatusOperations();
@@ -2759,19 +2863,67 @@ public sealed partial class MainWindow : Window
         var textBrush = AppDialogs.ResolveThemeBrushForDark("SeText", _isDark);
         var mutedBrush = AppDialogs.ResolveThemeBrushForDark("SeMuted", _isDark);
 
+        int failedRetryCount = 0;
         int finishedCount = 0;
         for (int i = 0; i < ordered.Count; i++)
-            if (ordered[i].Op.Phase is not (OpPhase.Running or OpPhase.Queued)) finishedCount++;
+        {
+            var itemOp = ordered[i].Op;
+            if (IsFailedRetryOperation(itemOp))
+                failedRetryCount++;
+            else if (itemOp.Phase is not (OpPhase.Running or OpPhase.Queued))
+                finishedCount++;
+        }
 
         var queuedCardEntries = new List<(ulong Id, Border Card, TranslateTransform Transform)>();
+        bool addedFailedHeader = false;
         bool addedFinishedHeader = false;
         foreach (var (op, queueNum) in ordered)
         {
             ulong opId = op.Id;
             bool isRunning = op.Phase == OpPhase.Running;
             bool isQueued = op.Phase == OpPhase.Queued;
+            bool isFailedRetry = IsFailedRetryOperation(op);
 
-            if (!isRunning && !isQueued)
+            if (isFailedRetry)
+            {
+                if (!addedFailedHeader)
+                {
+                    addedFailedHeader = true;
+                    string label = failedRetryCount == 1 ? "1 task" : $"{failedRetryCount} tasks";
+                    var failHdrRow = new Grid
+                    {
+                        ColumnDefinitions = new ColumnDefinitions("*,Auto"),
+                        Margin = new Thickness(0, 6, 0, 2)
+                    };
+                    var failHdrBtn = new Button
+                    {
+                        Classes = { "icon-btn" },
+                        HorizontalAlignment = HorizontalAlignment.Stretch,
+                        HorizontalContentAlignment = HorizontalAlignment.Left,
+                        Padding = new Thickness(4, 4),
+                        CornerRadius = new CornerRadius(5),
+                        Background = Brushes.Transparent,
+                        Content = new TextBlock
+                        {
+                            Text = $"{(_statusFailedCollapsed ? "▸" : "▾")} Failed / retry ({label})",
+                            FontSize = 11.2,
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#FCA5A5" : "#DC2626"))
+                        }
+                    };
+                    failHdrBtn.Click += (_, _) =>
+                    {
+                        _statusFailedCollapsed = !_statusFailedCollapsed;
+                        RenderStatusCenter();
+                    };
+                    failHdrRow.Children.Add(failHdrBtn);
+                    StatusCenterList.Children.Add(failHdrRow);
+                }
+
+                if (_statusFailedCollapsed)
+                    continue;
+            }
+            else if (!isRunning && !isQueued)
             {
                 if (!addedFinishedHeader)
                 {
@@ -3330,6 +3482,123 @@ public sealed partial class MainWindow : Window
                     UpdateStatusBar();
                 };
                 cardBody.Children.Add(adminRetryBtn);
+            }
+
+            if (OperatingSystem.IsWindows() && !isRunning && !isQueued && op.LockingProcesses.Count > 0)
+            {
+                var lockOp = op;
+                var lockList = op.LockingProcesses;
+                string procSummary = string.Join(", ", lockList.Select(p =>
+                    !string.IsNullOrEmpty(p.ProcessName) && !string.Equals(p.AppName, p.ProcessName, StringComparison.OrdinalIgnoreCase)
+                        ? $"{p.AppName} ({p.ProcessName}, PID {p.Pid})"
+                        : $"{p.AppName} (PID {p.Pid})"));
+
+                var lockBorder = new Border
+                {
+                    Background = new SolidColorBrush(Color.Parse(_isDark ? "#2D1619" : "#FEF2F2")),
+                    BorderBrush = new SolidColorBrush(Color.Parse(_isDark ? "#7F1D1D" : "#FCA5A5")),
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(5),
+                    Padding = new Thickness(8, 5),
+                    Margin = new Thickness(0, 3, 0, 0)
+                };
+                var lockStack = new StackPanel { Spacing = 5 };
+                lockStack.Children.Add(new TextBlock
+                {
+                    Text = $"Locked by: {procSummary}",
+                    FontSize = 10.6,
+                    FontWeight = FontWeight.SemiBold,
+                    Foreground = new SolidColorBrush(Color.Parse(_isDark ? "#FCA5A5" : "#B91C1C")),
+                    TextWrapping = TextWrapping.Wrap
+                });
+
+                var lockBtnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                var killAndRetryBtn = new Button
+                {
+                    Content = lockList.Count == 1 ? "Kill process & Retry" : $"Kill {lockList.Count} processes & Retry",
+                    FontSize = 10.5,
+                    Padding = new Thickness(8, 3),
+                    CornerRadius = new CornerRadius(4),
+                    Background = new SolidColorBrush(Color.Parse(_isDark ? "#991B1B" : "#DC2626")),
+                    Foreground = Brushes.White,
+                    BorderThickness = new Thickness(0)
+                };
+                var killOnlyBtn = new Button
+                {
+                    Content = "Kill only",
+                    FontSize = 10.5,
+                    Padding = new Thickness(8, 3),
+                    CornerRadius = new CornerRadius(4)
+                };
+
+                killAndRetryBtn.Click += async (_, _) =>
+                {
+                    killAndRetryBtn.IsEnabled = false;
+                    killOnlyBtn.IsEnabled = false;
+                    var pids = lockOp.LockingProcesses.Select(p => p.Pid).ToArray();
+                    string? killErr = null;
+                    int killed = 0;
+                    await Task.Run(() => FileLockDetector.TryKillProcesses(pids, out killed, out killErr));
+                    if (!string.IsNullOrEmpty(killErr) && killed == 0)
+                    {
+                        StatusMessage.Text = $"Could not terminate process: {killErr}";
+                        killAndRetryBtn.IsEnabled = true;
+                        killOnlyBtn.IsEnabled = true;
+                        return;
+                    }
+                    lockOp.AddLog($"Terminated {killed} locking process(es); retrying operation.");
+                    await Task.Delay(180);
+                    _queue.Remove(lockOp.Id);
+                    if (lockOp.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(lockOp.DestinationDirectory))
+                    {
+                        EnqueueTransferInternal(
+                            lockOp.Kind == OpKind.Copy ? TransferKind.Copy : TransferKind.Move,
+                            [.. lockOp.Sources],
+                            lockOp.DestinationDirectory,
+                            lockOp.MergeSourceFolder,
+                            startPaused: false);
+                    }
+                    else if (lockOp.Kind == OpKind.Delete)
+                    {
+                        EnqueueDeleteInternal(
+                            [.. lockOp.Sources],
+                            permanent: lockOp.IsPermanentDelete,
+                            targetCanvas: null,
+                            tab: null,
+                            isSecondary: false,
+                            startPaused: false);
+                    }
+                    RenderStatusCenter();
+                    UpdateStatusBar();
+                };
+
+                killOnlyBtn.Click += async (_, _) =>
+                {
+                    killAndRetryBtn.IsEnabled = false;
+                    killOnlyBtn.IsEnabled = false;
+                    var pids = lockOp.LockingProcesses.Select(p => p.Pid).ToArray();
+                    string? killErr = null;
+                    int killed = 0;
+                    await Task.Run(() => FileLockDetector.TryKillProcesses(pids, out killed, out killErr));
+                    if (!string.IsNullOrEmpty(killErr) && killed == 0)
+                    {
+                        StatusMessage.Text = $"Could not terminate process: {killErr}";
+                        killAndRetryBtn.IsEnabled = true;
+                        killOnlyBtn.IsEnabled = true;
+                        return;
+                    }
+                    lockOp.AddLog($"Terminated {killed} locking process(es).");
+                    lockOp.LockingProcesses = [];
+                    StatusMessage.Text = $"Terminated {killed} locking process(es).";
+                    RenderStatusCenter();
+                    UpdateStatusBar();
+                };
+
+                lockBtnRow.Children.Add(killAndRetryBtn);
+                lockBtnRow.Children.Add(killOnlyBtn);
+                lockStack.Children.Add(lockBtnRow);
+                lockBorder.Child = lockStack;
+                cardBody.Children.Add(lockBorder);
             }
 
             _statusCardRefs[opId] = (phaseBlock, fileBlock, progressBar, fileProgressBar);
@@ -4194,9 +4463,13 @@ public sealed partial class MainWindow : Window
             CopyExecutionResult res;
             try
             {
-                var detectedDisk = OperatingSystem.IsWindows()
+                var dstDisk = OperatingSystem.IsWindows()
                     ? Win32DriveProvider.DetectDiskKind(destDir, copyDiskKinds)
                     : DiskKind.Unknown;
+                var srcDisk = OperatingSystem.IsWindows() && sourceSnapshot.Length > 0
+                    ? Win32DriveProvider.DetectDiskKind(sourceSnapshot[0], copyDiskKinds)
+                    : dstDisk;
+                var detectedDisk = TransferPlanner.BottleneckDiskKind(srcDisk, dstDisk);
 
                 res = _copyEngine.Execute(
                     plan,
@@ -4231,7 +4504,7 @@ public sealed partial class MainWindow : Window
                         bool sameFile = string.Equals(tracked.CurrentItem, prog.CurrentItem, StringComparison.Ordinal);
                         bool curFinished = tracked.CurrentFileBytesTotal > 0 && tracked.CurrentFileBytesDone >= tracked.CurrentFileBytesTotal;
                         bool curIsSlow = tracked.CurrentFileElapsedMs >= 1000;
-                        if (sameFile || curFinished || !curIsSlow || prog.CurrentFileElapsedMs >= 1000)
+                        if (sameFile || curFinished || !curIsSlow)
                         {
                             tracked.CurrentItem = prog.CurrentItem;
                             tracked.CurrentFileBytesDone = prog.CurrentFileBytesDone;
@@ -4283,6 +4556,8 @@ public sealed partial class MainWindow : Window
                     {
                         tracked.FailedItems = res.FailedItems;
                         _queue.Complete(tracked.Id, res.Succeeded, res.ErrorMessage);
+                        if (!res.Succeeded || res.FailedItems.Count > 0)
+                            DetectLocksForFailedOperation(tracked);
                     }
                     SaveQueueStateToDisk();
                 }
@@ -4317,9 +4592,13 @@ public sealed partial class MainWindow : Window
         long speedSampleTick = 0;
         long speedSampleBytes = 0;
 
-        var detectedDisk = OperatingSystem.IsWindows()
+        var dstDisk = OperatingSystem.IsWindows()
             ? Win32DriveProvider.DetectDiskKind(destDir, copyDiskKinds)
             : DiskKind.Unknown;
+        var srcDisk = OperatingSystem.IsWindows() && sourceSnapshot.Length > 0
+            ? Win32DriveProvider.DetectDiskKind(sourceSnapshot[0], copyDiskKinds)
+            : dstDisk;
+        var detectedDisk = TransferPlanner.BottleneckDiskKind(srcDisk, dstDisk);
 
         var cmd = new AdminWorkerCommand
         {
@@ -4412,6 +4691,8 @@ public sealed partial class MainWindow : Window
                 {
                     tracked.FailedItems = ev.FailedItems;
                     _queue.Complete(tracked.Id, ev.Succeeded, ev.ErrorMessage);
+                    if (!ev.Succeeded || ev.FailedItems.Count > 0)
+                        DetectLocksForFailedOperation(tracked);
                 }
                 SaveQueueStateToDisk();
             }
@@ -4695,8 +4976,9 @@ public sealed partial class MainWindow : Window
         SetIconFg(ClosePreviewPaneButton, iconFg);
         SetIconFg(CloseStatusCenterButton, iconFg);
 
-        SearchButton.Background = _recursiveSearchActive ? activeBg : Brushes.Transparent;
-        SetIconFg(SearchButton, _recursiveSearchActive ? activeFg : iconFg);
+        bool searchActive = _tabs.Count > 0 && ActivePaneTab.RecursiveSearchActive;
+        SearchButton.Background = searchActive ? activeBg : Brushes.Transparent;
+        SetIconFg(SearchButton, searchActive ? activeFg : iconFg);
 
         ThemeIcon.Data = Geometry.Parse(_isDark
             ? LucideIcon.ThemeSun
@@ -6844,7 +7126,7 @@ public sealed partial class MainWindow : Window
         _lastBoundTab = tab;
         SetAddressTextProgrammatically(tab.Path);
         RenderBreadcrumbs(tab.Path);
-        FilterBox.Text = tab.Filter.Query;
+        SetFilterTextProgrammatically(ActivePaneTab.Filter.Query);
         bool needsInitialLoad = !_demoMode && !tab.HasLoaded && !tab.IsLoading && !string.IsNullOrWhiteSpace(tab.Path);
         if (needsInitialLoad)
             tab.IsLoading = true;
@@ -7316,13 +7598,54 @@ public sealed partial class MainWindow : Window
 
     private TabState ActivePaneTab => _dualPaneOpen && _secondaryActive ? _secondaryTab : ActiveTab;
 
+    private void SetFilterTextProgrammatically(string? text)
+    {
+        string value = text ?? "";
+        if (string.Equals(FilterBox.Text ?? "", value, StringComparison.Ordinal))
+            return;
+        _suppressFilterSync = true;
+        try { FilterBox.Text = value; }
+        finally { _suppressFilterSync = false; }
+    }
+
     private void SyncAddressBarToActivePane()
     {
         if (_tabs.Count == 0) return;
-        string path = ActivePaneTab.Path;
+        var paneTab = ActivePaneTab;
+        SetFilterTextProgrammatically(paneTab.Filter.Query);
+        string path = paneTab.Path;
         if (string.IsNullOrEmpty(path)) return;
         SetAddressTextProgrammatically(path);
         RenderBreadcrumbs(path);
+        UpdateWindowTitle(path);
+    }
+
+    private void UpdateWindowTitle(string? path = null)
+    {
+        string target = path ?? (_tabs.Count > 0 ? ActivePaneTab.Path : "");
+        if (string.IsNullOrWhiteSpace(target))
+        {
+            Title = "SharpExplorer";
+            return;
+        }
+
+        string? root = Path.GetPathRoot(target);
+        bool isDriveRoot = !string.IsNullOrEmpty(root)
+            && string.Equals(target.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase);
+
+        if (isDriveRoot && root!.Length >= 2 && root[1] == ':')
+        {
+            char letter = char.ToUpperInvariant(root[0]);
+            var drive = _drives.FirstOrDefault(d => char.ToUpperInvariant(d.Letter) == letter);
+            string label = drive is not null ? GetDriveDisplayLabel(drive) : "Local Disk";
+            Title = $"{label} ({letter}:) - SharpExplorer";
+            return;
+        }
+
+        string folderName = GetTabTitle(target);
+        Title = string.IsNullOrWhiteSpace(folderName)
+            ? "SharpExplorer"
+            : $"{folderName} - SharpExplorer";
     }
 
     private Task NavigateActivePaneAsync(string path, bool pushHistory = true)
@@ -7375,6 +7698,7 @@ public sealed partial class MainWindow : Window
         {
             SetAddressTextProgrammatically(normalized);
             RenderBreadcrumbs(normalized);
+            UpdateWindowTitle(normalized);
         }
         SuggestPanel.IsVisible = false;
         RenderTabs();
@@ -7945,18 +8269,26 @@ public sealed partial class MainWindow : Window
 
     private void ApplyFilter()
     {
-        var tab = ActiveTab;
+        if (_suppressFilterSync || _tabs.Count == 0) return;
+        bool useSec = _dualPaneOpen && _secondaryActive;
+        var tab = useSec ? _secondaryTab : ActiveTab;
+        var canvas = useSec ? SecondaryCanvas : Canvas;
         string q = FilterBox.Text ?? "";
-        if (_recursiveSearchActive && string.IsNullOrWhiteSpace(q))
+        if (tab.RecursiveSearchActive && string.IsNullOrWhiteSpace(q))
         {
-            CancelRecursiveSearch();
+            CancelRecursiveSearch(tab);
             tab.Filter.Query = "";
-            _ = NavigateToAsync(tab.Path, pushHistory: false);
+            if (useSec)
+                _ = LoadSecondaryAsync(tab.Path, pushHistory: false);
+            else
+                _ = NavigateToAsync(tab.Path, pushHistory: false);
             return;
         }
         tab.Filter.Query = q;
         tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
-        Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(tab.Path));
+        if (_dualPaneOpen && ActiveTab.DualCompareActive)
+            RefreshDualCompare();
         UpdateStatusBar();
         UpdateToolbarIcons();
     }
@@ -7968,35 +8300,66 @@ public sealed partial class MainWindow : Window
             StartRecursiveSearch();
             e.Handled = true;
         }
-        else if (e.Key == Key.Escape && (_recursiveSearchActive || !string.IsNullOrEmpty(FilterBox.Text)))
+        else if (e.Key == Key.Escape && (ActivePaneTab.RecursiveSearchActive || !string.IsNullOrEmpty(FilterBox.Text)))
         {
+            bool wasSearch = ActivePaneTab.RecursiveSearchActive;
             FilterBox.Text = "";
-            if (!_recursiveSearchActive)
-                Canvas.Focus();
+            if (!wasSearch)
+                (_dualPaneOpen && _secondaryActive ? SecondaryCanvas : Canvas).Focus();
             e.Handled = true;
         }
     }
 
-    private void CancelRecursiveSearch()
+    private void CancelRecursiveSearch(TabState? targetTab = null)
     {
         _searchCts?.Cancel();
         _searchCts?.Dispose();
         _searchCts = null;
+        bool changed = false;
+        if (targetTab is not null)
+        {
+            if (targetTab.RecursiveSearchActive)
+            {
+                targetTab.RecursiveSearchActive = false;
+                changed = true;
+            }
+        }
+        else if (_tabs.Count > 0)
+        {
+            if (ActiveTab.RecursiveSearchActive)
+            {
+                ActiveTab.RecursiveSearchActive = false;
+                changed = true;
+            }
+            if (_dualPaneOpen && _secondaryTab.RecursiveSearchActive)
+            {
+                _secondaryTab.RecursiveSearchActive = false;
+                changed = true;
+            }
+        }
         if (_recursiveSearchActive)
         {
             _recursiveSearchActive = false;
-            UpdateToolbarIcons();
+            changed = true;
         }
+        if (changed)
+            UpdateToolbarIcons();
     }
 
     private void StartRecursiveSearch()
     {
+        if (_tabs.Count == 0) return;
         string query = (FilterBox.Text ?? "").Trim();
-        var tab = ActiveTab;
+        bool useSec = _dualPaneOpen && _secondaryActive;
+        var tab = useSec ? _secondaryTab : ActiveTab;
+        var canvas = useSec ? SecondaryCanvas : Canvas;
         if (string.IsNullOrEmpty(query))
         {
-            CancelRecursiveSearch();
-            _ = NavigateToAsync(tab.Path, pushHistory: false);
+            CancelRecursiveSearch(tab);
+            if (useSec)
+                _ = LoadSecondaryAsync(tab.Path, pushHistory: false);
+            else
+                _ = NavigateToAsync(tab.Path, pushHistory: false);
             return;
         }
 
@@ -8007,11 +8370,17 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        CancelRecursiveSearch();
-        _listCts?.Cancel();
-        StopIntegratedSizeScan();
+        CancelRecursiveSearch(tab);
+        if (useSec)
+            StopSecondaryIntegratedSizeScan();
+        else
+        {
+            _listCts?.Cancel();
+            StopIntegratedSizeScan();
+        }
 
-        _recursiveSearchActive = true;
+        tab.RecursiveSearchActive = true;
+        if (!useSec) _recursiveSearchActive = true;
         _searchCts = new CancellationTokenSource();
         var ct = _searchCts.Token;
 
@@ -8019,9 +8388,9 @@ public sealed partial class MainWindow : Window
         tab.Catalog.Clear();
         tab.IsLoading = true;
         tab.ErrorMessage = null;
-        Canvas.IsLoading = true;
-        Canvas.ErrorMessage = null;
-        Canvas.Bind(tab.Catalog, tab.SortSpec, null);
+        canvas.IsLoading = true;
+        canvas.ErrorMessage = null;
+        canvas.Bind(tab.Catalog, tab.SortSpec, null);
         StatusMessage.Text = $"Searching '{query}'…";
         UpdateStatusBar();
         UpdateToolbarIcons();
@@ -8060,7 +8429,8 @@ public sealed partial class MainWindow : Window
 
                 Dispatcher.UIThread.Post(() =>
                 {
-                    if (ct.IsCancellationRequested || !_recursiveSearchActive || !string.Equals(ActiveTab.Path, searchRoot, StringComparison.OrdinalIgnoreCase))
+                    var currentPaneTab = useSec ? _secondaryTab : ActiveTab;
+                    if (ct.IsCancellationRequested || !tab.RecursiveSearchActive || !ReferenceEquals(currentPaneTab, tab) || !string.Equals(tab.Path, searchRoot, StringComparison.OrdinalIgnoreCase))
                         return;
 
                     if (batch is not null)
@@ -8082,7 +8452,7 @@ public sealed partial class MainWindow : Window
                     if (isFinal)
                     {
                         tab.IsLoading = false;
-                        Canvas.IsLoading = false;
+                        canvas.IsLoading = false;
                         tab.Catalog.Sort(tab.SortSpec);
                         tab.Catalog.ApplyFilter(searchDisplayFilter, recompile: true);
                         StatusMessage.Text = curCapped
@@ -8095,7 +8465,9 @@ public sealed partial class MainWindow : Window
                         StatusMessage.Text = $"Searching '{query}'… {curMatched:N0} match(es) ({curScanned:N0} scanned)";
                     }
 
-                    Canvas.Bind(tab.Catalog, tab.SortSpec, null);
+                    canvas.Bind(tab.Catalog, tab.SortSpec, null);
+                    if (_dualPaneOpen && ActiveTab.DualCompareActive)
+                        RefreshDualCompare();
                     UpdateStatusBar();
                     if (isFinal)
                         ScheduleVideoFourFrameQueueDebounced();
@@ -9008,7 +9380,7 @@ public sealed partial class MainWindow : Window
         }
 
         _previewPlugins ??= new PreviewPluginHost(_videoPreview);
-        if (_previewPlugins.FindPlugin(ext) is { } plugin)
+        if (_previewPlugins.FindPlugin(ext, _settings.DisabledPreviewPlugins) is { } plugin)
         {
             _ = Task.Run(async () =>
             {
@@ -10221,6 +10593,23 @@ public sealed partial class MainWindow : Window
         _previewPaneCts?.Cancel();
         _previewPaneCts?.Dispose();
         _previewPaneCts = null;
+        if (_pdfScrollHandler is not null)
+        {
+            PreviewPaneFolderScroll.ScrollChanged -= _pdfScrollHandler;
+            _pdfScrollHandler = null;
+        }
+        _pdfGotoHandler = null;
+        PreviewPdfToolbar.IsVisible = false;
+        PreviewPdfGotoPanel.IsVisible = false;
+    }
+
+    private void SetPreviewPaneImageSource(Bitmap bmp)
+    {
+        double scale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+        if (scale <= 0) scale = 1.0;
+        PreviewPaneImage.MaxWidth = bmp.PixelSize.Width / scale;
+        PreviewPaneImage.MaxHeight = bmp.PixelSize.Height / scale;
+        PreviewPaneImage.Source = bmp;
     }
 
     private void DisposePreviewPaneBitmap()
@@ -10228,6 +10617,10 @@ public sealed partial class MainWindow : Window
         PreviewPaneImage.Source = null;
         _previewPaneBitmap?.Dispose();
         _previewPaneBitmap = null;
+
+        for (int i = 0; i < _previewPdfPageBitmaps.Count; i++)
+            _previewPdfPageBitmaps[i].Dispose();
+        _previewPdfPageBitmaps.Clear();
 
         for (int i = 0; i < _previewPaneVideoImages.Count; i++)
             _previewPaneVideoImages[i].Source = null;
@@ -11104,7 +11497,7 @@ public sealed partial class MainWindow : Window
                         PreviewPaneFolderScroll.IsVisible = false;
                         PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
                         PreviewPaneStageBorder.IsVisible = true;
-                        PreviewPaneImage.Source = bmp;
+                        SetPreviewPaneImageSource(bmp);
                         PreviewPaneImage.IsVisible = true;
                     }
                     else
@@ -11308,7 +11701,7 @@ public sealed partial class MainWindow : Window
                     {
                         DisposePreviewPaneBitmap();
                         _previewPaneBitmap = bmp;
-                        PreviewPaneImage.Source = bmp;
+                        SetPreviewPaneImageSource(bmp);
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
@@ -11370,7 +11763,7 @@ public sealed partial class MainWindow : Window
                     {
                         DisposePreviewPaneBitmap();
                         _previewPaneBitmap = bmp;
-                        PreviewPaneImage.Source = bmp;
+                        SetPreviewPaneImageSource(bmp);
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
@@ -11664,13 +12057,15 @@ public sealed partial class MainWindow : Window
 
         // Lazy preview plugin host (zero startup cost: manifests & handlers load only when previewing a matching extension)
         _previewPlugins ??= new PreviewPluginHost(_videoPreview);
-        if (_previewPlugins.FindPlugin(ext) is { } plugin)
+        if (_previewPlugins.FindPlugin(ext, _settings.DisabledPreviewPlugins) is { } plugin)
         {
             long modTicks = entry.ModifiedUtcTicks;
             var baseMeta = meta.ToList();
+            baseMeta.Add(("Preview", plugin.Id, true));
+
             _ = Task.Run(async () =>
             {
-                var pRes = await plugin.LoadAsync(fullPath, ext, modTicks, ct).ConfigureAwait(false);
+                var pRes = await plugin.LoadAsync(fullPath, ext, modTicks, pageNumber: 1, maxWidthPx: 960, ct).ConfigureAwait(false);
                 if (ct.IsCancellationRequested || pRes is null) return;
 
                 Bitmap? pBmp = null;
@@ -11706,19 +12101,236 @@ public sealed partial class MainWindow : Window
                     if (!string.IsNullOrEmpty(pRes.IconColorHex))
                         PreviewPaneIcon.Stroke = new SolidColorBrush(Color.Parse(pRes.IconColorHex));
 
-                    if (pRes.ExtraMeta.Count > 0)
-                    {
-                        var enriched = new List<(string, string, bool)>(pRes.ExtraMeta.Count + baseMeta.Count);
-                        enriched.AddRange(pRes.ExtraMeta);
-                        enriched.AddRange(baseMeta);
-                        SetPreviewPaneMeta(enriched);
-                    }
+                    var enriched = new List<(string, string, bool)>(pRes.ExtraMeta.Count + baseMeta.Count + 1);
+                    if (pRes.PageCount > 1)
+                        enriched.Add(("Pages", pRes.PageCount.ToString(System.Globalization.CultureInfo.InvariantCulture), true));
+                    enriched.AddRange(pRes.ExtraMeta);
+                    enriched.AddRange(baseMeta);
+                    SetPreviewPaneMeta(enriched);
 
-                    if (pBmp is not null)
+                    if (pBmp is not null && pRes.PageCount > 1)
+                    {
+                        DisposePreviewPaneBitmap();
+                        int totalPages = pRes.PageCount;
+                        double aspect = pBmp.PixelSize.Width > 0
+                            ? pBmp.PixelSize.Height / (double)pBmp.PixelSize.Width
+                            : 1.414;
+                        double stageW = Math.Max(220, PreviewPaneStageBorder.Bounds.Width - 36);
+                        double slotH = Math.Clamp(Math.Round(stageW * aspect), 220, 720);
+                        const double PageSpacing = 10;
+                        const int MaxCachedPages = 12;
+
+                        var mutedBrush = AppDialogs.ResolveThemeBrushForDark("SeMuted", _isDark);
+                        var surface2Brush = AppDialogs.ResolveThemeBrushForDark("SeSurface2", _isDark);
+                        var borderBrush = AppDialogs.ResolveThemeBrushForDark("SeBorder", _isDark);
+
+                        var slots = new Border[totalPages];
+                        var slotImages = new Image?[totalPages];
+                        var loadedBitmaps = new Dictionary<int, Bitmap>();
+                        var loadingPages = new HashSet<int>();
+                        var renderLock = new SemaphoreSlim(1, 1);
+
+                        Border CreatePagePlaceholder(int pageNum) => new()
+                        {
+                            Height = slotH,
+                            Background = surface2Brush,
+                            BorderBrush = borderBrush,
+                            BorderThickness = new Thickness(1),
+                            CornerRadius = new CornerRadius(4),
+                            Child = new TextBlock
+                            {
+                                Text = $"Page {pageNum}",
+                                FontSize = 11.5,
+                                Foreground = mutedBrush,
+                                HorizontalAlignment = HorizontalAlignment.Center,
+                                VerticalAlignment = VerticalAlignment.Center
+                            }
+                        };
+
+                        void AttachBitmapToSlot(int pageNum, Bitmap bmp)
+                        {
+                            int idx = pageNum - 1;
+                            if (idx < 0 || idx >= slots.Length) return;
+                            double renderScale = TopLevel.GetTopLevel(this)?.RenderScaling ?? 1.0;
+                            if (renderScale <= 0) renderScale = 1.0;
+                            var img = new Image
+                            {
+                                Source = bmp,
+                                Stretch = Stretch.Uniform,
+                                StretchDirection = StretchDirection.DownOnly,
+                                MaxWidth = bmp.PixelSize.Width / renderScale,
+                                HorizontalAlignment = HorizontalAlignment.Center
+                            };
+                            slotImages[idx] = img;
+                            slots[idx].Height = double.NaN;
+                            slots[idx].MinHeight = 120;
+                            slots[idx].Background = Brushes.White;
+                            slots[idx].Child = img;
+                            loadedBitmaps[pageNum] = bmp;
+                            _previewPdfPageBitmaps.Add(bmp);
+                        }
+
+                        var host = new StackPanel { Spacing = PageSpacing };
+                        for (int p = 1; p <= totalPages; p++)
+                        {
+                            var b = CreatePagePlaceholder(p);
+                            slots[p - 1] = b;
+                            host.Children.Add(b);
+                        }
+                        AttachBitmapToSlot(1, pBmp);
+
+                        void EvictDistantPages(int centerPage)
+                        {
+                            while (loadedBitmaps.Count > MaxCachedPages)
+                            {
+                                int farthest = -1;
+                                int maxDist = -1;
+                                foreach (var kv in loadedBitmaps)
+                                {
+                                    int dist = Math.Abs(kv.Key - centerPage);
+                                    if (dist > maxDist)
+                                    {
+                                        maxDist = dist;
+                                        farthest = kv.Key;
+                                    }
+                                }
+                                if (farthest < 1 || maxDist <= 2) break;
+                                if (loadedBitmaps.Remove(farthest, out var oldBmp))
+                                {
+                                    int idx = farthest - 1;
+                                    if (slotImages[idx] is { } oldImg)
+                                    {
+                                        oldImg.Source = null;
+                                        slotImages[idx] = null;
+                                    }
+                                    slots[idx].Height = slotH;
+                                    slots[idx].Background = surface2Brush;
+                                    slots[idx].Child = new TextBlock
+                                    {
+                                        Text = $"Page {farthest}",
+                                        FontSize = 11.5,
+                                        Foreground = mutedBrush,
+                                        HorizontalAlignment = HorizontalAlignment.Center,
+                                        VerticalAlignment = VerticalAlignment.Center
+                                    };
+                                    _previewPdfPageBitmaps.Remove(oldBmp);
+                                    oldBmp.Dispose();
+                                }
+                            }
+                        }
+
+                        void RequestPageRender(int pageNum)
+                        {
+                            if (pageNum < 1 || pageNum > totalPages || ct.IsCancellationRequested) return;
+                            if (loadedBitmaps.ContainsKey(pageNum) || !loadingPages.Add(pageNum)) return;
+
+                            int idx = pageNum - 1;
+                            if (slots[idx].Child is TextBlock tb)
+                                tb.Text = $"Loading page {pageNum}…";
+
+                            _ = Task.Run(async () =>
+                            {
+                                bool entered = false;
+                                try
+                                {
+                                    await renderLock.WaitAsync(ct).ConfigureAwait(false);
+                                    entered = true;
+                                    if (ct.IsCancellationRequested) return;
+
+                                    var pageRes = await plugin.LoadAsync(fullPath, ext, modTicks, pageNumber: pageNum, maxWidthPx: 960, ct).ConfigureAwait(false);
+                                    if (ct.IsCancellationRequested || pageRes?.ImageBytes is not { Length: > 0 } bytes) return;
+
+                                    using var ms = new MemoryStream(bytes, writable: false);
+                                    var pageBmp = new Bitmap(ms);
+
+                                    Dispatcher.UIThread.Post(() =>
+                                    {
+                                        loadingPages.Remove(pageNum);
+                                        if (ct.IsCancellationRequested || !_previewPaneOpen)
+                                        {
+                                            pageBmp.Dispose();
+                                            return;
+                                        }
+                                        AttachBitmapToSlot(pageNum, pageBmp);
+                                        int cur = EstimateCurrentPage();
+                                        EvictDistantPages(cur);
+                                    });
+                                }
+                                catch
+                                {
+                                    Dispatcher.UIThread.Post(() => loadingPages.Remove(pageNum));
+                                }
+                                finally
+                                {
+                                    if (entered) renderLock.Release();
+                                }
+                            }, ct);
+                        }
+
+                        int EstimateCurrentPage()
+                        {
+                            double offsetY = PreviewPaneFolderScroll.Offset.Y;
+                            double stride = Math.Max(120, (slots[0].Bounds.Height > 40 ? slots[0].Bounds.Height : slotH) + PageSpacing);
+                            return Math.Clamp((int)Math.Floor((offsetY + stride * 0.35) / stride) + 1, 1, totalPages);
+                        }
+
+                        void EnsureVisiblePagesLoaded()
+                        {
+                            if (ct.IsCancellationRequested || !_previewPaneOpen) return;
+                            double offsetY = PreviewPaneFolderScroll.Offset.Y;
+                            double viewH = Math.Max(200, PreviewPaneFolderScroll.Viewport.Height);
+                            double stride = Math.Max(120, (slots[0].Bounds.Height > 40 ? slots[0].Bounds.Height : slotH) + PageSpacing);
+
+                            int firstVis = Math.Clamp((int)Math.Floor(offsetY / stride) + 1, 1, totalPages);
+                            int lastVis = Math.Clamp((int)Math.Ceiling((offsetY + viewH) / stride), firstVis, totalPages);
+                            PreviewPdfPageIndicator.Text = $"Page {firstVis} / {totalPages}";
+
+                            int loadStart = Math.Max(1, firstVis - 1);
+                            int loadEnd = Math.Min(totalPages, lastVis + 1);
+                            for (int p = loadStart; p <= loadEnd; p++)
+                                RequestPageRender(p);
+                        }
+
+                        _pdfScrollHandler = (_, _) => EnsureVisiblePagesLoaded();
+                        PreviewPaneFolderScroll.ScrollChanged += _pdfScrollHandler;
+
+                        _pdfGotoHandler = targetPage =>
+                        {
+                            int clamped = Math.Clamp(targetPage, 1, totalPages);
+                            double stride = Math.Max(120, (slots[0].Bounds.Height > 40 ? slots[0].Bounds.Height : slotH) + PageSpacing);
+                            double targetY = (clamped - 1) * stride;
+                            PreviewPaneFolderScroll.Offset = new Vector(0, targetY);
+                            PreviewPdfPageIndicator.Text = $"Page {clamped} / {totalPages}";
+                            PreviewPdfGotoBox.Text = clamped.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                            RequestPageRender(clamped);
+                            if (clamped + 1 <= totalPages) RequestPageRender(clamped + 1);
+                            if (clamped - 1 >= 1) RequestPageRender(clamped - 1);
+                        };
+
+                        PreviewPdfPageIndicator.Text = $"Page 1 / {totalPages}";
+                        PreviewPdfGotoBox.Text = "";
+                        PreviewPdfGotoPanel.IsVisible = totalPages >= 3;
+                        PreviewPdfToolbar.IsVisible = true;
+
+                        PreviewPaneFolderInfoHost.Children.Clear();
+                        PreviewPaneFolderInfoHost.Children.Add(host);
+                        PreviewPaneFolderScroll.Offset = new Vector(0, 0);
+                        PreviewPanePlaceholder.IsVisible = false;
+                        PreviewPaneImage.IsVisible = false;
+                        PreviewPaneTextScroll.IsVisible = false;
+                        PreviewPaneVideoScroll.IsVisible = false;
+                        PreviewPaneStageBorder.VerticalAlignment = VerticalAlignment.Stretch;
+                        PreviewPaneStageBorder.IsVisible = true;
+                        PreviewPaneFolderScroll.IsVisible = true;
+
+                        // Kick off initial lookahead (page 2) right after layout
+                        Dispatcher.UIThread.Post(EnsureVisiblePagesLoaded, DispatcherPriority.Background);
+                    }
+                    else if (pBmp is not null)
                     {
                         DisposePreviewPaneBitmap();
                         _previewPaneBitmap = pBmp;
-                        PreviewPaneImage.Source = pBmp;
+                        SetPreviewPaneImageSource(pBmp);
                         PreviewPanePlaceholder.IsVisible = false;
                         PreviewPaneTextScroll.IsVisible = false;
                         PreviewPaneVideoScroll.IsVisible = false;
@@ -12536,6 +13148,11 @@ public sealed partial class MainWindow : Window
             }
             else
             {
+                menu.Items.Add(BuildMenuItem("Edit", () =>
+                {
+                    if (!_platform.Launcher.EditFile(fullPath, out var err) && err is not null)
+                        StatusMessage.Text = err;
+                }, "M3 17.25V21h3.75L17.81 9.94l-3.75-3.75L3 17.25zM20.71 7.04a.996.996 0 0 0 0-1.41l-2.34-2.34a.996.996 0 0 0-1.41 0l-1.83 1.83 3.75 3.75 1.83-1.83z"));
                 menu.Items.Add(BuildMenuItem("Quick Preview", () => ShowQuickPreviewForCanvas(targetCanvas, tab),
                     "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z",
                     new KeyGesture(Key.Space)));

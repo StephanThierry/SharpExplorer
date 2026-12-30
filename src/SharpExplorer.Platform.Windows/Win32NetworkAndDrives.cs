@@ -677,6 +677,40 @@ public sealed partial class Win32ShellLauncher : IShellLauncher
         }
     }
 
+    public bool EditFile(string path, out string? error)
+    {
+        try
+        {
+            Process.Start(new ProcessStartInfo
+            {
+                FileName = path,
+                Verb = "edit",
+                UseShellExecute = true,
+            });
+            error = null;
+            return true;
+        }
+        catch
+        {
+            try
+            {
+                Process.Start(new ProcessStartInfo
+                {
+                    FileName = "notepad.exe",
+                    Arguments = $"\"{path}\"",
+                    UseShellExecute = false,
+                });
+                error = null;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
+
     public bool RunCommand(string fileName, string arguments, string workingDirectory, out string? error)
     {
         try

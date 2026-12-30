@@ -1,7 +1,9 @@
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
+using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Model;
 
 namespace SharpExplorer.Platform.Windows;
@@ -149,56 +151,99 @@ public static partial class FastDeleteEngine
     public static DeleteExecutionResult DeletePermanentlyParallel(
         IReadOnlyList<string> paths,
         int maxDegreeOfParallelism = 0,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Func<bool>? isPaused = null,
+        Func<ReadOnlyPolicy>? readOnlyMode = null,
+        Action<long, int, string>? onProgress = null)
     {
         int threads = maxDegreeOfParallelism > 0 ? maxDegreeOfParallelism : Math.Clamp(Environment.ProcessorCount, 2, 8);
         int deleted = 0;
+        long bytesDeleted = 0;
+        long lastProgressTick = 0;
         var failed = new ConcurrentBag<string>();
         var fallback = new ConcurrentBag<string>();
 
-        Parallel.ForEach(paths, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken }, raw =>
+        void ReportProgress(long deltaBytes, string itemName)
         {
-            string extPath = ToExtendedDeletePath(raw);
-            try
+            long totalB = deltaBytes > 0 ? Interlocked.Add(ref bytesDeleted, deltaBytes) : Volatile.Read(ref bytesDeleted);
+            int totalF = Volatile.Read(ref deleted);
+            if (onProgress is null) return;
+            long now = Environment.TickCount64;
+            long prev = Interlocked.Read(ref lastProgressTick);
+            if (now - prev < 50 || Interlocked.CompareExchange(ref lastProgressTick, now, prev) != prev)
+                return;
+            onProgress(totalB, totalF, itemName);
+        }
+
+        void WaitIfPaused()
+        {
+            if (isPaused is null) return;
+            while (isPaused() && !cancellationToken.IsCancellationRequested)
+                Thread.Sleep(50);
+        }
+
+        try
+        {
+            Parallel.ForEach(paths, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken }, raw =>
             {
-                if (!Path.Exists(extPath))
-                    return;
-
-                var attrs = File.GetAttributes(extPath);
-                bool isDir = (attrs & FileAttributes.Directory) != 0;
-                bool isLink = (attrs & FileAttributes.ReparsePoint) != 0;
-
-                if (isLink)
+                WaitIfPaused();
+                if (cancellationToken.IsCancellationRequested) return;
+                string extPath = ToExtendedDeletePath(raw);
+                try
                 {
-                    if (isDir) Directory.Delete(extPath, recursive: false); // Never follow symlink/junction target!
-                    else File.Delete(extPath);
-                    Interlocked.Increment(ref deleted);
-                    return;
-                }
+                    if (!Path.Exists(extPath))
+                        return;
 
-                if (isDir)
-                {
-                    ClearReadOnlyAndDeleteTree(extPath, cancellationToken, ref deleted);
-                }
-                else
-                {
-                    if ((attrs & FileAttributes.ReadOnly) != 0)
-                        File.SetAttributes(extPath, attrs & ~FileAttributes.ReadOnly);
-                    File.Delete(extPath);
-                    Interlocked.Increment(ref deleted);
-                }
-            }
-            catch (UnauthorizedAccessException)
-            {
-                fallback.Add(raw);
-            }
-            catch (Exception ex)
-            {
-                failed.Add($"{raw}: {ex.Message}");
-            }
-        });
+                    var attrs = File.GetAttributes(extPath);
+                    bool isDir = (attrs & FileAttributes.Directory) != 0;
+                    bool isLink = (attrs & FileAttributes.ReparsePoint) != 0;
 
-        return new DeleteExecutionResult(failed.IsEmpty, deleted, [.. failed], [.. fallback]);
+                    if (isLink)
+                    {
+                        if (isDir) Directory.Delete(extPath, recursive: false); // Never follow symlink/junction target!
+                        else File.Delete(extPath);
+                        Interlocked.Increment(ref deleted);
+                        ReportProgress(0, Path.GetFileName(raw));
+                        return;
+                    }
+
+                    if (isDir)
+                    {
+                        ClearReadOnlyAndDeleteTree(extPath, threads, cancellationToken, WaitIfPaused, readOnlyMode, ref deleted, ReportProgress, failed, fallback);
+                    }
+                    else
+                    {
+                        bool isRo = (attrs & FileAttributes.ReadOnly) != 0;
+                        if (isRo && (readOnlyMode?.Invoke() ?? ReadOnlyPolicy.RemoveAttribute) == ReadOnlyPolicy.Skip)
+                            return;
+                        long fileLen = 0;
+                        try { fileLen = new FileInfo(extPath).Length; } catch { }
+                        if (isRo)
+                            File.SetAttributes(extPath, attrs & ~FileAttributes.ReadOnly);
+                        File.Delete(extPath);
+                        Interlocked.Increment(ref deleted);
+                        ReportProgress(fileLen, Path.GetFileName(raw));
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    fallback.Add(raw);
+                }
+                catch (Exception ex)
+                {
+                    failed.Add($"{raw}: {ex.Message}");
+                }
+            });
+        }
+        catch (OperationCanceledException)
+        {
+        }
+
+        onProgress?.Invoke(Volatile.Read(ref bytesDeleted), Volatile.Read(ref deleted), "");
+        return new DeleteExecutionResult(failed.IsEmpty && fallback.IsEmpty && !cancellationToken.IsCancellationRequested, deleted, [.. failed], [.. fallback]);
     }
 
     /// <summary>
@@ -399,41 +444,133 @@ public static partial class FastDeleteEngine
     [LibraryImport("advapi32.dll")]
     private static unsafe partial int ConvertSidToStringSidW(nint sid, char** stringSid);
 
-    private static void ClearReadOnlyAndDeleteTree(string dir, CancellationToken ct, ref int deleted)
+    private readonly record struct DeleteEntryInfo(string Name, string FullPath, FileAttributes Attributes, long Length);
+
+    private static void ClearReadOnlyAndDeleteTree(
+        string dir,
+        int threads,
+        CancellationToken ct,
+        Action waitIfPaused,
+        Func<ReadOnlyPolicy>? readOnlyMode,
+        ref int deleted,
+        Action<long, string> reportProgress,
+        ConcurrentBag<string> failed,
+        ConcurrentBag<string> fallback)
     {
         ct.ThrowIfCancellationRequested();
+        waitIfPaused();
         string extDir = ToExtendedDeletePath(dir, forceExtended: true);
-        foreach (var rawEntry in Directory.EnumerateFileSystemEntries(extDir))
-        {
-            ct.ThrowIfCancellationRequested();
-            string entry = ToExtendedDeletePath(rawEntry, forceExtended: true);
-            var attrs = File.GetAttributes(entry);
-            bool isDir = (attrs & FileAttributes.Directory) != 0;
-            bool isLink = (attrs & FileAttributes.ReparsePoint) != 0;
 
-            if (isLink)
-            {
-                if (isDir) Directory.Delete(entry, recursive: false);
-                else File.Delete(entry);
-                Interlocked.Increment(ref deleted);
-            }
-            else if (isDir)
-            {
-                ClearReadOnlyAndDeleteTree(entry, ct, ref deleted);
-            }
+        var files = new List<DeleteEntryInfo>();
+        var subDirs = new List<DeleteEntryInfo>();
+        var opts = new EnumerationOptions
+        {
+            IgnoreInaccessible = false,
+            RecurseSubdirectories = false,
+            ReturnSpecialDirectories = false,
+            AttributesToSkip = FileAttributes.None
+        };
+        var enumerable = new FileSystemEnumerable<DeleteEntryInfo>(
+            extDir,
+            static (ref FileSystemEntry e) => new DeleteEntryInfo(
+                e.FileName.ToString(),
+                e.ToFullPath(),
+                e.Attributes,
+                e.IsDirectory ? 0L : e.Length),
+            opts);
+
+        foreach (var item in enumerable)
+        {
+            if ((item.Attributes & FileAttributes.Directory) != 0)
+                subDirs.Add(item);
             else
+                files.Add(item);
+        }
+
+        bool anySkipped = false;
+        int localDeleted = 0;
+
+        void DeleteSingleFile(DeleteEntryInfo f)
+        {
+            waitIfPaused();
+            if (ct.IsCancellationRequested) return;
+            string entry = ToExtendedDeletePath(f.FullPath, forceExtended: true);
+            bool isLink = (f.Attributes & FileAttributes.ReparsePoint) != 0;
+            bool isRo = (f.Attributes & FileAttributes.ReadOnly) != 0;
+            if (!isLink && isRo && (readOnlyMode?.Invoke() ?? ReadOnlyPolicy.RemoveAttribute) == ReadOnlyPolicy.Skip)
             {
-                if ((attrs & FileAttributes.ReadOnly) != 0)
-                    File.SetAttributes(entry, attrs & ~FileAttributes.ReadOnly);
+                anySkipped = true;
+                return;
+            }
+            try
+            {
+                if (!isLink && isRo)
+                    File.SetAttributes(entry, f.Attributes & ~FileAttributes.ReadOnly);
                 File.Delete(entry);
-                Interlocked.Increment(ref deleted);
+                Interlocked.Increment(ref localDeleted);
+                reportProgress(f.Length, f.Name);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                fallback.Add(f.FullPath);
+            }
+            catch (Exception ex)
+            {
+                failed.Add($"{f.FullPath}: {ex.Message}");
             }
         }
 
-        var dirAttrs = File.GetAttributes(extDir);
-        if ((dirAttrs & FileAttributes.ReadOnly) != 0)
-            File.SetAttributes(extDir, dirAttrs & ~FileAttributes.ReadOnly);
-        Directory.Delete(extDir, recursive: false);
-        Interlocked.Increment(ref deleted);
+        if (files.Count >= 32 && threads > 1)
+        {
+            Parallel.ForEach(files, new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = ct }, DeleteSingleFile);
+        }
+        else
+        {
+            for (int i = 0; i < files.Count; i++)
+            {
+                ct.ThrowIfCancellationRequested();
+                DeleteSingleFile(files[i]);
+            }
+        }
+        if (localDeleted > 0)
+            Interlocked.Add(ref deleted, localDeleted);
+
+        for (int i = 0; i < subDirs.Count; i++)
+        {
+            ct.ThrowIfCancellationRequested();
+            waitIfPaused();
+            var sd = subDirs[i];
+            string entry = ToExtendedDeletePath(sd.FullPath, forceExtended: true);
+            if ((sd.Attributes & FileAttributes.ReparsePoint) != 0)
+            {
+                try
+                {
+                    Directory.Delete(entry, recursive: false);
+                    Interlocked.Increment(ref deleted);
+                }
+                catch (UnauthorizedAccessException) { fallback.Add(sd.FullPath); }
+                catch (Exception ex) { failed.Add($"{sd.FullPath}: {ex.Message}"); }
+            }
+            else
+            {
+                ClearReadOnlyAndDeleteTree(entry, threads, ct, waitIfPaused, readOnlyMode, ref deleted, reportProgress, failed, fallback);
+            }
+        }
+
+        if (ct.IsCancellationRequested || anySkipped)
+            return;
+
+        try
+        {
+            var dirAttrs = File.GetAttributes(extDir);
+            if ((dirAttrs & FileAttributes.ReadOnly) != 0)
+                File.SetAttributes(extDir, dirAttrs & ~FileAttributes.ReadOnly);
+            Directory.Delete(extDir, recursive: false);
+            Interlocked.Increment(ref deleted);
+        }
+        catch (IOException) when (anySkipped || !failed.IsEmpty || !fallback.IsEmpty)
+        {
+            // Parent folder cannot be removed if a child was skipped or failed
+        }
     }
 }

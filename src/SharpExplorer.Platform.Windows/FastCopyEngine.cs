@@ -1,5 +1,8 @@
 using System.Buffers;
 using System.Collections.Concurrent;
+using System.IO.Enumeration;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Settings;
 
@@ -96,7 +99,8 @@ public sealed class FastCopyEngine
                     targetDir = TransferPlanner.MakeKeepBothPath(targetDir, isDirectory: true);
                 }
                 dirs.Add(targetDir);
-                ScanFolder(src, targetDir, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
+                bool dstExists = Directory.Exists(targetDir);
+                ScanFolder(src, targetDir, dstExists, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
             }
             else if (File.Exists(src))
             {
@@ -184,9 +188,43 @@ public sealed class FastCopyEngine
                 RequiresElevation: true);
         }
 
-        // Phase 2: Optional crash-safe journal
+        // Pre-resolve conflicts in memory using already-scanned ConflictItem metadata so skipped
+        // files (e.g. 257k unchanged files in a Sync Copy) never hit disk stats, journaling, or Parallel.ForEach.
+        Dictionary<string, ConflictItem>? conflictByDst = null;
+        if (plan.Conflicts.Count > 0)
+        {
+            conflictByDst = new Dictionary<string, ConflictItem>(plan.Conflicts.Count, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < plan.Conflicts.Count; i++)
+                conflictByDst[plan.Conflicts[i].DestinationPath] = plan.Conflicts[i];
+        }
+
+        List<TransferJob> activeJobs;
+        long skippedBytes = 0;
+        int skippedFiles = 0;
+        if (conflictByDst is not null && options.Kind == TransferKind.Copy && (conflictPolicy is not null || conflictChoices is not null))
+        {
+            activeJobs = new List<TransferJob>(plan.Jobs.Count);
+            for (int i = 0; i < plan.Jobs.Count; i++)
+            {
+                var job = plan.Jobs[i];
+                if (conflictByDst.TryGetValue(job.DestinationPath, out var ci)
+                    && ShouldSkipConflictInMemory(ci, conflictChoices, conflictPolicy))
+                {
+                    skippedBytes += job.SizeBytes;
+                    skippedFiles++;
+                    continue;
+                }
+                activeJobs.Add(job);
+            }
+        }
+        else
+        {
+            activeJobs = plan.Jobs as List<TransferJob> ?? [.. plan.Jobs];
+        }
+
+        // Phase 2: Optional crash-safe journal (only for active jobs that will actually run)
         TransferJournal? journal = null;
-        if (!string.IsNullOrEmpty(options.JournalDirectory))
+        if (!string.IsNullOrEmpty(options.JournalDirectory) && activeJobs.Count > 0)
         {
             var rec = new TransferJournalRecord
             {
@@ -194,7 +232,7 @@ public sealed class FastCopyEngine
                 Verify = effectiveVerify,
                 Sources = [.. plan.Sources],
                 DestinationDirectory = plan.DestinationDirectory,
-                PlannedJobs = plan.Jobs.Select(j => new JournalEntry(j.SourcePath, j.DestinationPath, j.SizeBytes)).ToList()
+                PlannedJobs = activeJobs.Select(j => new JournalEntry(j.SourcePath, j.DestinationPath, j.SizeBytes)).ToList()
             };
             journal = new TransferJournal(options.JournalDirectory, rec);
         }
@@ -202,8 +240,8 @@ public sealed class FastCopyEngine
         var failed = new ConcurrentBag<string>();
         var completed = new ConcurrentBag<(string From, string To)>();
         int requiresElevationFlag = blockedWhole.Count > 0 ? 1 : 0;
-        long bytesDone = 0;
-        int filesDone = 0;
+        long bytesDone = skippedBytes;
+        int filesDone = skippedFiles;
         int totalFiles = plan.Jobs.Count;
         long lastProgressTick = 0;
         void ReportProgressThrottled(long totalBytes, int fd, string item, long fDone = 0, long fTotal = 0, long fElapsedMs = 0)
@@ -216,14 +254,25 @@ public sealed class FastCopyEngine
             onProgress(new CopyExecutionProgress(totalBytes, plan.TotalBytes, fd, totalFiles, item, fDone, fTotal, fElapsedMs));
         }
 
+        if (skippedFiles > 0)
+            onProgress?.Invoke(new CopyExecutionProgress(bytesDone, plan.TotalBytes, filesDone, totalFiles, activeJobs.Count > 0 ? Path.GetFileName(activeJobs[0].SourcePath) : ""));
+
         var rateLimiter = options.SpeedLimitBytesPerSec > 0
             ? new SharedRateLimiter(options.SpeedLimitBytesPerSec)
             : null;
 
+        // Single shared unmanaged BOOL cancel flag for all CopyFile2 calls in this job (zero per-file ct.Register overhead)
+        nint cancelFlagMem = Marshal.AllocHGlobal(sizeof(int));
+        Marshal.WriteInt32(cancelFlagMem, cancellationToken.IsCancellationRequested ? 1 : 0);
+        using var cancelReg = cancellationToken.Register(static state =>
+        {
+            unsafe { Volatile.Write(ref *(int*)(nint)state!, 1); }
+        }, cancelFlagMem);
+
         try
         {
             var po = new ParallelOptions { MaxDegreeOfParallelism = threads, CancellationToken = cancellationToken };
-            Parallel.ForEach(plan.Jobs, po, job =>
+            Parallel.ForEach(activeJobs, po, job =>
             {
                 while (isPaused() && !cancellationToken.IsCancellationRequested)
                     Thread.Sleep(50);
@@ -250,7 +299,13 @@ public sealed class FastCopyEngine
 
                 bool keepReadOnlySource = roPolicy == ReadOnlyPolicy.CopyKeepSource;
 
-                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, conflictPolicy, out bool skip, out bool deleteSourceIfMove, onLog);
+                ConflictItem? conflictItem = null;
+                bool mayExist = conflictByDst is not null && conflictByDst.TryGetValue(job.DestinationPath, out conflictItem);
+                bool skip = false;
+                bool deleteSourceIfMove = false;
+                string finalDst = mayExist
+                    ? ResolveConflictDestination(job, conflictItem, conflictChoices, conflictCustomNames, conflictPolicy, out skip, out deleteSourceIfMove, onLog)
+                    : job.DestinationPath;
                 if (skip)
                 {
                     if (deleteSourceIfMove && options.Kind == TransferKind.Move && !keepReadOnlySource)
@@ -277,19 +332,21 @@ public sealed class FastCopyEngine
                 {
                     if (job.SameVolumeMove && !keepReadOnlySource && string.Equals(Path.GetPathRoot(job.SourcePath), Path.GetPathRoot(finalDst), StringComparison.OrdinalIgnoreCase))
                     {
-                        string? parent = Path.GetDirectoryName(finalDst);
-                        if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
                         ReportProgressThrottled(Interlocked.Read(ref bytesDone), Volatile.Read(ref filesDone), Path.GetFileName(job.SourcePath));
-                        File.Move(job.SourcePath, finalDst, overwrite: true);
+                        MoveFileWithParentRetry(job.SourcePath, finalDst);
                         Interlocked.Add(ref bytesDone, job.SizeBytes);
                     }
                     else
                     {
+                        bool replaceExisting = mayExist && string.Equals(finalDst, job.DestinationPath, StringComparison.OrdinalIgnoreCase);
                         long fileBytesDone = 0;
                         long fileStartTick = Environment.TickCount64;
-                        CopyAtomicWithVerify(
+                        CopyFileFast(
                             job.SourcePath,
                             finalDst,
+                            job.SizeBytes,
+                            replaceExisting,
+                            cancelFlagMem,
                             effectiveVerify,
                             rateLimiter,
                             options.StripWslZoneIdentifier,
@@ -368,11 +425,41 @@ public sealed class FastCopyEngine
         finally
         {
             journal?.Dispose();
+            Marshal.FreeHGlobal(cancelFlagMem);
         }
+    }
+
+    private static bool ShouldSkipConflictInMemory(
+        ConflictItem ci,
+        IReadOnlyDictionary<string, ConflictChoice>? choices,
+        ConflictResolutionPolicy? policy)
+    {
+        if (policy is not null)
+        {
+            return policy.Rule switch
+            {
+                ConflictRule.Skip => true,
+                ConflictRule.SkipIdentical when !policy.VerifyWithSha256 =>
+                    TransferPlanner.IsLikelyIdentical(ci.SourceSize, ci.SourceModifiedUtc, ci.DestinationSize, ci.DestinationModifiedUtc),
+                ConflictRule.ReplaceIfNewer =>
+                    ci.SourceModifiedUtc - ci.DestinationModifiedUtc <= TransferPlanner.TimestampTolerance,
+                ConflictRule.ReplaceIfDifferentSize =>
+                    ci.SourceSize == ci.DestinationSize,
+                ConflictRule.KeepOneUnique when !policy.VerifyWithSha256 =>
+                    TransferPlanner.IsLikelyIdentical(ci.SourceSize, ci.SourceModifiedUtc, ci.DestinationSize, ci.DestinationModifiedUtc),
+                _ => false,
+            };
+        }
+
+        if (choices is not null && choices.TryGetValue(ci.DestinationPath, out var choice) && choice == ConflictChoice.Skip)
+            return true;
+
+        return false;
     }
 
     private static string ResolveConflictDestination(
         TransferJob job,
+        ConflictItem? scannedConflict,
         IReadOnlyDictionary<string, ConflictChoice>? choices,
         IReadOnlyDictionary<string, string>? customNames,
         ConflictResolutionPolicy? policy,
@@ -382,8 +469,13 @@ public sealed class FastCopyEngine
     {
         skip = false;
         deleteSourceIfMove = false;
-        if (!File.Exists(job.DestinationPath))
+        if (scannedConflict is null && !File.Exists(job.DestinationPath))
             return job.DestinationPath;
+
+        long srcLen = scannedConflict?.SourceSize ?? new FileInfo(job.SourcePath).Length;
+        DateTimeOffset srcMod = scannedConflict?.SourceModifiedUtc ?? new FileInfo(job.SourcePath).LastWriteTimeUtc;
+        long dstLen = scannedConflict?.DestinationSize ?? new FileInfo(job.DestinationPath).Length;
+        DateTimeOffset dstMod = scannedConflict?.DestinationModifiedUtc ?? new FileInfo(job.DestinationPath).LastWriteTimeUtc;
 
         if (policy is not null)
         {
@@ -398,11 +490,9 @@ public sealed class FastCopyEngine
                     return TransferPlanner.MakeKeepBothPath(job.DestinationPath);
                 case ConflictRule.SkipIdentical:
                 {
-                    var srcInfo = new FileInfo(job.SourcePath);
-                    var dstInfo = new FileInfo(job.DestinationPath);
                     bool match = policy.VerifyWithSha256
-                        ? (srcInfo.Length == dstInfo.Length && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
-                        : TransferPlanner.IsLikelyIdentical(srcInfo.Length, srcInfo.LastWriteTimeUtc, dstInfo.Length, dstInfo.LastWriteTimeUtc);
+                        ? (srcLen == dstLen && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
+                        : TransferPlanner.IsLikelyIdentical(srcLen, srcMod, dstLen, dstMod);
                     if (match)
                     {
                         skip = true;
@@ -412,29 +502,23 @@ public sealed class FastCopyEngine
                 }
                 case ConflictRule.ReplaceIfNewer:
                 {
-                    var srcInfo = new FileInfo(job.SourcePath);
-                    var dstInfo = new FileInfo(job.DestinationPath);
-                    if (srcInfo.LastWriteTimeUtc - dstInfo.LastWriteTimeUtc > TransferPlanner.TimestampTolerance)
+                    if (srcMod - dstMod > TransferPlanner.TimestampTolerance)
                         return job.DestinationPath;
                     skip = true;
                     return job.DestinationPath;
                 }
                 case ConflictRule.ReplaceIfDifferentSize:
                 {
-                    var srcInfo = new FileInfo(job.SourcePath);
-                    var dstInfo = new FileInfo(job.DestinationPath);
-                    if (srcInfo.Length != dstInfo.Length)
+                    if (srcLen != dstLen)
                         return job.DestinationPath;
                     skip = true;
                     return job.DestinationPath;
                 }
                 case ConflictRule.KeepOneUnique:
                 {
-                    var srcInfo = new FileInfo(job.SourcePath);
-                    var dstInfo = new FileInfo(job.DestinationPath);
                     bool match = policy.VerifyWithSha256
-                        ? (srcInfo.Length == dstInfo.Length && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
-                        : TransferPlanner.IsLikelyIdentical(srcInfo.Length, srcInfo.LastWriteTimeUtc, dstInfo.Length, dstInfo.LastWriteTimeUtc);
+                        ? (srcLen == dstLen && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
+                        : TransferPlanner.IsLikelyIdentical(srcLen, srcMod, dstLen, dstMod);
                     if (match)
                     {
                         skip = true;
@@ -506,7 +590,294 @@ public sealed class FastCopyEngine
         }
     }
 
-    private static void CopyAtomicWithVerify(
+    private const uint CopyFileFailIfExists = 0x00000001;
+    private const uint CopyFile2CallbackChunkFinished = 2;
+    private const int CopyFile2ProgressContinue = 0;
+    private const int CopyFile2ProgressCancel = 1;
+    private const int HrAccessDenied = unchecked((int)0x80070005);
+    private const int HrFileExists = unchecked((int)0x80070050);
+    private const int HrAlreadyExists = unchecked((int)0x800700B7);
+    private const int HrPathNotFound = unchecked((int)0x80070003);
+    private const int HrRequestAborted = unchecked((int)0x800704D3);
+    private const int HrOperationAborted = unchecked((int)0x800703E3);
+    private const long ProgressCallbackThresholdBytes = 256 * 1024; // 256 KiB: skip unmanaged callback overhead on small files
+
+    [StructLayout(LayoutKind.Explicit, Size = 80)]
+    private struct COPYFILE2_MESSAGE
+    {
+        [FieldOffset(0)] public uint Type;
+        [FieldOffset(72)] public ulong TotalBytesTransferred;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct COPYFILE2_EXTENDED_PARAMETERS
+    {
+        public uint dwSize;
+        public uint dwCopyFlags;
+        public int* pfCancel;
+        public delegate* unmanaged[Stdcall]<COPYFILE2_MESSAGE*, nint, int> pProgressRoutine;
+        public nint pvCallbackContext;
+    }
+
+    private sealed class Copy2CallbackState(
+        Func<bool> isPaused,
+        SharedRateLimiter? rateLimiter,
+        Action<long> onBytes,
+        CancellationToken ct)
+    {
+        public long SentBytes;
+        public Func<bool> IsPaused { get; } = isPaused;
+        public SharedRateLimiter? RateLimiter { get; } = rateLimiter;
+        public Action<long> OnBytes { get; } = onBytes;
+        public CancellationToken Ct { get; } = ct;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(CallConvStdcall)])]
+    private static unsafe int CopyFile2ProgressCallback(COPYFILE2_MESSAGE* pMessage, nint pvCallbackContext)
+    {
+        if (pvCallbackContext == 0 || pMessage is null)
+            return CopyFile2ProgressContinue;
+
+        var handle = GCHandle.FromIntPtr(pvCallbackContext);
+        if (handle.Target is not Copy2CallbackState state)
+            return CopyFile2ProgressContinue;
+
+        if (pMessage->Type == CopyFile2CallbackChunkFinished)
+        {
+            long total = (long)pMessage->TotalBytesTransferred;
+            long delta = total - state.SentBytes;
+            if (delta > 0)
+            {
+                state.SentBytes = total;
+                state.OnBytes(delta);
+                if (state.RateLimiter is not null)
+                {
+                    try { state.RateLimiter.Wait((int)Math.Min(int.MaxValue, delta), state.Ct); }
+                    catch (OperationCanceledException) { return CopyFile2ProgressCancel; }
+                }
+            }
+        }
+
+        while (state.IsPaused() && !state.Ct.IsCancellationRequested)
+            Thread.Sleep(50);
+
+        return state.Ct.IsCancellationRequested ? CopyFile2ProgressCancel : CopyFile2ProgressContinue;
+    }
+
+    [DllImport("kernelbase.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern int CopyFile2(
+        string pwszExistingFileName,
+        string pwszNewFileName,
+        ref COPYFILE2_EXTENDED_PARAMETERS pExtendedParameters);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileExW(string lpExistingFileName, string lpNewFileName, uint dwFlags);
+
+    private const uint MoveFileReplaceExisting = 0x00000001;
+
+    private static string ToWin32Path(string path)
+    {
+        if (path.Length < 240 || path.StartsWith(@"\\?\", StringComparison.Ordinal))
+            return path;
+        if (path.StartsWith(@"\\", StringComparison.Ordinal))
+            return @"\\?\UNC\" + path[2..];
+        return @"\\?\" + path;
+    }
+
+    private static void MoveFileWithParentRetry(string src, string dst)
+    {
+        try
+        {
+            File.Move(src, dst, overwrite: true);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            string? parent = Path.GetDirectoryName(dst);
+            if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+            File.Move(src, dst, overwrite: true);
+        }
+    }
+
+    private static void MoveIntoPlaceFast(string fromPath, string toPath)
+    {
+        string f = ToWin32Path(fromPath);
+        string t = ToWin32Path(toPath);
+        if (MoveFileExW(f, t, MoveFileReplaceExisting))
+            return;
+
+        int err = Marshal.GetLastWin32Error();
+        if (err == 5) // Access denied: destination may be read-only
+        {
+            try
+            {
+                var attrs = File.GetAttributes(toPath);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                {
+                    File.SetAttributes(toPath, attrs & ~FileAttributes.ReadOnly);
+                    if (MoveFileExW(f, t, MoveFileReplaceExisting))
+                        return;
+                    err = Marshal.GetLastWin32Error();
+                }
+            }
+            catch { }
+        }
+        if (err == 5)
+            throw new UnauthorizedAccessException($"Access denied replacing '{toPath}'.");
+        throw new IOException($"Failed to move '{fromPath}' to '{toPath}' (Win32 error {err}).", unchecked((int)(0x80070000u | (uint)err)));
+    }
+
+    private static unsafe int InvokeCopyFile2(
+        string srcPath,
+        string dstPath,
+        long sizeBytes,
+        bool failIfExists,
+        nint cancelFlagMem,
+        SharedRateLimiter? rateLimiter,
+        Func<bool> isPaused,
+        Action<long> onBytes,
+        CancellationToken ct,
+        out long reportedBytes)
+    {
+        reportedBytes = 0;
+        bool useCallback = rateLimiter is not null || sizeBytes >= ProgressCallbackThresholdBytes;
+        Copy2CallbackState? state = null;
+        GCHandle gcHandle = default;
+
+        try
+        {
+            var p = new COPYFILE2_EXTENDED_PARAMETERS
+            {
+                dwSize = (uint)sizeof(COPYFILE2_EXTENDED_PARAMETERS),
+                dwCopyFlags = failIfExists ? CopyFileFailIfExists : 0u,
+                pfCancel = (int*)cancelFlagMem,
+                pProgressRoutine = null,
+                pvCallbackContext = 0
+            };
+
+            if (useCallback)
+            {
+                state = new Copy2CallbackState(isPaused, rateLimiter, onBytes, ct);
+                gcHandle = GCHandle.Alloc(state);
+                p.pProgressRoutine = &CopyFile2ProgressCallback;
+                p.pvCallbackContext = GCHandle.ToIntPtr(gcHandle);
+            }
+
+            int hr = CopyFile2(ToWin32Path(srcPath), ToWin32Path(dstPath), ref p);
+            if (state is not null)
+                reportedBytes = state.SentBytes;
+            return hr;
+        }
+        finally
+        {
+            if (gcHandle.IsAllocated)
+                gcHandle.Free();
+        }
+    }
+
+    private static void ThrowForCopyFile2Hr(int hr, string srcPath, string dstPath, CancellationToken ct)
+    {
+        if (ct.IsCancellationRequested || hr == HrRequestAborted || hr == HrOperationAborted)
+            throw new OperationCanceledException(ct);
+        if (hr == HrAccessDenied)
+            throw new UnauthorizedAccessException($"Access denied copying '{srcPath}' to '{dstPath}'.");
+        Marshal.ThrowExceptionForHR(hr);
+    }
+
+    private static void CopyFileFast(
+        string srcPath,
+        string dstPath,
+        long sizeBytes,
+        bool replaceExisting,
+        nint cancelFlagMem,
+        CopyVerifyMode verify,
+        SharedRateLimiter? rateLimiter,
+        bool stripWslZone,
+        Func<bool> isPaused,
+        Action<long> onBytes,
+        CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            CopyAtomicWithVerifyFallback(srcPath, dstPath, verify, rateLimiter, stripWslZone, isPaused, onBytes, ct);
+            return;
+        }
+
+        // Fast direct path for brand-new files (zero temp file, zero Hidden attr toggle, zero MoveFileEx,
+        // and CopyFile2 preserves attributes, timestamps, and streams in one kernel operation).
+        if (!replaceExisting)
+        {
+            int hr = InvokeCopyFile2(srcPath, dstPath, sizeBytes, failIfExists: true, cancelFlagMem, rateLimiter, isPaused, onBytes, ct, out long reported);
+            if (hr == HrPathNotFound)
+            {
+                string? parent = Path.GetDirectoryName(dstPath);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                hr = InvokeCopyFile2(srcPath, dstPath, sizeBytes, failIfExists: true, cancelFlagMem, rateLimiter, isPaused, onBytes, ct, out reported);
+            }
+
+            if (hr == 0)
+            {
+                long remainder = sizeBytes - reported;
+                if (remainder > 0) onBytes(remainder);
+
+                if (verify == CopyVerifyMode.Quick && !TransferPlanner.VerifyFilesQuick(srcPath, dstPath))
+                {
+                    try { File.Delete(dstPath); } catch { }
+                    throw new IOException("Quick verification failed (copied data did not match source).");
+                }
+                if (verify == CopyVerifyMode.Full && !TransferPlanner.VerifyFilesFull(srcPath, dstPath))
+                {
+                    try { File.Delete(dstPath); } catch { }
+                    throw new IOException("Full SHA-256 verification failed (copied data did not match source).");
+                }
+
+                if (stripWslZone && TransferPlanner.IsWslDestination(dstPath))
+                    TryRemoveZoneIdentifier(dstPath);
+                return;
+            }
+
+            if (hr != HrFileExists && hr != HrAlreadyExists)
+                ThrowForCopyFile2Hr(hr, srcPath, dstPath, ct);
+
+            // File appeared concurrently at destination; fall through to atomic temp-replace below.
+        }
+
+        // Atomic temp-file replace path when overwriting an existing file (crash-safe: existing target
+        // stays intact until the copy completes and passes verification).
+        string tempPath = $"{dstPath}{TransferJournal.TempFileExtension}";
+        try
+        {
+            int hr = InvokeCopyFile2(srcPath, tempPath, sizeBytes, failIfExists: false, cancelFlagMem, rateLimiter, isPaused, onBytes, ct, out long reported);
+            if (hr == HrPathNotFound)
+            {
+                string? parent = Path.GetDirectoryName(dstPath);
+                if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+                hr = InvokeCopyFile2(srcPath, tempPath, sizeBytes, failIfExists: false, cancelFlagMem, rateLimiter, isPaused, onBytes, ct, out reported);
+            }
+            if (hr != 0)
+                ThrowForCopyFile2Hr(hr, srcPath, tempPath, ct);
+
+            long remainder = sizeBytes - reported;
+            if (remainder > 0) onBytes(remainder);
+
+            if (verify == CopyVerifyMode.Quick && !TransferPlanner.VerifyFilesQuick(srcPath, tempPath))
+                throw new IOException("Quick verification failed (copied data did not match source).");
+            if (verify == CopyVerifyMode.Full && !TransferPlanner.VerifyFilesFull(srcPath, tempPath))
+                throw new IOException("Full SHA-256 verification failed (copied data did not match source).");
+
+            MoveIntoPlaceFast(tempPath, dstPath);
+
+            if (stripWslZone && TransferPlanner.IsWslDestination(dstPath))
+                TryRemoveZoneIdentifier(dstPath);
+        }
+        catch
+        {
+            try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
+            throw;
+        }
+    }
+
+    private static void CopyAtomicWithVerifyFallback(
         string srcPath,
         string dstPath,
         CopyVerifyMode verify,
@@ -634,9 +1005,12 @@ public sealed class FastCopyEngine
         File.Delete(path);
     }
 
+    private readonly record struct ScannedFsEntry(string Name, bool IsDirectory, long Length, DateTimeOffset LastWriteUtc);
+
     private static void ScanFolder(
         string srcDir,
         string dstDir,
+        bool dstDirExists,
         TransferKind kind,
         string? dstVol,
         List<string> dirs,
@@ -646,10 +1020,28 @@ public sealed class FastCopyEngine
         ref long totalBytes,
         ref long replacedBytes)
     {
-        IEnumerable<string> entries;
+        List<ScannedFsEntry> entries;
         try
         {
-            entries = Directory.EnumerateFileSystemEntries(srcDir);
+            var opts = new EnumerationOptions
+            {
+                IgnoreInaccessible = false,
+                RecurseSubdirectories = false,
+                ReturnSpecialDirectories = false,
+                AttributesToSkip = FileAttributes.None
+            };
+            var enumerable = new FileSystemEnumerable<ScannedFsEntry>(
+                srcDir,
+                static (ref FileSystemEntry e) => new ScannedFsEntry(
+                    e.FileName.ToString(),
+                    e.IsDirectory,
+                    e.IsDirectory ? 0L : e.Length,
+                    e.LastWriteTimeUtc),
+                opts);
+
+            entries = new List<ScannedFsEntry>();
+            foreach (var item in enumerable)
+                entries.Add(item);
         }
         catch (UnauthorizedAccessException)
         {
@@ -657,34 +1049,72 @@ public sealed class FastCopyEngine
             return;
         }
 
-        foreach (var entry in entries)
+        // When merging into an existing destination folder, enumerate the destination folder ONCE
+        // in a single FindFirstFileExW pass instead of calling File.Exists + FileInfo per file.
+        Dictionary<string, ScannedFsEntry>? dstMap = null;
+        if (dstDirExists)
         {
-            string name = Path.GetFileName(entry);
-            string target = Path.Combine(dstDir, name);
-            if (Directory.Exists(entry))
+            try
+            {
+                var dstOpts = new EnumerationOptions
+                {
+                    IgnoreInaccessible = true,
+                    RecurseSubdirectories = false,
+                    ReturnSpecialDirectories = false,
+                    AttributesToSkip = FileAttributes.None
+                };
+                var dstEnum = new FileSystemEnumerable<ScannedFsEntry>(
+                    dstDir,
+                    static (ref FileSystemEntry e) => new ScannedFsEntry(
+                        e.FileName.ToString(),
+                        e.IsDirectory,
+                        e.IsDirectory ? 0L : e.Length,
+                        e.LastWriteTimeUtc),
+                    dstOpts);
+
+                dstMap = new Dictionary<string, ScannedFsEntry>(StringComparer.OrdinalIgnoreCase);
+                foreach (var dItem in dstEnum)
+                    dstMap[dItem.Name] = dItem;
+            }
+            catch
+            {
+                dstMap = null;
+            }
+        }
+
+        bool sameVol = string.Equals(Path.GetPathRoot(srcDir), dstVol, StringComparison.OrdinalIgnoreCase);
+
+        for (int i = 0; i < entries.Count; i++)
+        {
+            var entry = entries[i];
+            string srcPath = Path.Combine(srcDir, entry.Name);
+            string target = Path.Combine(dstDir, entry.Name);
+            if (entry.IsDirectory)
             {
                 dirs.Add(target);
-                ScanFolder(entry, target, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
+                bool subDstExists = dstMap is not null
+                    ? (dstMap.TryGetValue(entry.Name, out var dSub) && dSub.IsDirectory)
+                    : (dstDirExists && Directory.Exists(target));
+                ScanFolder(srcPath, target, subDstExists, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
             }
-            else if (File.Exists(entry))
+            else
             {
-                try
+                if (dstMap is not null)
                 {
-                    var fi = new FileInfo(entry);
-                    bool sameVol = string.Equals(Path.GetPathRoot(entry), dstVol, StringComparison.OrdinalIgnoreCase);
-                    if (File.Exists(target))
+                    if (dstMap.TryGetValue(entry.Name, out var dFile) && !dFile.IsDirectory)
                     {
-                        var dfi = new FileInfo(target);
-                        conflicts.Add(new ConflictItem(entry, target, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
-                        replacedBytes += dfi.Length;
+                        conflicts.Add(new ConflictItem(srcPath, target, entry.Length, dFile.Length, entry.LastWriteUtc, dFile.LastWriteUtc));
+                        replacedBytes += dFile.Length;
                     }
-                    jobs.Add(new TransferJob(entry, target, fi.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
-                    totalBytes += fi.Length;
                 }
-                catch (UnauthorizedAccessException)
+                else if (dstDirExists && File.Exists(target))
                 {
-                    blockedReadDirs.Add(entry);
+                    var dfi = new FileInfo(target);
+                    conflicts.Add(new ConflictItem(srcPath, target, entry.Length, dfi.Length, entry.LastWriteUtc, dfi.LastWriteTimeUtc));
+                    replacedBytes += dfi.Length;
                 }
+                jobs.Add(new TransferJob(srcPath, target, entry.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
+                totalBytes += entry.Length;
             }
         }
     }

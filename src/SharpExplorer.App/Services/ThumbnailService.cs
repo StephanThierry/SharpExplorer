@@ -68,6 +68,8 @@ public sealed class ThumbnailService : IDisposable
     private readonly ThumbnailCache _cache;
     private readonly VideoPreviewService? _videoPreview;
     private readonly StaDispatcher? _staDispatcher;
+    private PreviewPluginHost? _previewPlugins;
+    private Func<IReadOnlyCollection<string>>? _getDisabledPlugins;
     private readonly ThumbnailPriorityQueue _scheduler = new();
     private readonly ConcurrentDictionary<ulong, CancellationTokenSource> _activeJobCts = new();
     private readonly SemaphoreSlim _workSignal = new(0);
@@ -109,6 +111,19 @@ public sealed class ThumbnailService : IDisposable
 
     public string? DiskCacheDirectory { get; }
     public long CurrentMaxDiskCacheBytes { get; private set; }
+
+    public void SetPreviewPluginHost(PreviewPluginHost host, Func<IReadOnlyCollection<string>> getDisabled)
+    {
+        _previewPlugins = host;
+        _getDisabledPlugins = getDisabled;
+    }
+
+    public bool HasPluginThumbnail(string? extension)
+    {
+        if (string.IsNullOrWhiteSpace(extension) || _previewPlugins is null)
+            return false;
+        return _previewPlugins.FindImagePlugin(extension, _getDisabledPlugins?.Invoke()) is not null;
+    }
 
     public ThumbnailService(VideoPreviewService? videoPreview = null, StaDispatcher? staDispatcher = null, long maxDiskCacheBytes = MaxDiskCacheBytes)
     {
@@ -676,6 +691,31 @@ public sealed class ThumbnailService : IDisposable
                 try
                 {
                     _cache.Put(job.Key, jpeg);
+                }
+                catch
+                {
+                    // Keep in-memory bitmap even if disk cache write fails
+                }
+            }
+            else if (_previewPlugins?.FindImagePlugin(Path.GetExtension(job.FullPath), _getDisabledPlugins?.Invoke()) is { } imgPlugin)
+            {
+                string ext = Path.GetExtension(job.FullPath);
+                var pRes = await imgPlugin.LoadAsync(job.FullPath, ext, 0, pageNumber: 1, maxWidthPx: Math.Max(240, job.TargetWidth), ct).ConfigureAwait(false);
+                if (ct.IsCancellationRequested)
+                    return;
+
+                if (pRes?.ImageBytes is not { Length: > 0 } imgBytes)
+                {
+                    MarkFailedOnUi(job.Key, ct);
+                    return;
+                }
+
+                using (var ms = new MemoryStream(imgBytes, writable: false))
+                    decoded = new Bitmap(ms);
+
+                try
+                {
+                    _cache.Put(job.Key, imgBytes);
                 }
                 catch
                 {

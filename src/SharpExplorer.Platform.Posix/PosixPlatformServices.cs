@@ -133,6 +133,9 @@ public sealed class PosixShellLauncher : IShellLauncher
         return RunCommand(opener, $"\"{path}\"", Path.GetDirectoryName(path) ?? "/", out error);
     }
 
+    public bool EditFile(string path, out string? error)
+        => OpenWithDefaultApp(path, out error);
+
     public bool RunCommand(string fileName, string arguments, string workingDirectory, out string? error)
     {
         try

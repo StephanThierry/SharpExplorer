@@ -5,6 +5,7 @@ using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Styling;
 using Avalonia.Threading;
+using SharpExplorer.App.Services;
 using SharpExplorer.Core.Model;
 using SharpExplorer.Core.Operations;
 using SharpExplorer.Core.Rename;
@@ -619,7 +620,8 @@ public static class AppDialogs
         Window? owner = null,
         Func<ThumbnailCacheSummary>? getThumbSummary = null,
         Func<Task>? clearThumbCacheAsync = null,
-        Action<string>? openCacheFolder = null)
+        Action<string>? openCacheFolder = null,
+        PreviewPluginHost? previewPlugins = null)
     {
         var bg = ResolveThemeBrushForDark("SeBg", isDark);
         var surface = ResolveThemeBrushForDark("SeSurface", isDark);
@@ -633,7 +635,7 @@ public static class AppDialogs
 
         var themeCombo = new ComboBox
         {
-            ItemsSource = new[] { "System default", "Dark", "Light" },
+            ItemsSource = new[] { "System default", "Light", "Dark" },
             SelectedIndex = (int)settings.Theme,
             Width = 170
         };
@@ -1166,6 +1168,329 @@ public static class AppDialogs
             chkTcConfirm,
             chkBg);
 
+        // Preview Plugins card (external + built-in in 2 collapsible sections)
+        var disabledPluginsDraft = new HashSet<string>(settings.DisabledPreviewPlugins ?? [], StringComparer.OrdinalIgnoreCase);
+        bool externalPluginsCollapsed = true;
+        bool builtInPluginsCollapsed = true;
+        var externalPluginsPanel = new StackPanel { Spacing = 6, IsVisible = false };
+        var builtInPluginsPanel = new StackPanel { Spacing = 6, IsVisible = false };
+        var externalHeaderText = new TextBlock { FontSize = 11.8, FontWeight = FontWeight.SemiBold, Foreground = text };
+        var builtInHeaderText = new TextBlock { FontSize = 11.8, FontWeight = FontWeight.SemiBold, Foreground = text };
+        var pluginsStatusText = new TextBlock
+        {
+            Text = $"Plugins folder: {PluginInstaller.GetPluginsRoot()}",
+            FontSize = 10.8,
+            Foreground = muted,
+            TextWrapping = TextWrapping.Wrap
+        };
+
+        void RefreshPluginsList()
+        {
+            externalPluginsPanel.Children.Clear();
+            builtInPluginsPanel.Children.Clear();
+            if (previewPlugins is null)
+            {
+                externalHeaderText.Text = $"{(externalPluginsCollapsed ? "▸" : "▾")} External plugins (0)";
+                builtInHeaderText.Text = $"{(builtInPluginsCollapsed ? "▸" : "▾")} Built-in plugins (0)";
+                return;
+            }
+
+            var items = previewPlugins.ListPlugins(disabledPluginsDraft);
+            var externalItems = items.Where(p => p.IsExternal).ToList();
+            var builtInItems = items.Where(p => !p.IsExternal).ToList();
+
+            // Map each extension handled by an enabled external plugin -> winning plugin id
+            var extWinners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var ep in externalItems)
+            {
+                if (!ep.IsEnabled) continue;
+                foreach (var ext in ep.Extensions)
+                {
+                    string norm = ext.TrimStart('.');
+                    if (!extWinners.ContainsKey(norm))
+                        extWinners[norm] = ep.Id;
+                }
+            }
+
+            externalHeaderText.Text = $"{(externalPluginsCollapsed ? "▸" : "▾")} External plugins ({externalItems.Count})";
+            builtInHeaderText.Text = $"{(builtInPluginsCollapsed ? "▸" : "▾")} Built-in plugins ({builtInItems.Count})";
+            externalPluginsPanel.IsVisible = !externalPluginsCollapsed;
+            builtInPluginsPanel.IsVisible = !builtInPluginsCollapsed;
+
+            Border BuildPluginRow(PreviewPluginInfo pInfo)
+            {
+                var rowGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+                var chk = new CheckBox
+                {
+                    IsChecked = pInfo.IsEnabled,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(0, 0, 8, 0)
+                };
+                chk.IsCheckedChanged += (_, _) =>
+                {
+                    if (chk.IsChecked == true)
+                        disabledPluginsDraft.Remove(pInfo.Id);
+                    else
+                        disabledPluginsDraft.Add(pInfo.Id);
+                    RefreshPluginsList();
+                };
+                rowGrid.Children.Add(chk);
+
+                var extSummary = string.Join(" ", pInfo.Extensions.Take(8).Select(e => "." + e.TrimStart('.')));
+                if (pInfo.Extensions.Count > 8) extSummary += " …";
+
+                // Check if an enabled external plugin overrides this built-in handler
+                string? overriddenBy = null;
+                if (!pInfo.IsExternal && pInfo.IsEnabled)
+                {
+                    var winners = pInfo.Extensions
+                        .Select(e => extWinners.TryGetValue(e.TrimStart('.'), out var w) ? w : null)
+                        .Where(w => w is not null)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    if (winners.Count > 0)
+                        overriddenBy = string.Join(", ", winners);
+                }
+
+                var infoStack = new StackPanel { Spacing = 1, VerticalAlignment = VerticalAlignment.Center };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+                titleRow.Children.Add(new TextBlock { Text = pInfo.Name, FontSize = 12.2, FontWeight = FontWeight.Medium, Foreground = text });
+                if (overriddenBy is not null)
+                {
+                    titleRow.Children.Add(new Border
+                    {
+                        Background = new SolidColorBrush(Color.Parse(isDark ? "#3D2E14" : "#FEF3C7")),
+                        CornerRadius = new CornerRadius(4),
+                        Padding = new Thickness(5, 1),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Child = new TextBlock
+                        {
+                            Text = "Overridden",
+                            FontSize = 9.8,
+                            FontWeight = FontWeight.SemiBold,
+                            Foreground = new SolidColorBrush(Color.Parse(isDark ? "#FBBF24" : "#B45309"))
+                        }
+                    });
+                }
+                infoStack.Children.Add(titleRow);
+                string subLine = overriddenBy is not null
+                    ? $"{pInfo.Id}  ·  {extSummary}  ·  fallback (overridden by {overriddenBy})"
+                    : $"{pInfo.Id}  ·  {extSummary}";
+                infoStack.Children.Add(new TextBlock { Text = subLine, FontSize = 10.8, Foreground = muted, TextTrimming = TextTrimming.CharacterEllipsis });
+                Grid.SetColumn(infoStack, 1);
+                rowGrid.Children.Add(infoStack);
+
+                if (pInfo.IsExternal && !string.IsNullOrWhiteSpace(pInfo.DirectoryPath))
+                {
+                    var uninstBtn = new Button
+                    {
+                        Content = "Uninstall",
+                        FontSize = 10.8,
+                        Padding = new Thickness(8, 3),
+                        CornerRadius = new CornerRadius(5),
+                        Background = surface2,
+                        BorderBrush = border,
+                        BorderThickness = new Thickness(1),
+                        Foreground = new SolidColorBrush(Color.Parse(isDark ? "#FCA5A5" : "#DC2626")),
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    uninstBtn.Click += async (_, _) =>
+                    {
+                        if (owner is not null && !await ShowConfirmAsync(owner, "Uninstall Plugin", $"Remove '{pInfo.Name}' ({pInfo.Id})?", confirmLabel: "Uninstall", isDanger: true))
+                            return;
+                        if (PluginInstaller.Uninstall(pInfo.DirectoryPath!, out var err))
+                        {
+                            disabledPluginsDraft.Remove(pInfo.Id);
+                            previewPlugins.ReloadExternalPlugins();
+                            pluginsStatusText.Text = $"Uninstalled {pInfo.Id}.";
+                            RefreshPluginsList();
+                        }
+                        else
+                        {
+                            pluginsStatusText.Text = err ?? "Uninstall failed.";
+                        }
+                    };
+                    Grid.SetColumn(uninstBtn, 2);
+                    rowGrid.Children.Add(uninstBtn);
+                }
+
+                return new Border
+                {
+                    Background = surface2,
+                    BorderBrush = border,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(8, 6),
+                    Child = rowGrid
+                };
+            }
+
+            if (externalItems.Count == 0)
+                externalPluginsPanel.Children.Add(new TextBlock { Text = "No external plugins installed.", FontSize = 11.2, Foreground = muted, Margin = new Thickness(4, 2) });
+            else
+                foreach (var p in externalItems)
+                    externalPluginsPanel.Children.Add(BuildPluginRow(p));
+
+            foreach (var p in builtInItems)
+                builtInPluginsPanel.Children.Add(BuildPluginRow(p));
+        }
+
+        var externalHeaderBtn = new Button
+        {
+            Content = externalHeaderText,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 6)
+        };
+        externalHeaderBtn.Click += (_, _) =>
+        {
+            externalPluginsCollapsed = !externalPluginsCollapsed;
+            RefreshPluginsList();
+        };
+
+        var builtInHeaderBtn = new Button
+        {
+            Content = builtInHeaderText,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Left,
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(6),
+            Padding = new Thickness(10, 6)
+        };
+        builtInHeaderBtn.Click += (_, _) =>
+        {
+            builtInPluginsCollapsed = !builtInPluginsCollapsed;
+            RefreshPluginsList();
+        };
+
+        RefreshPluginsList();
+
+        var installZipBtn = new Button
+        {
+            Content = "Install .zip…",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text
+        };
+        installZipBtn.Click += async (_, _) =>
+        {
+            if (owner is null || previewPlugins is null) return;
+            var picked = await owner.StorageProvider.OpenFilePickerAsync(new Avalonia.Platform.Storage.FilePickerOpenOptions
+            {
+                Title = "Select SharpExplorer Plugin (.zip)",
+                AllowMultiple = false,
+                FileTypeFilter = [new Avalonia.Platform.Storage.FilePickerFileType("Plugin Archive (*.zip)") { Patterns = ["*.zip"] }]
+            });
+            string? path = picked.FirstOrDefault()?.Path.LocalPath;
+            if (string.IsNullOrWhiteSpace(path)) return;
+            if (PluginInstaller.InstallFromZip(path, out var installedId, out var err))
+            {
+                previewPlugins.ReloadExternalPlugins();
+                pluginsStatusText.Text = $"Installed plugin: {installedId}";
+                RefreshPluginsList();
+            }
+            else
+            {
+                pluginsStatusText.Text = err ?? "Failed to install plugin.";
+            }
+        };
+
+        var installFolderBtn = new Button
+        {
+            Content = "Install folder…",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text
+        };
+        installFolderBtn.Click += async (_, _) =>
+        {
+            if (owner is null || previewPlugins is null) return;
+            var picked = await owner.StorageProvider.OpenFolderPickerAsync(new Avalonia.Platform.Storage.FolderPickerOpenOptions
+            {
+                Title = "Select Plugin Folder (containing plugin.json)",
+                AllowMultiple = false
+            });
+            string? path = picked.FirstOrDefault()?.Path.LocalPath;
+            if (string.IsNullOrWhiteSpace(path)) return;
+            if (PluginInstaller.InstallFromFolder(path, out var installedId, out var err))
+            {
+                previewPlugins.ReloadExternalPlugins();
+                pluginsStatusText.Text = $"Installed plugin: {installedId}";
+                RefreshPluginsList();
+            }
+            else
+            {
+                pluginsStatusText.Text = err ?? "Failed to install plugin.";
+            }
+        };
+
+        var reloadPluginsBtn = new Button
+        {
+            Content = "Reload",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text
+        };
+        reloadPluginsBtn.Click += (_, _) =>
+        {
+            previewPlugins?.ReloadExternalPlugins();
+            pluginsStatusText.Text = "Reloaded external plugins.";
+            RefreshPluginsList();
+        };
+
+        var openPluginsDirBtn = new Button
+        {
+            Content = "Open folder",
+            FontSize = 11.5,
+            Padding = new Thickness(10, 5),
+            CornerRadius = new CornerRadius(6),
+            Background = surface2,
+            BorderBrush = border,
+            BorderThickness = new Thickness(1),
+            Foreground = text
+        };
+        openPluginsDirBtn.Click += (_, _) =>
+        {
+            string root = PluginInstaller.GetPluginsRoot();
+            try { Directory.CreateDirectory(root); } catch { }
+            openCacheFolder?.Invoke(root);
+        };
+
+        var pluginsBtnRow = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            Spacing = 6,
+            Children = { installZipBtn, installFolderBtn, reloadPluginsBtn, openPluginsDirBtn }
+        };
+
+        var pluginsCard = MakeCard(
+            "PREVIEW PLUGINS",
+            Hint("Priority: enabled External plugins always override Built-in handlers (built-in handlers act as fallback)."),
+            builtInHeaderBtn,
+            builtInPluginsPanel,
+            externalHeaderBtn,
+            externalPluginsPanel,
+            pluginsStatusText,
+            pluginsBtnRow);
+
         // Header bar
         var headerGrid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,12,*") };
         headerGrid.Children.Add(new Border
@@ -1267,6 +1592,7 @@ public static class AppDialogs
             settings.TcKeys = chkTc.IsChecked == true;
             settings.TcConfirmOps = chkTcConfirm.IsChecked == true;
             settings.RunInBackground = chkBg.IsChecked == true;
+            settings.DisabledPreviewPlugins = disabledPluginsDraft.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
             onSave?.Invoke();
         };
         Grid.SetColumn(cancelBtn, 1);
@@ -1290,7 +1616,7 @@ public static class AppDialogs
             {
                 Spacing = 12,
                 Margin = new Thickness(20, 16),
-                Children = { appearanceCard, sidebarSectionsCard, opsCard, thumbCard, navCard }
+                Children = { appearanceCard, sidebarSectionsCard, opsCard, thumbCard, pluginsCard, navCard }
             }
         };
 
@@ -1321,7 +1647,8 @@ public static class AppDialogs
         AppSettings settings,
         Func<ThumbnailCacheSummary>? getThumbSummary = null,
         Func<Task>? clearThumbCacheAsync = null,
-        Action<string>? openCacheFolder = null)
+        Action<string>? openCacheFolder = null,
+        PreviewPluginHost? previewPlugins = null)
     {
         bool saved = false;
         Window? dlg = null;
@@ -1334,7 +1661,8 @@ public static class AppDialogs
             owner: owner,
             getThumbSummary: getThumbSummary,
             clearThumbCacheAsync: clearThumbCacheAsync,
-            openCacheFolder: openCacheFolder);
+            openCacheFolder: openCacheFolder,
+            previewPlugins: previewPlugins);
 
         dlg = CreateStyledDialog("Settings — SharpExplorer", 650, 620, content, owner, canResize: true, padding: new Thickness(0));
         dlg.ExtendClientAreaToDecorationsHint = true;

@@ -18,7 +18,9 @@ public sealed class TransferEngineTests
         Assert.Equal(1, TransferPlanner.RecommendedThreads(TransferKind.Move, sameVolume: true, DiskKind.NvmeSsd, 16));
         Assert.Equal(1, TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.Hdd, 16));
         Assert.Equal(1, TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.UsbStick, 16));
-        Assert.Equal(2, TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.Network, 16));
+        Assert.Equal(1, TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.Network, 16));
+        Assert.Equal(DiskKind.Network, TransferPlanner.BottleneckDiskKind(DiskKind.Network, DiskKind.NvmeSsd));
+        Assert.Equal(DiskKind.UsbStick, TransferPlanner.BottleneckDiskKind(DiskKind.NvmeSsd, DiskKind.UsbStick));
         Assert.InRange(TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.SataSsd, 16), 4, 8);
         Assert.InRange(TransferPlanner.RecommendedThreads(TransferKind.Copy, sameVolume: false, DiskKind.NvmeSsd, 32), 4, 16);
     }

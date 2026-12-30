@@ -327,13 +327,21 @@ public static class MarkdownPreviewRenderer
             for (int c = 0; c < colCount; c++)
             {
                 string cellText = c < row.Length ? row[c] : "";
+                var cellTb = BuildInlineTextBlock(
+                    cellText,
+                    palette,
+                    11.4,
+                    r == 0 ? FontWeight.SemiBold : FontWeight.Normal,
+                    wrap: cellText.Length > 48);
+                if (cellText.Length > 48)
+                    cellTb.MaxWidth = 380;
                 var cell = new Border
                 {
                     BorderBrush = palette.Border,
                     BorderThickness = new Thickness(0, 0, c < colCount - 1 ? 1 : 0, r < rows.Count - 1 ? 1 : 0),
                     Background = r == 0 ? palette.Surface2 : Brushes.Transparent,
                     Padding = new Thickness(8, 5),
-                    Child = BuildInlineTextBlock(cellText, palette, 11.4, r == 0 ? FontWeight.SemiBold : FontWeight.Normal)
+                    Child = cellTb
                 };
                 Grid.SetRow(cell, r);
                 Grid.SetColumn(cell, c);
@@ -352,6 +360,7 @@ public static class MarkdownPreviewRenderer
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 ClipToBounds = true,
+                HorizontalAlignment = HorizontalAlignment.Left,
                 Child = grid
             }
         };
@@ -472,6 +481,7 @@ public static class MarkdownPreviewRenderer
         var img = new Image
         {
             Stretch = Stretch.Uniform,
+            StretchDirection = StretchDirection.DownOnly,
             MaxHeight = 1200,
             HorizontalAlignment = center ? HorizontalAlignment.Center : HorizontalAlignment.Left
         };
@@ -531,6 +541,10 @@ public static class MarkdownPreviewRenderer
                 if (bmp is not null)
                 {
                     ownedBitmaps?.Add(bmp);
+                    double scale = TopLevel.GetTopLevel(img)?.RenderScaling ?? 1.0;
+                    if (scale <= 0) scale = 1.0;
+                    double naturalDipW = bmp.PixelSize.Width / scale;
+                    img.MaxWidth = maxWidthHint is double mw ? Math.Min(mw, naturalDipW) : naturalDipW;
                     img.Source = bmp;
                 }
                 else
@@ -553,14 +567,18 @@ public static class MarkdownPreviewRenderer
         ThemePalette palette,
         double fontSize,
         FontWeight baseWeight,
-        IBrush? baseForeground = null)
+        IBrush? baseForeground = null,
+        bool wrap = true)
     {
         var tb = new SelectableTextBlock
         {
             FontSize = fontSize,
             FontWeight = baseWeight,
             Foreground = baseForeground ?? palette.Text,
-            TextWrapping = TextWrapping.Wrap,
+            TextWrapping = wrap ? TextWrapping.Wrap : TextWrapping.NoWrap,
+            Padding = text.Contains('`') || text.Contains("<code", StringComparison.OrdinalIgnoreCase)
+                ? new Thickness(0, 0, 10, 0)
+                : default,
             Inlines = new InlineCollection()
         };
 
@@ -611,7 +629,7 @@ public static class MarkdownPreviewRenderer
             else if (m.Groups["code"].Success || m.Groups["htmlCode"].Success)
             {
                 string codeVal = m.Groups["code"].Success ? m.Groups["code"].Value : m.Groups["htmlCode"].Value;
-                inlines.Add(new Run($" {codeVal} ")
+                inlines.Add(new Run($"\u00A0{codeVal}\u00A0")
                 {
                     FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New, monospace"),
                     FontSize = Math.Max(9.5, fontSize - 0.8),

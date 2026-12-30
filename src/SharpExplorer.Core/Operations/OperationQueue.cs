@@ -29,6 +29,8 @@ public enum ReadOnlyPolicy
     Skip = 2,
 }
 
+public sealed record LockedFileProcess(int Pid, string ProcessName, string AppName, string LockedPath);
+
 public sealed class TrackedOperation
 {
     public ulong Id { get; }
@@ -56,6 +58,7 @@ public sealed class TrackedOperation
     public long CurrentFileElapsedMs { get; set; }
     public string? ErrorMessage { get; set; }
     public IReadOnlyList<string> FailedItems { get; set; } = [];
+    public IReadOnlyList<LockedFileProcess> LockingProcesses { get; set; } = [];
     public DateTimeOffset CreatedUtc { get; }
     public DateTimeOffset? StartedUtc { get; internal set; }
     public DateTimeOffset? EndedUtc { get; internal set; }

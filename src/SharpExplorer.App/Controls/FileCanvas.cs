@@ -1862,10 +1862,11 @@ public sealed class FileCanvas : Control
                     bool isImage = ThumbnailCache.IsSupportedImageExtension(ext) || ThumbnailCache.IsSvgExtension(ext);
                     bool isVideo = !isImage && ThumbnailCache.IsSupportedVideoExtension(ext);
                     bool isShellThumb = !isImage && !isVideo && OperatingSystem.IsWindows() && ShellThumbnailProvider.IsShellThumbnailExtension(ext);
+                    bool isPluginThumb = !isImage && !isVideo && !isShellThumb && Thumbnails is not null && Thumbnails.HasPluginThumbnail(ext);
                     if (!entry.IsCloudPlaceholder
                         && Thumbnails is not null
                         && !string.IsNullOrEmpty(CurrentDirectory)
-                        && (isImage || isVideo || isShellThumb))
+                        && (isImage || isVideo || isShellThumb || isPluginThumb))
                     {
                         string fullPath = Path.Combine(CurrentDirectory, name);
                         if (isLarge && VideoFourFrameGallery && isVideo

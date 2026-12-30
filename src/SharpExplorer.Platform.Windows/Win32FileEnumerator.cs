@@ -207,7 +207,11 @@ public sealed partial class Win32FileEnumerator : IFileEnumerator
             if (handle == InvalidHandleValue)
             {
                 if (err == ERROR_FILE_NOT_FOUND)
-                    return new ListingResult(true);
+                {
+                    if (Directory.Exists(dirPath))
+                        return new ListingResult(true);
+                    return new ListingResult(false, $"Folder does not exist: {dirPath}");
+                }
                 if (err == ERROR_NOT_READY)
                     return new ListingResult(false, FormatWin32Error(err, dirPath), NoMedia: true);
                 return new ListingResult(false, FormatWin32Error(err, dirPath));

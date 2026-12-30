@@ -19,15 +19,15 @@ Instant startup, per-tab dual panes, a real transfer queue, and inline folder si
 
 ## Real-World Speed (SATA SSD → NVMe SSD)
 
-Tested with a single folder containing **257,142 files** across **1,003 folders** (**23.3 GB**), copied from a SATA SSD (Samsung 850 EVO 1 TB) to an NVMe SSD (Crucial P1 1 TB):
+Tested with a single folder containing **257,724 files** across **1,003 folders** (**23.3 GB**), copied from a SATA SSD (Samsung 850 EVO 1 TB) to an NVMe SSD (Crucial P1 1 TB):
 
-| Operation | Windows Explorer | SharpExplorer | Speedup |
-|---|---:|---:|---:|
-| **Full copy** (257,142 files) | `6:10.93` | **`4:18.92`** | **1.4× faster** |
-| **Sync copy** (+3 new files, re-copying whole folder & skipping existing) | `12:30.63`* | **`0:08.57`**† | **~87× faster** |
-| **Delete** (257,142 files) | `1:08.84` | **`0:17.48`** | **3.9× faster** |
+| Operation | Windows Explorer | RustyFiles | RustyFiles vs. Explorer | SharpExplorer | SharpExplorer vs. Explorer |
+|---|---:|---:|---:|---:|---:|
+| **Full copy** (257,724 files) | `6:10.93` | `3:16.30` – `3:37.03` | ~1.7–1.9× faster | **`1:06.43` – `1:15.60`** | **~4.9–5.6× faster** |
+| **Sync copy** (+3 new files, re-copying whole folder & skipping existing) | `12:30.63`* | `0:04.99`† | ~150× faster | **`0:02.87`**† | **~260× faster** |
+| **Delete** (257,724 files) | `1:08.84` | `0:25.79` | 2.7× faster | **`0:17.48` – `0:31.02`** | **~2.2–3.9× faster** |
 
-<sub>\* Windows Explorer took <code>10:21</code> just to show the skip/overwrite prompt.<br>† SharpExplorer showed the conflict prompt after ~7 seconds (waiting for OK).</sub>
+<sub>\* Windows Explorer took <code>10:21</code> just to show the skip/overwrite prompt.<br>† Both RustyFiles and SharpExplorer sync times are under 5 seconds and mostly limited by UI click speed on the "Skip" prompt.</sub>
 
 ## Core Features
 
