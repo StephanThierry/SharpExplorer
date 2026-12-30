@@ -1,84 +1,61 @@
 # SharpExplorer
 
-A fast, NativeAOT desktop file explorer built with **.NET 10** and **Avalonia UI**, designed for power-user workflows on Windows with a modular, cross-platform core.
+**A fast, native file manager for Windows — made for powerusers that want better performance and additional features.**
 
-## Highlights
+Instant startup, per-tab dual panes, a real transfer queue, and inline folder sizes in a clean, GPU-rendered interface.
 
-- **Tabbed & Per-Tab Dual-Pane Browsing**
-  - Direct drag-and-drop tab reordering with insertion indicators.
-  - Dual pane is scoped **per tab** (new tabs always open single-pane; dual-pane tabs show `Left  ⇄  Right` with full-path tooltips).
-  - Restorable startup sessions (`FirstPinned`, `FirstFolder`, or `RestoreTabs`) that preserve per-tab type-ahead/filter strings and lazy-load inactive tabs (including network shares).
-  - Per-folder scroll memory and automatic highlighting of the folder you returned from on **Back** / **Up**.
-- **Task List & Queued File Operations**
-  - Docked, resizable **Task list** panel with live speed, progress, ETA, route (`From → To`), active filename, and colored status pills (`COPY`, `MOVE`, `MERGE`, `DELETE`, `RECYCLE`, `EXTRACT`).
-  - Non-blocking background enqueueing, planning, and read-only detection.
-  - **Drag-to-reorder** queued cards with smooth floating animations, plus **`Shift`/`Ctrl` multi-select** with bulk **Run selected** and **Cancel selected** actions.
-  - **Run now** executes tasks in place; remaining cards smoothly animate into place when a task finishes.
-  - **Sequential disk-space validation** down the queue (accounts for Copy, same/cross-volume Move, permanent Delete vs. Recycle Bin) with red overflow banners.
-  - **Read-only file policy** per Move/Delete job: **Remove attr.** (default), **Copy** (keep source), or **Skip**, with plain-English hover tooltips.
-  - Optional **Save queue on exit** persisted to disk and restored paused on next startup.
-  - Resizable **Job Details** dialog with source/destination, item list, red-outlined failed-task cards, and copyable error log.
-- **High-Performance File Engines (Windows)**
-  - **FastCopyEngine**: Storage-aware parallelism, atomic `.sharpexplorer.tmp` writes, mandatory quick verification on moves, optional SHA-256 conflict deduplication (`Keep 1 copy of all unique files`), numbered auto-rename (`_01`, `_02`, …), and empty source cleanup.
-  - **FastDeleteEngine**: Parallel permanent delete clearing read-only attributes, `\\?\` extended-path fallback for long paths, reserved DOS device names, and illegal Wine/Proton names (e.g. `dosdevices\c:`), plus fast NTFS Recycle Bin support.
-- **Thumbnails, Previews & Folder Sizes**
-  - Persistent disk thumbnail cache (`%LocalAppData%\SharpExplorer\thumbs` & `video-thumbs`) with configurable **Video thumbnail frame (seconds)** (default `12 s`, 50% midpoint fallback for shorter clips).
-  - Built-in Preview Pane and **Spacebar** Quick Preview.
-  - Inline folder size scanning with ancestor-aware cache invalidation on Refresh (`F5`), Copy/Move/Delete, and `IncrementalWatcher` changes.
-- **Productivity & Shortcuts**
-  - Inline rename (`F2`) with optimistic UI feedback (`Renaming…` badge).
-  - `Alt+Enter` opens Properties; `Enter` confirms / `Esc` cancels in **Confirm Permanent Delete**.
-  - Dual-pane quick actions: `Ctrl+C` queues a Copy to the opposite pane, `Ctrl+X` queues a Move.
-  - Left gutter marquee box selection in Details view.
-  - Customizable sidebar sections (Quick Access items, Cloud, WSL, Libraries, Devices).
+![SharpExplorer main layout](docs/screenshots/layout.png)
 
-## Repository Layout
+## Where is SharpExplorer a clear improvement over Windows Explorer?
 
-```text
-src/
-  SharpExplorer.App/                    # Avalonia UI, dialogs, views, services, custom file canvas
-  SharpExplorer.Core/                   # Platform-agnostic models, settings, cache helpers, operation queue
-  SharpExplorer.Archives/               # Archive browsing & extraction support
-  SharpExplorer.Platform.Abstractions/  # Cross-platform interfaces
-  SharpExplorer.Platform.Windows/       # FastCopyEngine, FastDeleteEngine, Win32 shell/drive/watcher integration
-  SharpExplorer.Platform.Posix/         # POSIX platform implementation
-tests/
-  SharpExplorer.Core.Tests/             # Core unit tests
-  SharpExplorer.Benchmarks/             # Performance benchmarks
-```
+| | Windows Explorer | SharpExplorer |
+|---|---|---|
+| **File transfers** | Separate popups that compete for disk I/O | **Docked Task List** — serial FIFO queue, drag-to-reorder, live speed/ETA, disk-space checks, save queue on exit |
+| **Dual pane** | Not supported (juggle multiple windows) | **Per-tab Dual Pane** — split any tab side-by-side; `Ctrl+C` / `Ctrl+X` queues straight to the opposite pane |
+| **Folder sizes** | Always blank | **Inline Folder Sizes** — `Size`, `Allocated`, and `% of Parent` bars right inside Details view |
+| **Filtering** | Slow indexed search across folders | **Instant in-memory filter** (`ext:pdf`, `-ext:tmp`, `re:`, globs) with zero lag |
+| **Network & long paths** | Freezes on offline shares; breaks on long/reserved paths | **Non-blocking SMB probes** + automatic `\\?\` extended-path delete & move support |
+| **Duplicates & conflicts** | Blind overwrite / skip | **Background SHA-256 hashing** with *"Keep 1 copy of all unique files"* |
 
-## Prerequisites
+## Real-World Speed (SATA SSD → NVMe SSD)
 
-- **.NET 10 SDK**
-- **Windows x64** (with Desktop Development with C++ / MSVC linker installed for NativeAOT publishing)
-- Optional: `ffmpeg` / `ffprobe` on `PATH` for video thumbnails and preview frames
+Tested with a single folder containing **257,142 files** across **1,003 folders** (**23.3 GB**), copied from a SATA SSD (Samsung 850 EVO 1 TB) to an NVMe SSD (Crucial P1 1 TB):
 
-## Build, Test & Publish
+| Operation | Windows Explorer | SharpExplorer | Speedup |
+|---|---:|---:|---:|
+| **Full copy** (257,142 files) | `6:10.93` | **`4:18.92`** | **1.4× faster** |
+| **Sync copy** (+3 new files, re-copying whole folder & skipping existing) | `12:30.63`* | **`0:08.57`**† | **~87× faster** |
+| **Delete** (257,142 files) | `1:08.84` | **`0:17.48`** | **3.9× faster** |
 
-```powershell
-# Build (Debug)
-dotnet build src/SharpExplorer.App/SharpExplorer.App.csproj
+<sub>\* Windows Explorer took <code>10:21</code> just to show the skip/overwrite prompt.<br>† SharpExplorer showed the conflict prompt after ~7 seconds (waiting for OK).</sub>
 
-# Run tests
-dotnet test tests/SharpExplorer.Core.Tests/SharpExplorer.Core.Tests.csproj
+## Core Features
 
-# Publish NativeAOT single-file executable (win-x64)
-dotnet publish src/SharpExplorer.App/SharpExplorer.App.csproj -c Release
-```
+### Per-Tab Dual Pane
+Split only the tabs that need it while keeping other tabs single-pane. Dual-pane tabs show `Left ⇄ Right`, with one-key copy/move directly to the opposite pane.
 
-The published NativeAOT executable is written to:
+![Per-tab dual pane](docs/screenshots/dual-pane.png)
 
-```text
-src\SharpExplorer.App\bin\Release\net10.0\win-x64\publish\SharpExplorer.App.exe
-```
+### Docked Task List & Serial Queue
+Queue copies, moves, merges, and deletes without saturating your drives. Reorder or multi-select jobs, run any job in place, see pending items directly in the file list, and resume unfinished queues after a restart.
 
-## Data & Configuration Locations
+![Docked Task List and queued operations](docs/screenshots/task-queue.png)
 
-- **Settings:** `%APPDATA%\SharpExplorer\settings.json`
-- **Saved task queue:** `%LOCALAPPDATA%\SharpExplorer\saved-queue.json`
-- **Transfer journals:** `%LOCALAPPDATA%\SharpExplorer\journals\`
-- **Thumbnail caches:** `%LOCALAPPDATA%\SharpExplorer\thumbs\` and `video-thumbs\`
+### Inline Folder Sizes
+Toggle folder size columns directly inside your normal file list to spot what's eating disk space — no separate analyzer app required.
 
-## Additional Docs
+![Inline folder sizes](docs/screenshots/folder-sizes.png)
 
-- [FEATURES.md](FEATURES.md) — How implemented features work and optional unimplemented ideas
+### Folder Mini-Galleries & 4-Frame Video Thumbnails
+Browse media folders at a glance with adaptive 2/3/4-image folder collages and 4-frame video storyboards — plus a live thumbnail zoom slider (`1.0×`–`3.5×`) backed by a persistent disk cache.
+
+![Folder mini-galleries and 4-frame video thumbnails](docs/screenshots/media-gallery.png)
+
+### Built-In Previews
+Inspect files with the docked **Preview Pane** (`Alt+P`, with rendered Markdown, images, and metadata) or **Spacebar** Quick Preview, browse with Git status badges, natural sorting, and restorable tab sessions.
+
+![Docked Preview Pane](docs/screenshots/preview-pane.png)
+
+---
+
+**Developers & Power Users:** See [TECHNICAL.md](TECHNICAL.md) for architecture, build/NativeAOT publish commands, and config paths, or [FEATURES.md](FEATURES.md) for a deep dive into how everything works.

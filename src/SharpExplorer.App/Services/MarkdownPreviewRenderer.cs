@@ -24,8 +24,8 @@ public static class MarkdownPreviewRenderer
     private static readonly Regex HtmlAlignCenterRegex = new(@"\balign\s*=\s*[""']center[""']", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex OrderedListRegex = new(@"^\s*(\d+)\.\s+(.*)$", RegexOptions.Compiled);
     private static readonly Regex InlineRegex = new(
-        @"`(?<code>[^`]+)`|\*\*(?<bold>.+?)\*\*|(?<!\*)\*(?<italic>[^*\n]+?)\*(?!\*)|\[(?<linkText>[^\]]+)\]\((?<linkUrl>[^)]+)\)",
-        RegexOptions.Compiled);
+        @"<br\s*/?>|`(?<code>[^`]+)`|<code>(?<htmlCode>.*?)</code>|<sub>(?<sub>.*?)</sub>|<sup>(?<sup>.*?)</sup>|<(?:b|strong)>(?<htmlBold>.*?)</(?:b|strong)>|<(?:i|em)>(?<htmlItalic>.*?)</(?:i|em)>|\\(?<escaped>[\\*_`\[\]<>#\-+])|\*\*(?<bold>.+?)\*\*|(?<!\*)\*(?<italic>[^*\n]+?)\*(?!\*)|\[(?<linkText>[^\]]+)\]\((?<linkUrl>[^)]+)\)",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase | RegexOptions.Singleline);
 
     public sealed record ThemePalette(
         IBrush Text,
@@ -585,6 +585,7 @@ public static class MarkdownPreviewRenderer
             {
                 inlines.Add(new Run(text[lastIdx..m.Index])
                 {
+                    FontSize = fontSize,
                     FontWeight = weight,
                     FontStyle = style,
                     Foreground = foreground,
@@ -592,12 +593,28 @@ public static class MarkdownPreviewRenderer
                 });
             }
 
-            if (m.Groups["code"].Success)
+            if (m.Value.StartsWith("<br", StringComparison.OrdinalIgnoreCase))
             {
-                inlines.Add(new Run($" {m.Groups["code"].Value} ")
+                inlines.Add(new LineBreak());
+            }
+            else if (m.Groups["escaped"].Success)
+            {
+                inlines.Add(new Run(m.Groups["escaped"].Value)
+                {
+                    FontSize = fontSize,
+                    FontWeight = weight,
+                    FontStyle = style,
+                    Foreground = foreground,
+                    TextDecorations = decorations
+                });
+            }
+            else if (m.Groups["code"].Success || m.Groups["htmlCode"].Success)
+            {
+                string codeVal = m.Groups["code"].Success ? m.Groups["code"].Value : m.Groups["htmlCode"].Value;
+                inlines.Add(new Run($" {codeVal} ")
                 {
                     FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New, monospace"),
-                    FontSize = Math.Max(10.5, fontSize - 0.8),
+                    FontSize = Math.Max(9.5, fontSize - 0.8),
                     FontWeight = weight,
                     FontStyle = style,
                     Background = palette.Surface2,
@@ -605,13 +622,23 @@ public static class MarkdownPreviewRenderer
                     TextDecorations = decorations
                 });
             }
-            else if (m.Groups["bold"].Success)
+            else if (m.Groups["sub"].Success)
             {
-                AppendInlines(inlines, m.Groups["bold"].Value, palette, fontSize, FontWeight.Bold, style, foreground, decorations);
+                AppendInlines(inlines, m.Groups["sub"].Value, palette, Math.Max(9.5, fontSize - 1.8), weight, style, palette.Muted, decorations);
             }
-            else if (m.Groups["italic"].Success)
+            else if (m.Groups["sup"].Success)
             {
-                AppendInlines(inlines, m.Groups["italic"].Value, palette, fontSize, weight, FontStyle.Italic, foreground, decorations);
+                AppendInlines(inlines, m.Groups["sup"].Value, palette, Math.Max(9.5, fontSize - 1.8), weight, style, foreground, decorations);
+            }
+            else if (m.Groups["bold"].Success || m.Groups["htmlBold"].Success)
+            {
+                string val = m.Groups["bold"].Success ? m.Groups["bold"].Value : m.Groups["htmlBold"].Value;
+                AppendInlines(inlines, val, palette, fontSize, FontWeight.Bold, style, foreground, decorations);
+            }
+            else if (m.Groups["italic"].Success || m.Groups["htmlItalic"].Success)
+            {
+                string val = m.Groups["italic"].Success ? m.Groups["italic"].Value : m.Groups["htmlItalic"].Value;
+                AppendInlines(inlines, val, palette, fontSize, weight, FontStyle.Italic, foreground, decorations);
             }
             else if (m.Groups["linkText"].Success)
             {
@@ -625,6 +652,7 @@ public static class MarkdownPreviewRenderer
         {
             inlines.Add(new Run(text[lastIdx..])
             {
+                FontSize = fontSize,
                 FontWeight = weight,
                 FontStyle = style,
                 Foreground = foreground,

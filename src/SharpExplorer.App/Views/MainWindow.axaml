@@ -375,7 +375,7 @@
               BorderThickness="1,0,0,0"
               Padding="12,10">
         <DockPanel LastChildFill="True">
-          <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,6,Auto,*,Auto,6,Auto" Margin="0,0,0,10">
+          <Grid DockPanel.Dock="Top" ColumnDefinitions="Auto,6,Auto,*,Auto,6,Auto" Margin="0,0,0,8">
             <TextBlock Text="Task list" FontSize="13.5" FontWeight="SemiBold" VerticalAlignment="Center" />
             <Button Grid.Column="2" x:Name="TaskLogButton" Classes="icon-btn" Width="24" Height="24" CornerRadius="5" VerticalAlignment="Center" ToolTip.Tip="Open task log">
               <Viewbox Width="13" Height="13" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h6M8 9h2" Stroke="{DynamicResource SeText}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
@@ -385,6 +385,21 @@
               <Viewbox Width="13" Height="13" Stretch="Uniform"><Canvas Width="24" Height="24"><Path Data="M18 6L6 18M6 6L18 18" Stroke="{DynamicResource SeText}" StrokeThickness="1.8" StrokeLineCap="Round" StrokeJoin="Round" Fill="Transparent" /></Canvas></Viewbox>
             </Button>
           </Grid>
+          <Border DockPanel.Dock="Top"
+                  x:Name="AdminWorkerBar"
+                  IsVisible="False"
+                  Background="{DynamicResource SeBg}"
+                  BorderBrush="{DynamicResource SeBorder}"
+                  BorderThickness="1"
+                  CornerRadius="6"
+                  Padding="8,5"
+                  Margin="0,0,0,8">
+            <Grid ColumnDefinitions="Auto,6,*,Auto">
+              <Ellipse x:Name="AdminWorkerDot" Width="8" Height="8" Fill="#6B7280" VerticalAlignment="Center" />
+              <TextBlock Grid.Column="2" x:Name="AdminWorkerStatusText" Text="Admin worker: Off" FontSize="11.5" Foreground="{DynamicResource SeMuted}" VerticalAlignment="Center" />
+              <Button Grid.Column="3" x:Name="AdminWorkerToggleButton" Content="Enable" FontSize="11" Padding="8,2" CornerRadius="4" VerticalAlignment="Center" ToolTip.Tip="Start or stop an elevated helper process for actions that require Administrator privileges" />
+            </Grid>
+          </Border>
           <Border DockPanel.Dock="Bottom"
                   BorderBrush="{DynamicResource SeBorder}"
                   BorderThickness="0,1,0,0"
@@ -578,7 +593,7 @@
                       MinHeight="20"
                       Padding="4,0,0,0"
                       VerticalAlignment="Center"
-                      ToolTip.Tip="Show 4-frame video galleries in Large Icons (pre-captures frames in background: viewport first, then expanding outward)">
+                      ToolTip.Tip="4-frame video thumbnail">
               <Viewbox Width="16" Height="16" Stretch="Uniform" VerticalAlignment="Center">
                 <Canvas Width="24" Height="24">
                   <Path Data="M3 4H21V20H3ZM12 4V20M3 12H21M7 4V6.5M17 4V6.5M7 17.5V20M17 17.5V20"

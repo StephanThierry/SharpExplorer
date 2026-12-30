@@ -32,7 +32,8 @@ public sealed record CopyExecutionResult(
     IReadOnlyList<string> FailedItems,
     IReadOnlyList<string> BlockedWholeSourcesForShell,
     IReadOnlyList<(string From, string To)> CompletedPairs,
-    string? ErrorMessage = null);
+    string? ErrorMessage = null,
+    bool RequiresElevation = false);
 
 /// <summary>
 /// Adaptive Windows copy/move engine implementing PLAN.md:
@@ -54,8 +55,17 @@ public sealed class FastCopyEngine
         IReadOnlyList<string> sources,
         string destinationDirectory,
         out string? fatalError)
+        => BuildPlan(kind, sources, destinationDirectory, out fatalError, out _);
+
+    public TransferPlan BuildPlan(
+        TransferKind kind,
+        IReadOnlyList<string> sources,
+        string destinationDirectory,
+        out string? fatalError,
+        out List<string> blockedReadDirs)
     {
         fatalError = null;
+        blockedReadDirs = new List<string>();
         var dirs = new List<string>();
         var jobs = new List<TransferJob>();
         var conflicts = new List<ConflictItem>();
@@ -86,7 +96,7 @@ public sealed class FastCopyEngine
                     targetDir = TransferPlanner.MakeKeepBothPath(targetDir, isDirectory: true);
                 }
                 dirs.Add(targetDir);
-                ScanFolder(src, targetDir, kind, dstVol, dirs, jobs, conflicts, ref totalBytes, ref replacedBytes);
+                ScanFolder(src, targetDir, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
             }
             else if (File.Exists(src))
             {
@@ -123,7 +133,8 @@ public sealed class FastCopyEngine
         Func<bool> isPaused,
         Action<CopyExecutionProgress>? onProgress,
         CancellationToken cancellationToken,
-        Action<string>? onLog = null)
+        Action<string>? onLog = null,
+        ConflictResolutionPolicy? conflictPolicy = null)
     {
         var sw = System.Diagnostics.Stopwatch.StartNew();
         var effectiveVerify = TransferPlanner.EffectiveVerifyMode(options.Kind, options.RequestedVerify);
@@ -162,7 +173,15 @@ public sealed class FastCopyEngine
 
         if (blockedRoots.Count > 0 && plan.Jobs.All(j => BlockedDirectoryFallbackPlanner.IsUnderAnyRoot(j.DestinationPath, blockedRoots)))
         {
-            return new CopyExecutionResult(true, false, 0, [], blockedWhole, []);
+            return new CopyExecutionResult(
+                Succeeded: false,
+                Cancelled: false,
+                FilesCompleted: 0,
+                FailedItems: [],
+                BlockedWholeSourcesForShell: blockedWhole,
+                CompletedPairs: [],
+                ErrorMessage: "Requires Admin privileges to write to the destination folder.",
+                RequiresElevation: true);
         }
 
         // Phase 2: Optional crash-safe journal
@@ -182,10 +201,20 @@ public sealed class FastCopyEngine
 
         var failed = new ConcurrentBag<string>();
         var completed = new ConcurrentBag<(string From, string To)>();
+        int requiresElevationFlag = blockedWhole.Count > 0 ? 1 : 0;
         long bytesDone = 0;
         int filesDone = 0;
         int totalFiles = plan.Jobs.Count;
         long lastProgressTick = 0;
+        void ReportProgressThrottled(long totalBytes, int fd, string item, long fDone = 0, long fTotal = 0, long fElapsedMs = 0)
+        {
+            if (onProgress is null) return;
+            long now = Environment.TickCount64;
+            long prev = Interlocked.Read(ref lastProgressTick);
+            if (fd < totalFiles && (now - prev < 50 || Interlocked.CompareExchange(ref lastProgressTick, now, prev) != prev))
+                return;
+            onProgress(new CopyExecutionProgress(totalBytes, plan.TotalBytes, fd, totalFiles, item, fDone, fTotal, fElapsedMs));
+        }
 
         var rateLimiter = options.SpeedLimitBytesPerSec > 0
             ? new SharedRateLimiter(options.SpeedLimitBytesPerSec)
@@ -215,13 +244,13 @@ public sealed class FastCopyEngine
                     long total = Interlocked.Add(ref bytesDone, job.SizeBytes);
                     int fd = Interlocked.Increment(ref filesDone);
                     journal?.MarkCompleted(job.SourcePath);
-                    onProgress?.Invoke(new CopyExecutionProgress(total, plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath)));
+                    ReportProgressThrottled(total, fd, Path.GetFileName(job.SourcePath));
                     return;
                 }
 
                 bool keepReadOnlySource = roPolicy == ReadOnlyPolicy.CopyKeepSource;
 
-                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, out bool skip, out bool deleteSourceIfMove, onLog);
+                string finalDst = ResolveConflictDestination(job, conflictChoices, conflictCustomNames, conflictPolicy, out bool skip, out bool deleteSourceIfMove, onLog);
                 if (skip)
                 {
                     if (deleteSourceIfMove && options.Kind == TransferKind.Move && !keepReadOnlySource)
@@ -229,7 +258,6 @@ public sealed class FastCopyEngine
                         try
                         {
                             DeleteSourceFileSafe(job.SourcePath);
-                            Interlocked.Add(ref bytesDone, job.SizeBytes);
                         }
                         catch (Exception ex)
                         {
@@ -238,9 +266,10 @@ public sealed class FastCopyEngine
                             return;
                         }
                     }
+                    long totalSkip = Interlocked.Add(ref bytesDone, job.SizeBytes);
                     int fdSkip = Interlocked.Increment(ref filesDone);
                     journal?.MarkCompleted(job.SourcePath);
-                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fdSkip, totalFiles, Path.GetFileName(job.SourcePath)));
+                    ReportProgressThrottled(totalSkip, fdSkip, Path.GetFileName(job.SourcePath));
                     return;
                 }
 
@@ -250,7 +279,7 @@ public sealed class FastCopyEngine
                     {
                         string? parent = Path.GetDirectoryName(finalDst);
                         if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                        onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath)));
+                        ReportProgressThrottled(Interlocked.Read(ref bytesDone), Volatile.Read(ref filesDone), Path.GetFileName(job.SourcePath));
                         File.Move(job.SourcePath, finalDst, overwrite: true);
                         Interlocked.Add(ref bytesDone, job.SizeBytes);
                     }
@@ -269,12 +298,7 @@ public sealed class FastCopyEngine
                             {
                                 fileBytesDone += b;
                                 long total = Interlocked.Add(ref bytesDone, b);
-                                long now = Environment.TickCount64;
-                                long prev = Interlocked.Read(ref lastProgressTick);
-                                if (onProgress is not null && now - prev >= 50 && Interlocked.CompareExchange(ref lastProgressTick, now, prev) == prev)
-                                {
-                                    onProgress(new CopyExecutionProgress(total, plan.TotalBytes, Volatile.Read(ref filesDone), totalFiles, Path.GetFileName(job.SourcePath), fileBytesDone, job.SizeBytes, now - fileStartTick));
-                                }
+                                ReportProgressThrottled(total, Volatile.Read(ref filesDone), Path.GetFileName(job.SourcePath), fileBytesDone, job.SizeBytes, Environment.TickCount64 - fileStartTick);
                             },
                             cancellationToken);
 
@@ -285,11 +309,17 @@ public sealed class FastCopyEngine
                     completed.Add((job.SourcePath, finalDst));
                     journal?.MarkCompleted(job.SourcePath);
                     int fd = Interlocked.Increment(ref filesDone);
-                    onProgress?.Invoke(new CopyExecutionProgress(Interlocked.Read(ref bytesDone), plan.TotalBytes, fd, totalFiles, Path.GetFileName(job.SourcePath), job.SizeBytes, job.SizeBytes, 0));
+                    ReportProgressThrottled(Interlocked.Read(ref bytesDone), fd, Path.GetFileName(job.SourcePath), job.SizeBytes, job.SizeBytes, 0);
                 }
                 catch (OperationCanceledException)
                 {
                     // Handled below
+                }
+                catch (UnauthorizedAccessException ex)
+                {
+                    Interlocked.Exchange(ref requiresElevationFlag, 1);
+                    failed.Add($"{job.SourcePath}: {ex.Message}");
+                    onLog?.Invoke($"ACCESS DENIED: {job.SourcePath} -> {finalDst} ({ex.Message})");
                 }
                 catch (Exception ex)
                 {
@@ -317,9 +347,18 @@ public sealed class FastCopyEngine
             }
 
             journal?.DeleteOnFinish();
-            onLog?.Invoke($"Execute finished in {sw.ElapsedMilliseconds}ms (filesDone={filesDone}, failed={failed.Count})");
-            return new CopyExecutionResult(failed.IsEmpty, false, filesDone, [.. failed], blockedWhole, [.. completed],
-                failed.IsEmpty ? null : $"{failed.Count} item(s) failed.");
+            bool needsElevation = Volatile.Read(ref requiresElevationFlag) != 0;
+            bool ok = failed.IsEmpty && blockedWhole.Count == 0;
+            onLog?.Invoke($"Execute finished in {sw.ElapsedMilliseconds}ms (filesDone={filesDone}, failed={failed.Count}, requiresElevation={needsElevation})");
+            return new CopyExecutionResult(
+                ok,
+                false,
+                filesDone,
+                [.. failed],
+                blockedWhole,
+                [.. completed],
+                ok ? null : (needsElevation ? "Requires Admin privileges for one or more items." : $"{failed.Count} item(s) failed."),
+                RequiresElevation: needsElevation);
         }
         catch (OperationCanceledException)
         {
@@ -336,6 +375,7 @@ public sealed class FastCopyEngine
         TransferJob job,
         IReadOnlyDictionary<string, ConflictChoice>? choices,
         IReadOnlyDictionary<string, string>? customNames,
+        ConflictResolutionPolicy? policy,
         out bool skip,
         out bool deleteSourceIfMove,
         Action<string>? onLog = null)
@@ -344,6 +384,67 @@ public sealed class FastCopyEngine
         deleteSourceIfMove = false;
         if (!File.Exists(job.DestinationPath))
             return job.DestinationPath;
+
+        if (policy is not null)
+        {
+            switch (policy.Rule)
+            {
+                case ConflictRule.Skip:
+                    skip = true;
+                    return job.DestinationPath;
+                case ConflictRule.Replace:
+                    return job.DestinationPath;
+                case ConflictRule.KeepBoth:
+                    return TransferPlanner.MakeKeepBothPath(job.DestinationPath);
+                case ConflictRule.SkipIdentical:
+                {
+                    var srcInfo = new FileInfo(job.SourcePath);
+                    var dstInfo = new FileInfo(job.DestinationPath);
+                    bool match = policy.VerifyWithSha256
+                        ? (srcInfo.Length == dstInfo.Length && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
+                        : TransferPlanner.IsLikelyIdentical(srcInfo.Length, srcInfo.LastWriteTimeUtc, dstInfo.Length, dstInfo.LastWriteTimeUtc);
+                    if (match)
+                    {
+                        skip = true;
+                        return job.DestinationPath;
+                    }
+                    return job.DestinationPath;
+                }
+                case ConflictRule.ReplaceIfNewer:
+                {
+                    var srcInfo = new FileInfo(job.SourcePath);
+                    var dstInfo = new FileInfo(job.DestinationPath);
+                    if (srcInfo.LastWriteTimeUtc - dstInfo.LastWriteTimeUtc > TransferPlanner.TimestampTolerance)
+                        return job.DestinationPath;
+                    skip = true;
+                    return job.DestinationPath;
+                }
+                case ConflictRule.ReplaceIfDifferentSize:
+                {
+                    var srcInfo = new FileInfo(job.SourcePath);
+                    var dstInfo = new FileInfo(job.DestinationPath);
+                    if (srcInfo.Length != dstInfo.Length)
+                        return job.DestinationPath;
+                    skip = true;
+                    return job.DestinationPath;
+                }
+                case ConflictRule.KeepOneUnique:
+                {
+                    var srcInfo = new FileInfo(job.SourcePath);
+                    var dstInfo = new FileInfo(job.DestinationPath);
+                    bool match = policy.VerifyWithSha256
+                        ? (srcInfo.Length == dstInfo.Length && TransferPlanner.VerifyFilesFull(job.SourcePath, job.DestinationPath))
+                        : TransferPlanner.IsLikelyIdentical(srcInfo.Length, srcInfo.LastWriteTimeUtc, dstInfo.Length, dstInfo.LastWriteTimeUtc);
+                    if (match)
+                    {
+                        skip = true;
+                        deleteSourceIfMove = true;
+                        return job.DestinationPath;
+                    }
+                    return TransferPlanner.MakeNumberedPath(job.DestinationPath);
+                }
+            }
+        }
 
         var choice = ConflictChoice.Replace;
         if (choices is not null && choices.TryGetValue(job.DestinationPath, out var c))
@@ -541,30 +642,49 @@ public sealed class FastCopyEngine
         List<string> dirs,
         List<TransferJob> jobs,
         List<ConflictItem> conflicts,
+        List<string> blockedReadDirs,
         ref long totalBytes,
         ref long replacedBytes)
     {
-        foreach (var entry in Directory.EnumerateFileSystemEntries(srcDir))
+        IEnumerable<string> entries;
+        try
+        {
+            entries = Directory.EnumerateFileSystemEntries(srcDir);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            blockedReadDirs.Add(srcDir);
+            return;
+        }
+
+        foreach (var entry in entries)
         {
             string name = Path.GetFileName(entry);
             string target = Path.Combine(dstDir, name);
             if (Directory.Exists(entry))
             {
                 dirs.Add(target);
-                ScanFolder(entry, target, kind, dstVol, dirs, jobs, conflicts, ref totalBytes, ref replacedBytes);
+                ScanFolder(entry, target, kind, dstVol, dirs, jobs, conflicts, blockedReadDirs, ref totalBytes, ref replacedBytes);
             }
             else if (File.Exists(entry))
             {
-                var fi = new FileInfo(entry);
-                bool sameVol = string.Equals(Path.GetPathRoot(entry), dstVol, StringComparison.OrdinalIgnoreCase);
-                if (File.Exists(target))
+                try
                 {
-                    var dfi = new FileInfo(target);
-                    conflicts.Add(new ConflictItem(entry, target, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
-                    replacedBytes += dfi.Length;
+                    var fi = new FileInfo(entry);
+                    bool sameVol = string.Equals(Path.GetPathRoot(entry), dstVol, StringComparison.OrdinalIgnoreCase);
+                    if (File.Exists(target))
+                    {
+                        var dfi = new FileInfo(target);
+                        conflicts.Add(new ConflictItem(entry, target, fi.Length, dfi.Length, fi.LastWriteTimeUtc, dfi.LastWriteTimeUtc));
+                        replacedBytes += dfi.Length;
+                    }
+                    jobs.Add(new TransferJob(entry, target, fi.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
+                    totalBytes += fi.Length;
                 }
-                jobs.Add(new TransferJob(entry, target, fi.Length, IsDirectory: false, SameVolumeMove: kind == TransferKind.Move && sameVol));
-                totalBytes += fi.Length;
+                catch (UnauthorizedAccessException)
+                {
+                    blockedReadDirs.Add(entry);
+                }
             }
         }
     }

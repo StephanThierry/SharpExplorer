@@ -49,6 +49,7 @@ public sealed partial class MainWindow : Window
     private readonly Dictionary<string, List<(string Name, string FullPath)>> _treeChildrenCache = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _treeLoadingPaths = new(StringComparer.OrdinalIgnoreCase);
     private readonly FastCopyEngine _copyEngine = new();
+    private readonly AdminWorkerClient _adminWorker = new();
     private readonly StaDispatcher? _staDispatcher = OperatingSystem.IsWindows() ? new StaDispatcher() : null;
     private readonly TabState _fallbackSecondaryTab = new() { Title = "Secondary" };
     private TabState _secondaryTab
@@ -99,6 +100,8 @@ public sealed partial class MainWindow : Window
     private (List<string> Paths, bool IsCut)? _clipboard;
 
     private CancellationTokenSource? _listCts;
+    private CancellationTokenSource? _bgTabRestoreCts;
+    private bool _bgTabRestorePending;
     private CancellationTokenSource? _searchCts;
     private bool _recursiveSearchActive;
     private CancellationTokenSource? _suggestCts;
@@ -394,6 +397,19 @@ public sealed partial class MainWindow : Window
                         _tabs[^1].ViewMode = (ViewMode)settings.SavedTabViewModes[ti];
                     if (ti < settings.SavedTabThumbSizes.Count && Enum.IsDefined(typeof(ThumbnailSize), (byte)settings.SavedTabThumbSizes[ti]))
                         _tabs[^1].GridThumbnailSize = (ThumbnailSize)settings.SavedTabThumbSizes[ti];
+                    bool dualOpen = ti < settings.SavedTabDualPanes.Count && settings.SavedTabDualPanes[ti];
+                    string secPath = ti < settings.SavedTabSecondaryPaths.Count ? settings.SavedTabSecondaryPaths[ti] : "";
+                    _tabs[^1].DualPaneOpen = dualOpen;
+                    if (!string.IsNullOrWhiteSpace(secPath))
+                    {
+                        _tabs[^1].SecondaryTab = new TabState
+                        {
+                            Title = Path.GetFileName(secPath.TrimEnd('\\', '/')) is { Length: > 0 } sn ? sn : secPath,
+                            Path = secPath,
+                            ViewMode = _tabs[^1].ViewMode,
+                            GridThumbnailSize = _tabs[^1].GridThumbnailSize,
+                        };
+                    }
                 }
                 _activeTabIndex = Math.Clamp(settings.SavedActiveTabIndex, 0, _tabs.Count - 1);
                 var active = _tabs[_activeTabIndex];
@@ -403,9 +419,14 @@ public sealed partial class MainWindow : Window
                 SecondaryCanvas.GridThumbnailSize = active.GridThumbnailSize;
                 if (!string.IsNullOrEmpty(active.Filter.Query))
                     FilterBox.Text = active.Filter.Query;
+                ApplyDualPaneLayout();
                 UpdateViewButtonsState();
                 RenderTabs();
+                _lastBoundTab = active;
+                _bgTabRestorePending = _tabs.Count > 1;
                 _ = NavigateToAsync(active.Path, pushHistory: false);
+                if (active.DualPaneOpen && active.SecondaryTab is { Path.Length: > 0 } activeSec)
+                    _ = LoadSecondaryAsync(activeSec.Path);
             }
         }
         else
@@ -541,6 +562,20 @@ public sealed partial class MainWindow : Window
         };
         RunSelectedQueueButton.Click += (_, _) => RunSelectedQueuedOperations();
         CancelSelectedQueueButton.Click += (_, _) => CancelSelectedQueuedOperations();
+        if (OperatingSystem.IsWindows())
+        {
+            AdminWorkerBar.IsVisible = true;
+            _adminWorker.StateChanged += _ => Dispatcher.UIThread.Post(UpdateAdminWorkerUi);
+            AdminWorkerToggleButton.Click += async (_, _) =>
+            {
+                if (_adminWorker.State is AdminWorkerState.Running or AdminWorkerState.Starting)
+                    await _adminWorker.DisableAsync();
+                else
+                    await _adminWorker.EnableAsync();
+                UpdateAdminWorkerUi();
+            };
+            UpdateAdminWorkerUi();
+        }
         BackButton.Click += (_, _) => GoBack();
         ForwardButton.Click += (_, _) => GoForward();
         UpButton.Click += (_, _) => GoUp();
@@ -650,6 +685,9 @@ public sealed partial class MainWindow : Window
             _durationCts = null;
             _videoPreview.Dispose();
             StopDriveMonitoring();
+            _bgTabRestoreCts?.Cancel();
+            _bgTabRestoreCts?.Dispose();
+            _bgTabRestoreCts = null;
             StopIntegratedSizeScan();
             StopSecondaryIntegratedSizeScan();
             _trayIcon?.Dispose();
@@ -808,6 +846,8 @@ public sealed partial class MainWindow : Window
         _settings.SavedTabFilters = nonEmptyTabs.Select(t => t.Filter.Query ?? "").ToList();
         _settings.SavedTabViewModes = nonEmptyTabs.Select(t => (int)t.ViewMode).ToList();
         _settings.SavedTabThumbSizes = nonEmptyTabs.Select(t => (int)t.GridThumbnailSize).ToList();
+        _settings.SavedTabDualPanes = nonEmptyTabs.Select(t => t.DualPaneOpen).ToList();
+        _settings.SavedTabSecondaryPaths = nonEmptyTabs.Select(t => t.SecondaryTab?.Path ?? "").ToList();
         _settings.SavedActiveTabIndex = Math.Clamp(_activeTabIndex, 0, Math.Max(0, _settings.SavedTabs.Count - 1));
         _settings.AddressHistory = _history
             .OrderByDescending(h => h.LastVisitedMs)
@@ -849,6 +889,8 @@ public sealed partial class MainWindow : Window
         {
             SaveSessionTabsToSettings();
             SaveQueueStateToDisk();
+            if (OperatingSystem.IsWindows() && _adminWorker.State != AdminWorkerState.Disabled)
+                _ = _adminWorker.DisableAsync(waitForCurrent: false);
             return;
         }
 
@@ -1031,6 +1073,75 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void UpdateAdminWorkerUi()
+    {
+        if (!OperatingSystem.IsWindows()) return;
+        switch (_adminWorker.State)
+        {
+            case AdminWorkerState.Running:
+                AdminWorkerDot.Fill = new SolidColorBrush(Color.Parse("#16A34A"));
+                AdminWorkerStatusText.Text = "Admin worker: Active";
+                AdminWorkerToggleButton.Content = "Disable";
+                AdminWorkerToggleButton.IsEnabled = true;
+                break;
+            case AdminWorkerState.Starting:
+                AdminWorkerDot.Fill = new SolidColorBrush(Color.Parse("#D97706"));
+                AdminWorkerStatusText.Text = "Admin worker: Starting…";
+                AdminWorkerToggleButton.Content = "Stop";
+                AdminWorkerToggleButton.IsEnabled = false;
+                break;
+            case AdminWorkerState.Stopping:
+                AdminWorkerDot.Fill = new SolidColorBrush(Color.Parse("#D97706"));
+                AdminWorkerStatusText.Text = "Admin worker: Stopping…";
+                AdminWorkerToggleButton.Content = "Stopping";
+                AdminWorkerToggleButton.IsEnabled = false;
+                break;
+            case AdminWorkerState.Error:
+                AdminWorkerDot.Fill = new SolidColorBrush(Color.Parse("#DC2626"));
+                AdminWorkerStatusText.Text = $"Admin worker: Error";
+                AdminWorkerToggleButton.Content = "Retry";
+                AdminWorkerToggleButton.IsEnabled = true;
+                ToolTip.SetTip(AdminWorkerBar, _adminWorker.LastError);
+                break;
+            default:
+                AdminWorkerDot.Fill = new SolidColorBrush(Color.Parse("#6B7280"));
+                AdminWorkerStatusText.Text = "Admin worker: Off";
+                AdminWorkerToggleButton.Content = "Enable";
+                AdminWorkerToggleButton.IsEnabled = true;
+                ToolTip.SetTip(AdminWorkerBar, "Start an elevated helper process for actions that require Administrator privileges");
+                break;
+        }
+    }
+
+    private async Task<bool> EnsureAdminWorkerAsync(string reason, TrackedOperation? tracked = null)
+    {
+        if (!OperatingSystem.IsWindows() || AdminAccessProbe.IsProcessElevated())
+            return false;
+
+        if (_adminWorker.IsRunning)
+            return true;
+
+        bool approve = await Dispatcher.UIThread.InvokeAsync(() =>
+            AppDialogs.ShowConfirmAsync(
+                this,
+                "Admin access required",
+                $"{reason}\n\nEnable the Admin worker for this session and continue?",
+                confirmLabel: "Enable Admin worker"));
+
+        if (!approve)
+        {
+            tracked?.AddLog("Admin worker prompt declined by user.");
+            return false;
+        }
+
+        tracked?.AddLog("Starting Admin worker (awaiting UAC)…");
+        bool started = await _adminWorker.EnableAsync();
+        await Dispatcher.UIThread.InvokeAsync(UpdateAdminWorkerUi);
+        if (!started)
+            tracked?.AddLog($"Admin worker not started: {_adminWorker.LastError ?? "cancelled"}");
+        return started;
+    }
+
     private void StartDeleteWorker(
         TrackedOperation tracked,
         string[] paths,
@@ -1042,10 +1153,34 @@ public sealed partial class MainWindow : Window
         Action myCancel = () => { try { cts.Cancel(); } catch { } };
         tracked.CancelCallback = myCancel;
 
-        _ = Task.Run(() =>
+        _ = Task.Run(async () =>
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
             tracked.AddLog($"Delete worker started (mode={(useRecycle ? "Recycle" : "Permanent")}, paths={paths.Length})");
+
+            // Early pre-flight check for permanent deletes so the user is prompted before scanning/deleting
+            if (!useRecycle && OperatingSystem.IsWindows() && AdminAccessProbe.RequiresElevationForDelete(paths, out var deleteReason))
+            {
+                tracked.AddLog($"Pre-flight detected Admin requirement: {deleteReason}");
+                if (await EnsureAdminWorkerAsync(deleteReason ?? "This delete requires Administrator privileges.", tracked))
+                {
+                    await RunDeleteOnAdminWorkerAsync(tracked, paths, myCancel, cts.Token, tab, isSecondary);
+                    return;
+                }
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(tracked.CancelCallback, myCancel) && tracked.Phase == OpPhase.Running)
+                    {
+                        tracked.RequiresElevation = true;
+                        _queue.Complete(tracked.Id, succeeded: false, error: "Requires Admin — enable Admin worker in Task list.");
+                        SaveQueueStateToDisk();
+                    }
+                    UpdateStatusBar();
+                    if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+                });
+                return;
+            }
+
             try
             {
                 tracked.CurrentItem = "Scanning files…";
@@ -1076,12 +1211,28 @@ public sealed partial class MainWindow : Window
                 res = useRecycle && OperatingSystem.IsWindows()
                     ? FastDeleteEngine.RecycleToBin(targetPaths)
                     : FastDeleteEngine.DeletePermanentlyParallel(targetPaths);
-                tracked.AddLog($"Delete finished in {sw.ElapsedMilliseconds}ms (succeeded={res.Succeeded}, failed={res.FailedItems.Count})");
+                tracked.AddLog($"Delete finished in {sw.ElapsedMilliseconds}ms (succeeded={res.Succeeded}, failed={res.FailedItems.Count}, fallback={res.FallbackForShell.Count})");
             }
             catch (Exception ex)
             {
                 tracked.AddLog($"Delete exception: {ex.Message}");
                 res = new DeleteExecutionResult(false, 0, [ex.Message], []);
+            }
+
+            if (!useRecycle && OperatingSystem.IsWindows() && res.FallbackForShell.Count > 0 && !cts.IsCancellationRequested)
+            {
+                string reason = $"{res.FallbackForShell.Count} item(s) could not be deleted without Administrator privileges.";
+                if (await EnsureAdminWorkerAsync(reason, tracked))
+                {
+                    await RunDeleteOnAdminWorkerAsync(tracked, res.FallbackForShell.ToArray(), myCancel, cts.Token, tab, isSecondary);
+                    return;
+                }
+                res = new DeleteExecutionResult(
+                    Succeeded: false,
+                    DeletedCount: res.DeletedCount,
+                    FailedItems: [.. res.FailedItems, .. res.FallbackForShell.Select(p => $"{p}: Requires Admin privileges.")],
+                    FallbackForShell: res.FallbackForShell);
+                tracked.RequiresElevation = true;
             }
 
             Dispatcher.UIThread.Post(() =>
@@ -1104,6 +1255,54 @@ public sealed partial class MainWindow : Window
                 }
             });
         }, cts.Token);
+    }
+
+    private async Task RunDeleteOnAdminWorkerAsync(
+        TrackedOperation tracked,
+        string[] paths,
+        Action myCancel,
+        CancellationToken ct,
+        TabState? tab,
+        bool isSecondary)
+    {
+        tracked.IsElevated = true;
+        tracked.CurrentItem = "Deleting (Admin)…";
+        var cmd = new AdminWorkerCommand
+        {
+            Type = AdminWorkerCommand.TypeDeletePermanent,
+            OpId = tracked.Id,
+            Sources = [.. paths],
+        };
+        var ev = await _adminWorker.RunJobAsync(cmd, new AdminJobCallbacks(
+            OnLog: msg => tracked.AddLog(msg),
+            OnStats: null,
+            OnProgress: null,
+            OnCompleted: null), ct);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(tracked.CancelCallback, myCancel) && tracked.Phase == OpPhase.Running)
+            {
+                if (ev.Cancelled)
+                    _queue.Cancel(tracked.Id);
+                else
+                {
+                    tracked.FailedItems = ev.FailedItems;
+                    _queue.Complete(tracked.Id, ev.Succeeded, ev.ErrorMessage);
+                }
+                SaveQueueStateToDisk();
+            }
+            InvalidateSizeCacheForPaths(paths);
+            UpdateStatusBar();
+            if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+            if (tab is not null)
+                _ = RefreshPaneAsync(tab, isSecondary);
+            else
+            {
+                _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+                if (_dualPaneOpen) _ = LoadSecondaryAsync(_secondaryTab.Path);
+            }
+        });
     }
 
     private static (int Files, long Bytes, int ReadOnly) ScanDeleteStats(IReadOnlyList<string> paths)
@@ -2299,6 +2498,8 @@ public sealed partial class MainWindow : Window
                 {
                     op.Paused = !op.Paused;
                     if (op.Paused) op.BytesPerSecond = 0;
+                    if (op.IsElevated && OperatingSystem.IsWindows())
+                        _ = _adminWorker.SetPausedAsync(op.Id, op.Paused);
                     RenderStatusCenter();
                     UpdateStatusBar();
                 };
@@ -2698,6 +2899,54 @@ public sealed partial class MainWindow : Window
                         }
                     }
                 });
+            }
+
+            if (OperatingSystem.IsWindows() && !isRunning && !isQueued && op.RequiresElevation)
+            {
+                var adminRetryBtn = new Button
+                {
+                    Content = _adminWorker.IsRunning ? "Retry with Admin" : "Enable Admin & Retry",
+                    FontSize = 10.5,
+                    Padding = new Thickness(8, 3),
+                    CornerRadius = new CornerRadius(4),
+                    HorizontalAlignment = HorizontalAlignment.Left,
+                    Margin = new Thickness(0, 2, 0, 0)
+                };
+                var retryOp = op;
+                adminRetryBtn.Click += async (_, _) =>
+                {
+                    adminRetryBtn.IsEnabled = false;
+                    bool ok = _adminWorker.IsRunning || await _adminWorker.EnableAsync();
+                    UpdateAdminWorkerUi();
+                    if (!ok)
+                    {
+                        adminRetryBtn.IsEnabled = true;
+                        return;
+                    }
+                    _queue.Remove(retryOp.Id);
+                    if (retryOp.Kind is OpKind.Copy or OpKind.Move && !string.IsNullOrEmpty(retryOp.DestinationDirectory))
+                    {
+                        EnqueueTransferInternal(
+                            retryOp.Kind == OpKind.Copy ? TransferKind.Copy : TransferKind.Move,
+                            [.. retryOp.Sources],
+                            retryOp.DestinationDirectory,
+                            retryOp.MergeSourceFolder,
+                            startPaused: false);
+                    }
+                    else if (retryOp.Kind == OpKind.Delete)
+                    {
+                        EnqueueDeleteInternal(
+                            [.. retryOp.Sources],
+                            permanent: retryOp.IsPermanentDelete,
+                            targetCanvas: null,
+                            tab: null,
+                            isSecondary: false,
+                            startPaused: false);
+                    }
+                    RenderStatusCenter();
+                    UpdateStatusBar();
+                };
+                cardBody.Children.Add(adminRetryBtn);
             }
 
             _statusCardRefs[opId] = (phaseBlock, fileBlock, progressBar, fileProgressBar);
@@ -3440,19 +3689,55 @@ public sealed partial class MainWindow : Window
             var workerSw = System.Diagnostics.Stopwatch.StartNew();
             tracked.AddLog($"Transfer worker started (kind={kind}, sources={sourceSnapshot.Length}, dest={destDir}, mergeSource={removeEmptySourceAfter ?? "-"})");
 
+            // Early pre-flight check so the user is prompted for Admin before any heavy scan
+            if (OperatingSystem.IsWindows() && AdminAccessProbe.RequiresElevationForTransfer(kind, sourceSnapshot, destDir, out var probeReason))
+            {
+                tracked.AddLog($"Pre-flight detected Admin requirement: {probeReason}");
+                if (await EnsureAdminWorkerAsync(probeReason ?? "This transfer requires Administrator privileges.", tracked))
+                {
+                    await RunTransferOnAdminWorkerAsync(tracked, kind, sourceSnapshot, destDir, copyVerify, copyDiskKinds, stripWslZone, journalDir, null, removeEmptySourceAfter, myCancel, cts.Token);
+                    return;
+                }
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(tracked.CancelCallback, myCancel) && tracked.Phase == OpPhase.Running)
+                    {
+                        tracked.RequiresElevation = true;
+                        _queue.Complete(tracked.Id, succeeded: false, error: "Requires Admin — enable Admin worker in Task list.");
+                        SaveQueueStateToDisk();
+                    }
+                    UpdateStatusBar();
+                    if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+                });
+                return;
+            }
+
             TransferPlan? plan = null;
             string? fatal = null;
+            var blockedReadDirs = new List<string>();
             try
             {
                 tracked.CurrentItem = "Scanning files…";
                 tracked.AddLog("Phase: BuildPlan started");
-                plan = _copyEngine.BuildPlan(kind, sourceSnapshot, destDir, out fatal);
-                tracked.AddLog($"Phase: BuildPlan finished in {workerSw.ElapsedMilliseconds}ms (dirs={plan.DirectoriesToCreate.Count}, jobs={plan.Jobs.Count}, conflicts={plan.Conflicts.Count}, bytes={plan.TotalBytes}, fatal={fatal ?? "none"})");
+                plan = _copyEngine.BuildPlan(kind, sourceSnapshot, destDir, out fatal, out blockedReadDirs);
+                tracked.AddLog($"Phase: BuildPlan finished in {workerSw.ElapsedMilliseconds}ms (dirs={plan.DirectoriesToCreate.Count}, jobs={plan.Jobs.Count}, conflicts={plan.Conflicts.Count}, bytes={plan.TotalBytes}, blockedRead={blockedReadDirs.Count}, fatal={fatal ?? "none"})");
             }
             catch (Exception ex)
             {
                 fatal = ex.Message;
                 tracked.AddLog($"Phase: BuildPlan exception after {workerSw.ElapsedMilliseconds}ms: {ex.Message}");
+            }
+
+            if (fatal is null && blockedReadDirs.Count > 0 && OperatingSystem.IsWindows() && !cts.IsCancellationRequested)
+            {
+                string reason = $"{blockedReadDirs.Count} folder(s) could not be read without Administrator privileges (e.g. '{blockedReadDirs[0]}').";
+                if (await EnsureAdminWorkerAsync(reason, tracked))
+                {
+                    await RunTransferOnAdminWorkerAsync(tracked, kind, sourceSnapshot, destDir, copyVerify, copyDiskKinds, stripWslZone, journalDir, null, removeEmptySourceAfter, myCancel, cts.Token);
+                    return;
+                }
+                tracked.RequiresElevation = true;
+                fatal = "Requires Admin — enable Admin worker in Task list.";
             }
 
             if (cts.IsCancellationRequested || !ReferenceEquals(tracked.CancelCallback, myCancel))
@@ -3484,14 +3769,15 @@ public sealed partial class MainWindow : Window
                 return;
             }
 
-            Dictionary<string, ConflictChoice>? choices = null;
+            ConflictResolutionPolicy? conflictPolicy = null;
             if (plan.Conflicts.Count > 0)
             {
-                tracked.CurrentItem = $"Waiting for conflict resolution ({plan.Conflicts.Count})…";
-                tracked.AddLog($"Waiting for conflict dialog ({plan.Conflicts.Count} conflict(s))");
-                var (proceed, selected) = await Dispatcher.UIThread.InvokeAsync(
-                    () => AppDialogs.ShowConflictDialogAsync(this, plan.Conflicts));
-                tracked.AddLog($"Conflict dialog returned (proceed={proceed})");
+                var summary = TransferPlanner.SummarizeConflicts(plan.Conflicts);
+                tracked.CurrentItem = $"Waiting for conflict resolution ({summary.TotalCount:N0})…";
+                tracked.AddLog($"Waiting for conflict dialog ({summary.TotalCount:N0} conflict(s))");
+                var (proceed, selectedPolicy) = await Dispatcher.UIThread.InvokeAsync(
+                    () => AppDialogs.ShowConflictDialogAsync(this, summary));
+                tracked.AddLog($"Conflict dialog returned (proceed={proceed}, rule={selectedPolicy.Rule}, sha256={selectedPolicy.VerifyWithSha256})");
 
                 if (!proceed || cts.IsCancellationRequested || !ReferenceEquals(tracked.CancelCallback, myCancel))
                 {
@@ -3508,7 +3794,7 @@ public sealed partial class MainWindow : Window
                     });
                     return;
                 }
-                choices = selected;
+                conflictPolicy = selectedPolicy;
             }
 
             tracked.BytesTotal = plan.TotalBytes;
@@ -3532,7 +3818,7 @@ public sealed partial class MainWindow : Window
                 res = _copyEngine.Execute(
                     plan,
                     new CopyExecutionOptions(kind, copyVerify, detectedDisk, StripWslZoneIdentifier: stripWslZone, JournalDirectory: journalDir, ReadOnlyMode: () => tracked.ReadOnlyMode),
-                    choices,
+                    null,
                     null,
                     () => tracked.Paused,
                     prog =>
@@ -3571,7 +3857,8 @@ public sealed partial class MainWindow : Window
                         }
                     },
                     cts.Token,
-                    msg => tracked.AddLog(msg));
+                    msg => tracked.AddLog(msg),
+                    conflictPolicy);
 
                 if (res.Succeeded && removeEmptySourceAfter is not null && Directory.Exists(removeEmptySourceAfter) && !Directory.EnumerateFileSystemEntries(removeEmptySourceAfter).Any())
                 {
@@ -3588,6 +3875,17 @@ public sealed partial class MainWindow : Window
             {
                 tracked.AddLog($"Transfer exception after {workerSw.ElapsedMilliseconds}ms: {ex.Message}");
                 res = new CopyExecutionResult(false, false, 0, [ex.Message], [], [], ex.Message);
+            }
+
+            if (OperatingSystem.IsWindows() && !res.Cancelled && (res.RequiresElevation || res.BlockedWholeSourcesForShell.Count > 0) && !cts.IsCancellationRequested)
+            {
+                string reason = res.ErrorMessage ?? "One or more items require Administrator privileges.";
+                if (await EnsureAdminWorkerAsync(reason, tracked))
+                {
+                    await RunTransferOnAdminWorkerAsync(tracked, kind, sourceSnapshot, destDir, copyVerify, copyDiskKinds, stripWslZone, journalDir, conflictPolicy, removeEmptySourceAfter, myCancel, cts.Token);
+                    return;
+                }
+                tracked.RequiresElevation = true;
             }
 
             Dispatcher.UIThread.Post(() =>
@@ -3615,6 +3913,134 @@ public sealed partial class MainWindow : Window
                 if (_dualPaneOpen) _ = LoadSecondaryAsync(_secondaryTab.Path);
             });
         }, cts.Token);
+    }
+
+    private async Task RunTransferOnAdminWorkerAsync(
+        TrackedOperation tracked,
+        TransferKind kind,
+        string[] sourceSnapshot,
+        string destDir,
+        CopyVerifyMode copyVerify,
+        Dictionary<string, string> copyDiskKinds,
+        bool stripWslZone,
+        string? journalDir,
+        ConflictResolutionPolicy? conflictPolicy,
+        string? removeEmptySourceAfter,
+        Action myCancel,
+        CancellationToken ct)
+    {
+        tracked.IsElevated = true;
+        tracked.CurrentItem = "Running with Admin…";
+        long speedSampleTick = 0;
+        long speedSampleBytes = 0;
+
+        var detectedDisk = OperatingSystem.IsWindows()
+            ? Win32DriveProvider.DetectDiskKind(destDir, copyDiskKinds)
+            : DiskKind.Unknown;
+
+        var cmd = new AdminWorkerCommand
+        {
+            Type = AdminWorkerCommand.TypeCopyOrMove,
+            OpId = tracked.Id,
+            Kind = kind,
+            Sources = [.. sourceSnapshot],
+            DestinationDirectory = destDir,
+            Verify = copyVerify,
+            TargetDisk = detectedDisk,
+            StripWslZoneIdentifier = stripWslZone,
+            JournalDirectory = journalDir,
+            ReadOnlyMode = tracked.ReadOnlyMode,
+            ConflictRule = conflictPolicy?.Rule,
+            VerifyConflictsWithSha256 = conflictPolicy?.VerifyWithSha256 ?? false,
+            RemoveEmptySourceAfter = removeEmptySourceAfter,
+        };
+
+        var ev = await _adminWorker.RunJobAsync(cmd, new AdminJobCallbacks(
+            OnLog: msg => tracked.AddLog(msg),
+            OnStats: (bytesTotal, filesTotal, currentItem) =>
+            {
+                tracked.BytesTotal = bytesTotal;
+                tracked.FileCount = filesTotal;
+                tracked.StatsScanned = true;
+                tracked.CurrentItem = currentItem;
+            },
+            OnProgress: prog =>
+            {
+                if (!ReferenceEquals(tracked.CancelCallback, myCancel)) return;
+                long now = Environment.TickCount64;
+                if (speedSampleTick == 0)
+                {
+                    speedSampleTick = now;
+                    speedSampleBytes = prog.BytesDone;
+                }
+                else if (now - speedSampleTick >= 250)
+                {
+                    double dtSec = (now - speedSampleTick) / 1000.0;
+                    double inst = Math.Max(0, (prog.BytesDone - speedSampleBytes) / dtSec);
+                    tracked.BytesPerSecond = tracked.Paused
+                        ? 0
+                        : (tracked.BytesPerSecond <= 1 ? inst : tracked.BytesPerSecond * 0.65 + inst * 0.35);
+                    speedSampleTick = now;
+                    speedSampleBytes = prog.BytesDone;
+                }
+
+                tracked.BytesDone = prog.BytesDone;
+                tracked.BytesTotal = prog.BytesTotal;
+                if (!string.IsNullOrEmpty(prog.CurrentItem))
+                    tracked.CurrentItem = prog.CurrentItem;
+                tracked.CurrentFileBytesDone = prog.CurrentFileBytesDone;
+                tracked.CurrentFileBytesTotal = prog.CurrentFileBytesTotal;
+                tracked.CurrentFileElapsedMs = prog.CurrentFileElapsedMs;
+            },
+            OnCompleted: null,
+            OnNeedsConflicts: async s =>
+            {
+                tracked.CurrentItem = $"Waiting for conflict resolution ({s.TotalCount:N0})…";
+                tracked.AddLog($"Admin worker waiting for conflict dialog ({s.TotalCount:N0} conflict(s))");
+                var summary = new ConflictSummary(
+                    s.TotalCount,
+                    s.IdenticalCount,
+                    s.SourceNewerCount,
+                    s.SourceOlderCount,
+                    s.DifferentSizeCount,
+                    s.SingleFileName,
+                    s.SingleSourceSize,
+                    s.SingleDestinationSize,
+                    s.SingleSourceModifiedUtcTicks.HasValue ? new DateTimeOffset(s.SingleSourceModifiedUtcTicks.Value, TimeSpan.Zero) : null,
+                    s.SingleDestinationModifiedUtcTicks.HasValue ? new DateTimeOffset(s.SingleDestinationModifiedUtcTicks.Value, TimeSpan.Zero) : null);
+                var (proceed, selectedPolicy) = await Dispatcher.UIThread.InvokeAsync(
+                    () => AppDialogs.ShowConflictDialogAsync(this, summary));
+                tracked.AddLog($"Conflict dialog returned (proceed={proceed}, rule={selectedPolicy.Rule}, sha256={selectedPolicy.VerifyWithSha256})");
+                return (proceed, selectedPolicy);
+            }), ct);
+
+        Dispatcher.UIThread.Post(() =>
+        {
+            if (ReferenceEquals(tracked.CancelCallback, myCancel) && tracked.Phase == OpPhase.Running)
+            {
+                if (ev.Succeeded)
+                {
+                    var pairs = ev.CompletedPairs.Select(p => (p.From, p.To)).ToList();
+                    _undo.Push(new UndoRecord(tracked.Id, UndoActionKind.Transferred, $"{kind} {tracked.Title}", pairs, removeEmptySourceAfter is null ? [] : [removeEmptySourceAfter]));
+                }
+                if (ev.Cancelled)
+                    _queue.Cancel(tracked.Id);
+                else
+                {
+                    tracked.FailedItems = ev.FailedItems;
+                    _queue.Complete(tracked.Id, ev.Succeeded, ev.ErrorMessage);
+                }
+                SaveQueueStateToDisk();
+            }
+            InvalidateSizeCacheForPaths(sourceSnapshot);
+            InvalidateSizeCacheForPath(destDir);
+            if (removeEmptySourceAfter is not null)
+                InvalidateSizeCacheForPath(removeEmptySourceAfter);
+            UpdateStatusBar();
+            if (StatusCenterPanel.IsVisible) RenderStatusCenter();
+            _ = NavigateToAsync(ActiveTab.Path, pushHistory: false);
+            if (_dualPaneOpen) _ = LoadSecondaryAsync(_secondaryTab.Path);
+        });
     }
 
     private void EnqueueTransferInternal(
@@ -6030,6 +6456,7 @@ public sealed partial class MainWindow : Window
         {
             _listCts?.Cancel();
             _listCts = null;
+            _lastBoundTab!.IsLoading = false;
         }
         _lastBoundTab = tab;
         SetAddressTextProgrammatically(tab.Path);
@@ -6246,6 +6673,183 @@ public sealed partial class MainWindow : Window
         _thumbnails.SetBackgroundWarmBuckets(buckets, IsTransferTargetingPath);
     }
 
+    private void ScheduleBackgroundTabRestore()
+    {
+        if (_demoMode || !_bgTabRestorePending || _bgTabRestoreCts is not null || _tabs.Count <= 1)
+            return;
+
+        bool hasUnloaded = false;
+        var active = ActiveTab;
+        for (int i = 0; i < _tabs.Count; i++)
+        {
+            var t = _tabs[i];
+            if (!ReferenceEquals(t, active) && !t.HasLoaded && !t.IsLoading && !string.IsNullOrWhiteSpace(t.Path))
+            {
+                hasUnloaded = true;
+                break;
+            }
+        }
+        if (!hasUnloaded)
+        {
+            _bgTabRestorePending = false;
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _bgTabRestoreCts = cts;
+        var ct = cts.Token;
+
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                // Let the active tab's initial render/layout settle first.
+                await Task.Delay(300, ct).ConfigureAwait(false);
+
+                while (!ct.IsCancellationRequested)
+                {
+                    // Always yield while the active tab is actively loading.
+                    bool activeBusy = await Dispatcher.UIThread.InvokeAsync(() =>
+                        _tabs.Count > 0 && ActiveTab.IsLoading).GetTask().ConfigureAwait(false);
+                    if (activeBusy)
+                    {
+                        await Task.Delay(150, ct).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    // Pick the next unloaded inactive tab on the UI thread.
+                    var next = await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        if (_tabs.Count <= 1) return ((TabState Tab, string TargetPath, string Normalized)?)null;
+                        var curActive = ActiveTab;
+                        for (int i = 0; i < _tabs.Count; i++)
+                        {
+                            var t = _tabs[i];
+                            if (ReferenceEquals(t, curActive) || t.HasLoaded || t.IsLoading || string.IsNullOrWhiteSpace(t.Path))
+                                continue;
+                            string target = t.Path;
+                            string norm = AddressBarEngine.NormalizePath(target);
+                            t.IsLoading = true;
+                            t.ErrorMessage = null;
+                            return (t, target, norm);
+                        }
+                        return null;
+                    }).GetTask().ConfigureAwait(false);
+
+                    if (next is null)
+                        break;
+
+                    var (tab, targetPath, normalized) = next.Value;
+                    var batches = new List<DirectoryEntryData>();
+                    var res = await _platform.FileEnumerator.EnumerateDirectoryAsync(normalized, batch =>
+                    {
+                        lock (batches) batches.AddRange(batch);
+                    }, ct).ConfigureAwait(false);
+
+                    await Dispatcher.UIThread.InvokeAsync(() =>
+                    {
+                        bool stillMatches = _tabs.Contains(tab)
+                            && string.Equals(tab.Path, targetPath, StringComparison.OrdinalIgnoreCase)
+                            && !tab.HasLoaded;
+
+                        if (ct.IsCancellationRequested)
+                        {
+                            if (stillMatches)
+                                tab.IsLoading = false;
+                            return;
+                        }
+
+                        if (!stillMatches)
+                            return;
+
+                        tab.IsLoading = false;
+                        tab.HasLoaded = true;
+                        bool isNowActive = ReferenceEquals(tab, ActiveTab);
+
+                        if (!res.Succeeded)
+                        {
+                            tab.ErrorMessage = res.ErrorMessage ?? "Failed to open folder.";
+                            if (isNowActive)
+                            {
+                                Canvas.IsLoading = false;
+                                Canvas.ErrorMessage = tab.ErrorMessage;
+                                StatusMessage.Text = tab.ErrorMessage;
+                                Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
+                            }
+                            if (res.TimedOut)
+                                MarkDriveOfflineForPath(normalized);
+                            return;
+                        }
+
+                        tab.ErrorMessage = null;
+                        NotifyDrivePathAccessible(normalized);
+                        tab.Catalog.Clear();
+                        foreach (var e in batches)
+                            tab.Catalog.Add(e.Name, e.Flags, e.Size, e.ModifiedUtcTicks, e.CreatedUtcTicks, e.Sync);
+                        tab.Catalog.Sort(tab.SortSpec);
+                        tab.Catalog.ApplyFilter(tab.Filter, recompile: true);
+
+                        if (isNowActive)
+                        {
+                            Canvas.IsLoading = false;
+                            Canvas.ErrorMessage = null;
+                            StatusMessage.Text = "";
+                            Canvas.Bind(tab.Catalog, tab.SortSpec, _queue.GetPendingMarkersForFolder(normalized));
+                            AttachWatcher(normalized);
+                            UpdateStatusBar();
+                            UpdateToolbarIcons();
+                            if (_previewPaneOpen) UpdatePreviewPane();
+                            StartIntegratedSizeScan(normalized);
+                            ScheduleVideoFourFrameQueue();
+                            StartExtraColumnMetadataScan(tab, Canvas);
+                            if (!_demoMode)
+                            {
+                                _lastGitRefreshTick = Environment.TickCount64;
+                                _ = RefreshGitBadgesAsync(normalized);
+                            }
+                        }
+                        else
+                        {
+                            ScheduleInactiveTabThumbWarm();
+                        }
+                    }).GetTask().ConfigureAwait(false);
+
+                    await Task.Delay(100, ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException)
+            {
+            }
+            finally
+            {
+                Dispatcher.UIThread.Post(() =>
+                {
+                    if (ReferenceEquals(_bgTabRestoreCts, cts))
+                    {
+                        _bgTabRestoreCts = null;
+                        cts.Dispose();
+                    }
+                    bool anyLeft = false;
+                    if (_tabs.Count > 1)
+                    {
+                        var curActive = ActiveTab;
+                        for (int i = 0; i < _tabs.Count; i++)
+                        {
+                            var t = _tabs[i];
+                            if (!ReferenceEquals(t, curActive) && !t.HasLoaded && !t.IsLoading && !string.IsNullOrWhiteSpace(t.Path))
+                            {
+                                anyLeft = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!anyLeft)
+                        _bgTabRestorePending = false;
+                });
+            }
+        }, ct);
+    }
+
     private bool ShouldAnimateNavigation()
     {
         if (_demoMode || _settings.NavAnimation == NavAnimMode.Off)
@@ -6355,8 +6959,8 @@ public sealed partial class MainWindow : Window
         string normalized = AddressBarEngine.NormalizePath(path);
 
         var tab = ActiveTab;
-        tab.HasLoaded = true;
-        bool isSameDirectory = !string.IsNullOrEmpty(tab.Path)
+        bool isSameDirectory = tab.HasLoaded
+            && !string.IsNullOrEmpty(tab.Path)
             && string.Equals(tab.Path, normalized, StringComparison.OrdinalIgnoreCase);
         double savedScroll = isSameDirectory ? Canvas.ScrollOffset : 0;
         string? savedSelectedName = isSameDirectory ? Canvas.GetSelectedName() : null;
@@ -6396,6 +7000,7 @@ public sealed partial class MainWindow : Window
         tab.ErrorMessage = null;
         if (!isSameDirectory)
         {
+            tab.HasLoaded = false;
             tab.Catalog.Clear();
             Canvas.ScrollOffset = 0;
             Canvas.IsLoading = true;
@@ -6417,6 +7022,7 @@ public sealed partial class MainWindow : Window
             if (ct.IsCancellationRequested) return;
 
             tab.IsLoading = false;
+            tab.HasLoaded = true;
             bool isStillActive = ReferenceEquals(tab, ActiveTab) && string.Equals(tab.Path, normalized, StringComparison.OrdinalIgnoreCase);
             if (isStillActive)
                 Canvas.IsLoading = false;
@@ -6502,6 +7108,7 @@ public sealed partial class MainWindow : Window
             if (_settings.SidebarFolderTree) RenderDrives();
             StartIntegratedSizeScan(normalized);
             ScheduleInactiveTabThumbWarm();
+            ScheduleBackgroundTabRestore();
             ScheduleVideoFourFrameQueue();
             StartExtraColumnMetadataScan(tab, Canvas);
             if (!_demoMode)

@@ -198,143 +198,175 @@ public static class AppDialogs
         return $"{mb.ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} MB";
     }
 
-    public static async Task<(bool Proceed, Dictionary<string, ConflictChoice> Choices)> ShowConflictDialogAsync(
+    public static async Task<(bool Proceed, ConflictResolutionPolicy Policy)> ShowConflictDialogAsync(
         Window owner,
-        IReadOnlyList<ConflictItem> conflicts)
+        ConflictSummary summary)
     {
         bool proceed = false;
-        bool isDark = IsDarkActive(owner);
-        var choices = new Dictionary<string, ConflictChoice>(StringComparer.OrdinalIgnoreCase);
-        var combos = new List<ComboBox>(conflicts.Count);
-        var hashBadges = new List<(ConflictItem Item, TextBlock Label, Border Pill)>(conflicts.Count);
-        foreach (var c in conflicts) choices[c.DestinationPath] = ConflictChoice.Skip;
+        var selectedPolicy = new ConflictResolutionPolicy(ConflictRule.SkipIdentical, VerifyWithSha256: false);
+        var mutedFg = ResolveThemeBrush("SeMuted", owner);
+        var surface2 = ResolveThemeBrush("SeSurface2", owner);
+        var borderBrush = ResolveThemeBrush("SeBorder", owner);
 
-        var identicalBg = new SolidColorBrush(Color.Parse(isDark ? "#123420" : "#DCFCE7"));
-        var identicalFg = new SolidColorBrush(Color.Parse(isDark ? "#4ADE80" : "#166534"));
-        var diffBg = new SolidColorBrush(Color.Parse(isDark ? "#452E0D" : "#FEF3C7"));
-        var diffFg = new SolidColorBrush(Color.Parse(isDark ? "#FBBF24" : "#92400E"));
-        var neutralBg = ResolveThemeBrush("SeSurface", owner);
-        var neutralFg = ResolveThemeBrush("SeMuted", owner);
+        var root = new StackPanel { Spacing = 12 };
 
-        var list = new StackPanel { Spacing = 6 };
-        foreach (var c in conflicts)
+        root.Children.Add(new TextBlock
         {
-            string dst = c.DestinationPath;
-            var combo = new ComboBox
-            {
-                ItemsSource = new[] { "Skip", "Replace", "Keep both (n)", "Rename (_01)", "Keep 1 unique" },
-                SelectedIndex = 0,
-                Width = 148,
-                VerticalAlignment = VerticalAlignment.Center
-            };
-            combo.SelectionChanged += (_, _) =>
-            {
-                choices[dst] = combo.SelectedIndex switch
-                {
-                    1 => ConflictChoice.Replace,
-                    2 => ConflictChoice.KeepBoth,
-                    3 => ConflictChoice.RenameNumbered,
-                    4 => ConflictChoice.KeepOneUnique,
-                    _ => ConflictChoice.Skip
-                };
-            };
-            combos.Add(combo);
-
-            bool sameSize = c.SourceSize == c.DestinationSize;
-            var hashLabel = new TextBlock
-            {
-                Text = sameSize ? "Hashing SHA-256…" : "Different size",
-                FontSize = 10.2,
-                FontWeight = FontWeight.SemiBold,
-                Foreground = sameSize ? neutralFg : diffFg
-            };
-            var hashPill = new Border
-            {
-                CornerRadius = new CornerRadius(4),
-                Padding = new Thickness(6, 2),
-                Background = sameSize ? neutralBg : diffBg,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 3, 0, 0),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Child = hashLabel
-            };
-            hashBadges.Add((c, hashLabel, hashPill));
-
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,Auto") };
-            row.Children.Add(new StackPanel
-            {
-                Spacing = 2,
-                Children =
-                {
-                    new TextBlock { Text = Path.GetFileName(c.DestinationPath), FontWeight = FontWeight.SemiBold, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis },
-                    new TextBlock { Text = $"Source: {FormatSizeInMb(c.SourceSize)}  ·  Existing: {FormatSizeInMb(c.DestinationSize)}", FontSize = 11, Opacity = 0.78 },
-                    hashPill
-                }
-            });
-            Grid.SetColumn(combo, 2);
-            row.Children.Add(combo);
-            list.Children.Add(new Border
-            {
-                Padding = new Thickness(10, 8),
-                CornerRadius = new CornerRadius(6),
-                Background = ResolveThemeBrush("SeSurface2", owner),
-                Child = row
-            });
-        }
-
-        var root = new DockPanel { LastChildFill = true };
-        var topPanel = new StackPanel { Spacing = 8, Margin = new Thickness(0, 0, 0, 10) };
-        topPanel.Children.Add(new TextBlock
-        {
-            Text = $"{conflicts.Count} conflicting item(s) found — choose an action for each:",
-            FontSize = 14,
+            Text = summary.TotalCount == 1
+                ? "1 conflicting file found"
+                : $"{summary.TotalCount:N0} conflicting files found",
+            FontSize = 15,
             FontWeight = FontWeight.SemiBold
         });
 
-        var bulkRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,10,*") };
-        var keepUniqueAllBtn = new Button
+        if (summary.TotalCount == 1 && !string.IsNullOrEmpty(summary.SingleFileName))
         {
-            Content = "Keep 1 copy of all unique files",
+            string srcDate = summary.SingleSourceModifiedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "-";
+            string dstDate = summary.SingleDestinationModifiedUtc?.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss") ?? "-";
+            root.Children.Add(new Border
+            {
+                Padding = new Thickness(10, 8),
+                CornerRadius = new CornerRadius(6),
+                Background = surface2,
+                BorderBrush = borderBrush,
+                BorderThickness = new Thickness(1),
+                Child = new StackPanel
+                {
+                    Spacing = 3,
+                    Children =
+                    {
+                        new TextBlock { Text = summary.SingleFileName, FontWeight = FontWeight.SemiBold, FontSize = 12.5, TextTrimming = TextTrimming.CharacterEllipsis },
+                        new TextBlock { Text = $"Source  : {FormatSizeInMb(summary.SingleSourceSize)}  ·  {srcDate}", FontSize = 11.2, Foreground = mutedFg },
+                        new TextBlock { Text = $"Existing: {FormatSizeInMb(summary.SingleDestinationSize)}  ·  {dstDate}", FontSize = 11.2, Foreground = mutedFg },
+                    }
+                }
+            });
+        }
+        else
+        {
+            var statsGrid = new Grid
+            {
+                ColumnDefinitions = new ColumnDefinitions("*,*"),
+                RowDefinitions = new RowDefinitions("Auto,Auto"),
+            };
+            Border MakeStat(string label, int count, int col, int rowIdx)
+            {
+                var b = new Border
+                {
+                    Padding = new Thickness(10, 6),
+                    Margin = new Thickness(col == 0 ? 0 : 4, rowIdx == 0 ? 0 : 4, col == 0 ? 4 : 0, rowIdx == 0 ? 4 : 0),
+                    CornerRadius = new CornerRadius(6),
+                    Background = surface2,
+                    BorderBrush = borderBrush,
+                    BorderThickness = new Thickness(1),
+                    Child = new StackPanel
+                    {
+                        Spacing = 1,
+                        Children =
+                        {
+                            new TextBlock { Text = label, FontSize = 10.5, Foreground = mutedFg },
+                            new TextBlock { Text = count.ToString("N0"), FontSize = 13.5, FontWeight = FontWeight.SemiBold }
+                        }
+                    }
+                };
+                Grid.SetColumn(b, col);
+                Grid.SetRow(b, rowIdx);
+                return b;
+            }
+            statsGrid.Children.Add(MakeStat("Identical (size + date ±2s)", summary.IdenticalCount, 0, 0));
+            statsGrid.Children.Add(MakeStat("Source newer", summary.SourceNewerCount, 1, 0));
+            statsGrid.Children.Add(MakeStat("Source older", summary.SourceOlderCount, 0, 1));
+            statsGrid.Children.Add(MakeStat("Different size", summary.DifferentSizeCount, 1, 1));
+            root.Children.Add(statsGrid);
+        }
+
+        var ruleCombo = new ComboBox
+        {
+            ItemsSource = new[]
+            {
+                "Skip identical (replace changed)",
+                "Skip all existing",
+                "Replace all existing",
+                "Replace if source is newer",
+                "Replace if different size",
+                "Keep both (add (1) suffix)",
+                "Keep 1 unique (add _01 if different)",
+            },
+            SelectedIndex = 0,
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        };
+
+        var shaCheck = new CheckBox
+        {
+            Content = "Verify identical files with SHA-256 (slower on many/large files)",
             FontSize = 11.5,
-            FontWeight = FontWeight.SemiBold,
-            Padding = new Thickness(12, 5),
-            CornerRadius = new CornerRadius(6),
-            Background = ResolveThemeBrush("SeSurface2", owner),
-            BorderBrush = ResolveThemeBrush("SeBorder", owner),
-            BorderThickness = new Thickness(1)
+            IsChecked = false
         };
-        keepUniqueAllBtn.Click += (_, _) =>
+
+        var hintText = new TextBlock
         {
-            for (int i = 0; i < combos.Count; i++)
-                combos[i].SelectedIndex = 4; // Keep 1 unique
-        };
-        bulkRow.Children.Add(keepUniqueAllBtn);
-        var bulkHint = new TextBlock
-        {
-            Text = "Identical files are skipped (source deleted on Move). Different files are kept with _01 suffix.",
-            FontSize = 10.8,
-            Foreground = neutralFg,
-            VerticalAlignment = VerticalAlignment.Center,
+            FontSize = 11,
+            Foreground = mutedFg,
             TextWrapping = TextWrapping.Wrap
         };
-        Grid.SetColumn(bulkHint, 2);
-        bulkRow.Children.Add(bulkHint);
-        topPanel.Children.Add(bulkRow);
 
-        DockPanel.SetDock(topPanel, Dock.Top);
-        root.Children.Add(topPanel);
+        void UpdatePolicyAndHint()
+        {
+            ConflictRule rule = ruleCombo.SelectedIndex switch
+            {
+                1 => ConflictRule.Skip,
+                2 => ConflictRule.Replace,
+                3 => ConflictRule.ReplaceIfNewer,
+                4 => ConflictRule.ReplaceIfDifferentSize,
+                5 => ConflictRule.KeepBoth,
+                6 => ConflictRule.KeepOneUnique,
+                _ => ConflictRule.SkipIdentical
+            };
+            bool useSha = shaCheck.IsChecked == true;
+            selectedPolicy = new ConflictResolutionPolicy(rule, useSha);
+            shaCheck.IsEnabled = rule is ConflictRule.SkipIdentical or ConflictRule.KeepOneUnique;
+
+            hintText.Text = rule switch
+            {
+                ConflictRule.SkipIdentical => useSha
+                    ? "Skips files with matching SHA-256 hash. Replaces files with different content."
+                    : "Fast default: skips files with matching size and modified date (±2s). Replaces changed files.",
+                ConflictRule.Skip => "Leaves all existing destination files untouched and only transfers new files.",
+                ConflictRule.Replace => "Overwrites all existing destination files with the source files.",
+                ConflictRule.ReplaceIfNewer => "Overwrites only when the source file is newer than the destination (±2s tolerance).",
+                ConflictRule.ReplaceIfDifferentSize => "Overwrites only when source and destination file sizes differ.",
+                ConflictRule.KeepBoth => "Keeps existing files and saves conflicting source files with a (1) suffix.",
+                ConflictRule.KeepOneUnique => useSha
+                    ? "Skips files with matching SHA-256 hash (deletes source on Move). Saves different files with _01 suffix."
+                    : "Skips files matching size + modified date (±2s) (deletes source on Move). Saves different files with _01 suffix.",
+                _ => ""
+            };
+        }
+
+        ruleCombo.SelectionChanged += (_, _) => UpdatePolicyAndHint();
+        shaCheck.IsCheckedChanged += (_, _) => UpdatePolicyAndHint();
+        UpdatePolicyAndHint();
+
+        root.Children.Add(new StackPanel
+        {
+            Spacing = 6,
+            Children =
+            {
+                new TextBlock { Text = "Action for all conflicts:", FontSize = 12, FontWeight = FontWeight.SemiBold },
+                ruleCombo,
+                shaCheck,
+                hintText
+            }
+        });
 
         var footer = new StackPanel
         {
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             Spacing = 8,
-            Margin = new Thickness(0, 12, 0, 0)
+            Margin = new Thickness(0, 6, 0, 0)
         };
-        DockPanel.SetDock(footer, Dock.Bottom);
-        var dlg = CreateStyledDialog("Resolve Conflicts", 660, 440, root, owner, canResize: true);
-        dlg.MinWidth = 540;
-        dlg.MinHeight = 320;
+        var dlg = CreateStyledDialog("Resolve Conflicts", 500, summary.TotalCount == 1 ? 350 : 375, root, owner, canResize: false);
         var cancel = new Button { Content = "Cancel", Padding = new Thickness(16, 6), CornerRadius = new CornerRadius(6) };
         var apply = new Button
         {
@@ -348,59 +380,10 @@ public static class AppDialogs
         apply.Click += (_, _) => { proceed = true; dlg.Close(); };
         footer.Children.Add(cancel);
         footer.Children.Add(apply);
-
-        using var hashCts = new CancellationTokenSource();
-        dlg.Closed += (_, _) => { try { hashCts.Cancel(); } catch { } };
-        var hashToken = hashCts.Token;
-        _ = Task.Run(() =>
-        {
-            foreach (var (item, label, pill) in hashBadges)
-            {
-                if (hashToken.IsCancellationRequested) return;
-                if (item.SourceSize != item.DestinationSize) continue;
-
-                string resultText;
-                IBrush bg;
-                IBrush fg;
-                try
-                {
-                    bool identical = TransferPlanner.VerifyFilesFull(item.SourcePath, item.DestinationPath);
-                    if (hashToken.IsCancellationRequested) return;
-                    if (identical)
-                    {
-                        resultText = "Identical (SHA-256 match)";
-                        bg = identicalBg;
-                        fg = identicalFg;
-                    }
-                    else
-                    {
-                        resultText = "Different content (SHA-256 mismatch)";
-                        bg = diffBg;
-                        fg = diffFg;
-                    }
-                }
-                catch
-                {
-                    if (hashToken.IsCancellationRequested) return;
-                    resultText = "Could not hash";
-                    bg = neutralBg;
-                    fg = neutralFg;
-                }
-
-                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
-                {
-                    if (hashToken.IsCancellationRequested) return;
-                    label.Text = resultText;
-                    label.Foreground = fg;
-                    pill.Background = bg;
-                });
-            }
-        }, hashToken);
         root.Children.Add(footer);
-        root.Children.Add(new ScrollViewer { Content = list });
 
         await dlg.ShowDialog(owner);
-        return (proceed, choices);
+        return (proceed, selectedPolicy);
     }
 
     public static async Task<string?> PromptNameAsync(Window owner, string title, string prompt, string initialValue, string okButtonText)
@@ -656,7 +639,7 @@ public static class AppDialogs
         };
         var defaultFolderCombo = new ComboBox
         {
-            ItemsSource = new[] { "First pinned", "First folder", "Restore all tabs & active" },
+            ItemsSource = new[] { "First pinned", "First folder", "Restore all tabs" },
             SelectedIndex = Math.Clamp((int)settings.DefaultFolder, 0, 2),
             Width = 210
         };
@@ -1112,7 +1095,7 @@ public static class AppDialogs
             chkFree,
             chkHidden,
             chkInlineSizes,
-            Hint("Computes folder sizes live in the background with hourglass indicators for active subfolders."));
+            Hint("Computes sizes of all folders"));
 
         var qaItemsRow = new WrapPanel
         {

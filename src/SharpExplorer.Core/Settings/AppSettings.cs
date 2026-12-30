@@ -113,11 +113,13 @@ public sealed class AppSettings
     public double WindowHeight { get; set; } = 760.0;
     public bool WindowMaximized { get; set; } = false;
     public ThemePreference Theme { get; set; } = ThemePreference.System;
-    public StartupFolderMode DefaultFolder { get; set; } = StartupFolderMode.FirstFolder;
+    public StartupFolderMode DefaultFolder { get; set; } = StartupFolderMode.RestoreTabs;
     public List<string> SavedTabs { get; set; } = [];
     public List<string> SavedTabFilters { get; set; } = [];
     public List<int> SavedTabViewModes { get; set; } = [];
     public List<int> SavedTabThumbSizes { get; set; } = [];
+    public List<bool> SavedTabDualPanes { get; set; } = [];
+    public List<string> SavedTabSecondaryPaths { get; set; } = [];
     public int SavedActiveTabIndex { get; set; } = 0;
     public List<string> AddressHistory { get; set; } = [];
     public ViewMode DefaultView { get; set; } = ViewMode.Details;
@@ -193,6 +195,8 @@ public sealed class AppSettings
         SavedTabFilters = [.. SavedTabFilters],
         SavedTabViewModes = [.. SavedTabViewModes],
         SavedTabThumbSizes = [.. SavedTabThumbSizes],
+        SavedTabDualPanes = [.. SavedTabDualPanes],
+        SavedTabSecondaryPaths = [.. SavedTabSecondaryPaths],
         SavedActiveTabIndex = SavedActiveTabIndex,
         AddressHistory = [.. AddressHistory],
         DefaultView = DefaultView,

@@ -47,6 +47,8 @@ public sealed class TrackedOperation
     public int ReadOnlyCount { get; set; }
     public ReadOnlyPolicy ReadOnlyMode { get; set; } = ReadOnlyPolicy.RemoveAttribute;
     public bool IsPermanentDelete { get; set; }
+    public bool IsElevated { get; set; }
+    public bool RequiresElevation { get; set; }
     public double BytesPerSecond { get; set; }
     public string? CurrentItem { get; set; }
     public long CurrentFileBytesDone { get; set; }

@@ -33,6 +33,33 @@ public enum ConflictChoice : byte
     KeepOneUnique = 6,
 }
 
+public enum ConflictRule : byte
+{
+    Skip = 0,
+    SkipIdentical = 1,
+    Replace = 2,
+    ReplaceIfNewer = 3,
+    ReplaceIfDifferentSize = 4,
+    KeepBoth = 5,
+    KeepOneUnique = 6,
+}
+
+public sealed record ConflictResolutionPolicy(
+    ConflictRule Rule = ConflictRule.SkipIdentical,
+    bool VerifyWithSha256 = false);
+
+public sealed record ConflictSummary(
+    int TotalCount,
+    int IdenticalCount,
+    int SourceNewerCount,
+    int SourceOlderCount,
+    int DifferentSizeCount,
+    string? SingleFileName = null,
+    long SingleSourceSize = 0,
+    long SingleDestinationSize = 0,
+    DateTimeOffset? SingleSourceModifiedUtc = null,
+    DateTimeOffset? SingleDestinationModifiedUtc = null);
+
 public sealed record ConflictItem(
     string SourcePath,
     string DestinationPath,
@@ -73,6 +100,50 @@ public static class TransferPlanner
     public const long BigFileThresholdBytes = 8L * 1024 * 1024;
     public const long SourceLockThresholdBytes = 1024 * 1024;
     public const long RestartableCopyThresholdBytes = 2L * 1024 * 1024 * 1024;
+    public static readonly TimeSpan TimestampTolerance = TimeSpan.FromSeconds(2);
+
+    public static bool IsLikelyIdentical(long sourceSize, DateTimeOffset sourceModifiedUtc, long destSize, DateTimeOffset destModifiedUtc)
+    {
+        if (sourceSize != destSize) return false;
+        return (sourceModifiedUtc - destModifiedUtc).Duration() <= TimestampTolerance;
+    }
+
+    public static ConflictSummary SummarizeConflicts(IReadOnlyList<ConflictItem> conflicts)
+    {
+        int identical = 0, newer = 0, older = 0, diffSize = 0;
+        for (int i = 0; i < conflicts.Count; i++)
+        {
+            var c = conflicts[i];
+            if (c.SourceSize != c.DestinationSize)
+                diffSize++;
+
+            var diff = c.SourceModifiedUtc - c.DestinationModifiedUtc;
+            if (c.SourceSize == c.DestinationSize && diff.Duration() <= TimestampTolerance)
+                identical++;
+            else if (diff > TimestampTolerance)
+                newer++;
+            else if (diff < -TimestampTolerance)
+                older++;
+        }
+
+        if (conflicts.Count == 1)
+        {
+            var s = conflicts[0];
+            return new ConflictSummary(
+                TotalCount: 1,
+                IdenticalCount: identical,
+                SourceNewerCount: newer,
+                SourceOlderCount: older,
+                DifferentSizeCount: diffSize,
+                SingleFileName: Path.GetFileName(s.DestinationPath),
+                SingleSourceSize: s.SourceSize,
+                SingleDestinationSize: s.DestinationSize,
+                SingleSourceModifiedUtc: s.SourceModifiedUtc,
+                SingleDestinationModifiedUtc: s.DestinationModifiedUtc);
+        }
+
+        return new ConflictSummary(conflicts.Count, identical, newer, older, diffSize);
+    }
 
     public static CopyVerifyMode EffectiveVerifyMode(TransferKind kind, CopyVerifyMode requested)
     {
@@ -318,6 +389,7 @@ public sealed class TransferJournal : IDisposable
     private readonly string _path;
     private readonly TransferJournalRecord _record;
     private readonly object _lock = new();
+    private readonly TimeSpan _flushInterval;
     private DateTimeOffset _lastFlush = DateTimeOffset.UtcNow;
     private bool _dirty;
     private bool _deleted;
@@ -331,6 +403,11 @@ public sealed class TransferJournal : IDisposable
         _record = record;
         if (string.IsNullOrEmpty(_record.Id))
             _record.Id = Guid.NewGuid().ToString("N")[..12];
+        _flushInterval = _record.PlannedJobs.Count > 25_000
+            ? TimeSpan.FromSeconds(10)
+            : _record.PlannedJobs.Count > 2_000
+                ? TimeSpan.FromSeconds(2)
+                : TimeSpan.FromMilliseconds(250);
         _path = Path.Combine(journalDir, $"transfer-{_record.Id}.jrn");
         FlushNow();
     }
@@ -341,7 +418,7 @@ public sealed class TransferJournal : IDisposable
         {
             _record.CompletedSources.Add(sourcePath);
             _dirty = true;
-            if ((DateTimeOffset.UtcNow - _lastFlush).TotalMilliseconds >= 250)
+            if ((DateTimeOffset.UtcNow - _lastFlush) >= _flushInterval)
                 FlushNowUnsafe();
         }
     }

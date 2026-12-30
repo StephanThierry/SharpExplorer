@@ -86,6 +86,8 @@ public sealed class FileCanvas : Control
     private HashSet<string>? _clipboardPaths;
     private bool _clipboardIsCut;
     private IReadOnlyDictionary<string, GitFileStatus>? _gitStatuses;
+    private readonly List<(Rect Rect, GitFileStatus Status, bool IsDirectory)> _gitBadgeHitRects = [];
+    private string? _activeGitToolTip;
     private bool _showFolderSizeColumns;
     private bool _showTypeColumn = true;
     private bool _showSizeColumn = true;
@@ -1109,6 +1111,7 @@ public sealed class FileCanvas : Control
     {
         var bounds = new Rect(0, 0, Bounds.Width, Bounds.Height);
         if (bounds.Width <= 0 || bounds.Height <= 0) return;
+        _gitBadgeHitRects.Clear();
 
         // Palette (original Steel-Blue / Slate identity)
         var bg = Color.Parse(_isDark ? "#0E1116" : "#FFFFFF");
@@ -1468,6 +1471,7 @@ public sealed class FileCanvas : Control
                             _ => ("?", _isDark ? "#252E3B" : "#E2E8F0", _isDark ? "#94A3B8" : "#475569"),
                         };
                         var pillRect = new Rect(nameColRight - 28, cy - 8, 18, 16);
+                        _gitBadgeHitRects.Add((pillRect, gitStatus, entry.IsDirectory));
                         context.DrawRectangle(new SolidColorBrush(Color.Parse(bgHex)), null, pillRect, 4, 4);
                         var ft = new FormattedText(glyph, CultureInfo.InvariantCulture, FlowDirection.LeftToRight, _typefaceBold, 10.5, new SolidColorBrush(Color.Parse(fgHex)));
                         context.DrawText(ft, new Point(pillRect.X + (pillRect.Width - ft.Width) / 2.0, pillRect.Y + (pillRect.Height - ft.Height) / 2.0));
@@ -2749,7 +2753,47 @@ public sealed class FileCanvas : Control
             HoverChanged?.Invoke(_hoverIndex, pt);
             InvalidateVisual();
         }
+
+        UpdateGitBadgeToolTip(pt);
     }
+
+    private void UpdateGitBadgeToolTip(Point pt)
+    {
+        string? nextTip = null;
+        for (int i = 0; i < _gitBadgeHitRects.Count; i++)
+        {
+            var hit = _gitBadgeHitRects[i];
+            if (hit.Rect.Contains(pt))
+            {
+                nextTip = FormatGitStatusToolTip(hit.Status, hit.IsDirectory);
+                break;
+            }
+        }
+
+        if (!string.Equals(nextTip, _activeGitToolTip, StringComparison.Ordinal))
+        {
+            _activeGitToolTip = nextTip;
+            ToolTip.SetShowDelay(this, 180);
+            ToolTip.SetTip(this, nextTip);
+            ToolTip.SetIsOpen(this, nextTip is not null);
+        }
+    }
+
+    private static string FormatGitStatusToolTip(GitFileStatus status, bool isDirectory) => status switch
+    {
+        GitFileStatus.Modified => isDirectory
+            ? "Git: Modified (contains uncommitted changes)"
+            : "Git: Modified (uncommitted changes)",
+        GitFileStatus.Added => isDirectory
+            ? "Git: Added (contains staged new files)"
+            : "Git: Added (staged new file)",
+        GitFileStatus.Deleted => isDirectory
+            ? "Git: Deleted (contains deleted files)"
+            : "Git: Deleted",
+        _ => isDirectory
+            ? "Git: Untracked (not tracked by Git)"
+            : "Git: Untracked (new file, not added to Git)",
+    };
 
     private int HitTestItemIndex(Point pt)
     {
