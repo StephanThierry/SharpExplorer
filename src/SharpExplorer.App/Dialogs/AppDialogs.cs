@@ -142,7 +142,7 @@ public static class AppDialogs
         return confirmed;
     }
 
-    public static async Task<bool> ConfirmRenameMergeAsync(Window owner, string sourceName, string targetName)
+    public static async Task<(bool Merge, bool AlwaysMerge)> ConfirmRenameMergeAsync(Window owner, string sourceName, string targetName)
     {
         bool merge = false;
         var root = new StackPanel { Spacing = 14 };
@@ -160,8 +160,15 @@ public static class AppDialogs
             Opacity = 0.85,
             TextWrapping = TextWrapping.Wrap
         });
+        var alwaysMergeCheck = new CheckBox
+        {
+            Content = "Always merge (can be disabled in Settings)",
+            FontSize = 12.2,
+            Margin = new Thickness(0, 2, 0, 0)
+        };
+        root.Children.Add(alwaysMergeCheck);
 
-        var dlg = CreateStyledDialog("Merge Folders", 470, 210, root, owner);
+        var dlg = CreateStyledDialog("Merge Folders", 470, 240, root, owner);
         var buttons = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -185,7 +192,7 @@ public static class AppDialogs
         root.Children.Add(buttons);
 
         await dlg.ShowDialog(owner);
-        return merge;
+        return (merge, merge && alwaysMergeCheck.IsChecked == true);
     }
 
     private static string FormatSizeInMb(long bytes)
@@ -685,6 +692,7 @@ public static class AppDialogs
             Width = 240
         };
         var chkWsl = new CheckBox { Content = "Strip Zone.Identifier when copying to WSL", IsChecked = settings.WslStripZoneIdentifier, Foreground = text, FontSize = 12.8 };
+        var chkAlwaysMerge = new CheckBox { Content = "Always merge when renaming a folder to an existing folder name", IsChecked = settings.AlwaysMergeRenamedFolders, Foreground = text, FontSize = 12.8 };
 
         var dangerFg = new SolidColorBrush(Color.Parse(isDark ? "#F87171" : "#DC2626"));
         var dangerBg = new SolidColorBrush(Color.Parse(isDark ? "#2A1519" : "#FEF2F2"));
@@ -1121,7 +1129,8 @@ public static class AppDialogs
             new Border { Height = 1, Background = border, Margin = new Thickness(0, 2) },
             verifyRow,
             dragRow,
-            chkWsl);
+            chkWsl,
+            chkAlwaysMerge);
 
         var thumbButtonsRow = new StackPanel
         {
@@ -1584,6 +1593,7 @@ public static class AppDialogs
             settings.CopyVerify = (CopyVerifyMode)Math.Clamp(verifyCombo.SelectedIndex, 0, 2);
             settings.PlainDrag = (PlainDragMode)Math.Clamp(plainDragCombo.SelectedIndex, 0, 2);
             settings.WslStripZoneIdentifier = chkWsl.IsChecked == true;
+            settings.AlwaysMergeRenamedFolders = chkAlwaysMerge.IsChecked == true;
             settings.ThumbnailCacheSizeMb = (int)Math.Clamp((double)(thumbCacheSizeInput.Value ?? 1024m), 64, 65536);
             settings.CustomIconsDirectory = (customIconsBox.Text ?? "").Trim();
             settings.AddressCommands = chkCmd.IsChecked == true;

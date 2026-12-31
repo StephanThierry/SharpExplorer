@@ -2917,6 +2917,37 @@ public sealed partial class MainWindow : Window
                         RenderStatusCenter();
                     };
                     failHdrRow.Children.Add(failHdrBtn);
+
+                    var clearFailedBtn = new Button
+                    {
+                        Classes = { "icon-btn" },
+                        Width = 24,
+                        Height = 24,
+                        Padding = new Thickness(0),
+                        HorizontalContentAlignment = HorizontalAlignment.Center,
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        CornerRadius = new CornerRadius(5),
+                        Content = LucideIcon.Create(LucideIcon.Trash, 13, new SolidColorBrush(Color.Parse(_isDark ? "#FCA5A5" : "#DC2626")), 1.9)
+                    };
+                    ToolTip.SetTip(clearFailedBtn, "Clear all failed tasks");
+                    clearFailedBtn.Click += (_, _) =>
+                    {
+                        var idsToRemove = new List<ulong>();
+                        for (int i = 0; i < _queue.Operations.Count; i++)
+                        {
+                            var candidate = _queue.Operations[i];
+                            if (IsFailedRetryOperation(candidate))
+                                idsToRemove.Add(candidate.Id);
+                        }
+                        foreach (ulong id in idsToRemove)
+                            _queue.Remove(id);
+                        RenderStatusCenter();
+                        UpdateStatusBar();
+                        Canvas.Bind(ActiveTab.Catalog, ActiveTab.SortSpec, _queue.GetPendingMarkersForFolder(ActiveTab.Path));
+                    };
+                    Grid.SetColumn(clearFailedBtn, 1);
+                    failHdrRow.Children.Add(clearFailedBtn);
+
                     StatusCenterList.Children.Add(failHdrRow);
                 }
 
@@ -4258,8 +4289,16 @@ public sealed partial class MainWindow : Window
 
         if (clash == RenameClash.MergeFolders)
         {
-            bool merge = await AppDialogs.ConfirmRenameMergeAsync(this, currentName, newName);
-            if (!merge) return;
+            if (!_settings.AlwaysMergeRenamedFolders)
+            {
+                var (merge, alwaysMerge) = await AppDialogs.ConfirmRenameMergeAsync(this, currentName, newName);
+                if (!merge) return;
+                if (alwaysMerge)
+                {
+                    _settings.AlwaysMergeRenamedFolders = true;
+                    if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+                }
+            }
 
             string[] children;
             try
@@ -9704,11 +9743,19 @@ public sealed partial class MainWindow : Window
             }
             if (clash == RenameClash.MergeFolders)
             {
-                bool merge = await AppDialogs.ConfirmRenameMergeAsync(this, oldName, newName);
-                if (!merge)
+                if (!_settings.AlwaysMergeRenamedFolders)
                 {
-                    targetCanvas.Focus();
-                    return;
+                    var (merge, alwaysMerge) = await AppDialogs.ConfirmRenameMergeAsync(this, oldName, newName);
+                    if (!merge)
+                    {
+                        targetCanvas.Focus();
+                        return;
+                    }
+                    if (alwaysMerge)
+                    {
+                        _settings.AlwaysMergeRenamedFolders = true;
+                        if (!_demoMode) SettingsStore.Save(App.SettingsPath, _settings);
+                    }
                 }
                 string[] children;
                 try

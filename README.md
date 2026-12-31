@@ -1,6 +1,18 @@
 # SharpExplorer
 
-**A fast, native file manager for Windows — made for powerusers that want better performance and additional features.**
+Why should you use SharpExplorer??
+* It's fast 
+* Has a ton of features missing from File Explorer
+* Better gallery / thumbnail handling
+* Better, more responsive file copy, move and delete
+* Multi pane support with folder sync
+* Folder size overview 
+
+...AND did i mention it's **fast**?!
+  
+<br>
+
+** A native file manager for Windows — made for powerusers that want better performance and additional features.**
 
 Instant startup, per-tab dual panes, a real transfer queue, and inline folder sizes in a clean, GPU-rendered interface.
 

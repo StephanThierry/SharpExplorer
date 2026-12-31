@@ -102,6 +102,7 @@ public sealed class AppSettings
     public bool TcConfirmOps { get; set; } = true;
     public bool FixNameCharacters { get; set; } = false;
     public bool WarnExtensionChange { get; set; } = true;
+    public bool AlwaysMergeRenamedFolders { get; set; } = false;
     public bool WslStripZoneIdentifier { get; set; } = true;
     public int DetailsRowHeight { get; set; } = 28;
     public double LargeThumbnailScale { get; set; } = 1.0;
@@ -179,6 +180,7 @@ public sealed class AppSettings
         TcConfirmOps = TcConfirmOps,
         FixNameCharacters = FixNameCharacters,
         WarnExtensionChange = WarnExtensionChange,
+        AlwaysMergeRenamedFolders = AlwaysMergeRenamedFolders,
         WslStripZoneIdentifier = WslStripZoneIdentifier,
         DetailsRowHeight = DetailsRowHeight,
         LargeThumbnailScale = LargeThumbnailScale,
